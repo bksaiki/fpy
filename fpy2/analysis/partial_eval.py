@@ -356,8 +356,12 @@ class _PartialEvalInstance(DefaultVisitor):
                 return
 
     def _visit_while(self, stmt: WhileStmt, ctx: Context | None) -> None:
-        self._visit_expr(stmt.cond, ctx)
-        self._loop_fixpoint(stmt, lambda: self._visit_block(stmt.body, ctx))
+        def body() -> None:
+            # the condition reads the loop phis, so it is part of each pass
+            self._visit_expr(stmt.cond, ctx)
+            self._visit_block(stmt.body, ctx)
+
+        self._loop_fixpoint(stmt, body)
 
     def _visit_for(self, stmt: ForStmt, ctx: Context | None) -> None:
         self._visit_expr(stmt.iterable, ctx)

@@ -176,7 +176,8 @@ class _MayFail(DefaultVisitor):
     Above the loop it is evaluated where the loop might not have evaluated it:
     on a zero-trip loop, or past an early exit in the body.  So only what
     cannot fail moves: no subscript, which may be out of range; no call, whose
-    callee may fail; and no operation under a context that may refuse a value.
+    callee may fail; no `fp.cast`, which asserts its result is exact; and no
+    operation under a context that may refuse a value.
     """
 
     ctx_use: ContextUseAnalysis
@@ -187,7 +188,7 @@ class _MayFail(DefaultVisitor):
         self.found = False
 
     def _visit_expr(self, e: Expr, ctx: None) -> None:
-        if isinstance(e, ListRef | Call):
+        if isinstance(e, ListRef | Call | Cast):
             self.found = True
             return None
         scope = self.ctx_use.use_to_scope.get(e)  # type: ignore[call-overload]

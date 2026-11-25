@@ -3,7 +3,7 @@ from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr, enum_repr
-from ..number import RNG, Float, Real, RealFloat
+from ..number import RNG, Float, Real, RealFloat, same_value
 from ..round import OverflowMode, RoundingMode
 from .context import EncodableContext
 from .format import EncodableFormat
@@ -430,7 +430,7 @@ class EFloatContext(EncodableContext):
             if not isinstance(inf_value, Float):
                 raise TypeError(f'Expected \'Float\' for inf_value={inf_value}, got {type(inf_value)}')
             if not enable_inf:
-                if nan_kind == EFloatNanKind.NONE:
+                if inf_value.isnan and nan_kind == EFloatNanKind.NONE:
                     raise ValueError(f'Cannot set Inf value to NaN when NaNs are disabled: {inf_value}')
                 elif not self._fmt._mpb_fmt.representable_in(inf_value):
                     raise ValueError(f'Cannot set Inf value to {inf_value} when it is not representable in this context')
@@ -465,8 +465,8 @@ class EFloatContext(EncodableContext):
             and self.rm == other.rm
             and self.overflow == other.overflow
             and self.num_randbits == other.num_randbits
-            and self.nan_value == other.nan_value
-            and self.inf_value == other.inf_value
+            and same_value(self.nan_value, other.nan_value)
+            and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:

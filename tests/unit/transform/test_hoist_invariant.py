@@ -585,7 +585,7 @@ class TestSoundness:
         """Above the loop an expression runs where the loop might not have run
         it.  `round(v)` has no result for a NaN `v`, which the guard keeps from
         it; `ys[0]` has none for an empty `ys`, which a zero-trip loop never
-        reads."""
+        reads; `fp.cast(y)` aborts for a `y` the context does not hold."""
         no_nan = fp.MPBFixedContext(
             -1, fp.RealFloat(exp=10, c=1), rm=fp.RM.RTZ,
             overflow=fp.OverflowMode.ASSERT,
@@ -608,7 +608,14 @@ class TestSoundness:
                 acc = acc + ys[0] * x
             return acc
 
-        for f in (guarded, subscript):
+        @fp.fpy(ctx=fp.FP64)
+        def cast(xs: list[fp.Real], y: fp.Real) -> fp.Real:
+            acc = 0.0
+            for x in xs:
+                acc = acc + fp.cast(y) * x
+            return acc
+
+        for f in (guarded, subscript, cast):
             assert _hoisted(f).ast.is_equiv(f.ast)
 
     def test_a_body_that_would_empty_keeps_one_statement(self):

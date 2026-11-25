@@ -136,6 +136,18 @@ class TestValidation:
         with pytest.raises(TypeError):
             fp.MPFloatContext(11, enable_nan=False, nan_value=1.0)
 
+    def test_a_fixed_context_rejects_a_zero_sign_it_cannot_hold(self):
+        for ctx in (fp.MPFixedContext, fp.MPBFixedContext):
+            args = (-1,) if ctx is fp.MPFixedContext else (-1, fp.RealFloat(c=7))
+            with pytest.raises(ValueError):
+                ctx(*args, enable_neg_zero=False, nan_value=Float(c=0, s=True))
+
+    def test_an_efloat_without_nan_takes_a_finite_inf_value(self):
+        ctx = fp.EFloatContext(5, 8, False, fp.EFloatNanKind.NONE, 0, inf_value=Float(c=1))
+        assert ctx.inf_value == Float(c=1)
+        with pytest.raises(ValueError):
+            fp.EFloatContext(5, 8, False, fp.EFloatNanKind.NONE, 0, inf_value=Float(isnan=True))
+
 
 _SAT = fp.OverflowMode.SATURATE
 
@@ -228,6 +240,11 @@ class TestSubstituteIdentity:
         assert ctx == same
         assert len({ctx, same}) == 1
         assert {ctx: 1}[same] == 1
+
+    def test_an_efloat_nan_substitute_equals_itself(self):
+        ctx = fp.EFloatContext(5, 8, False, fp.EFloatNanKind.IEEE_754, 0, inf_value=Float(isnan=True))
+        assert ctx == ctx
+        assert len({ctx, ctx.with_params()}) == 1
 
     @pytest.mark.parametrize('ctx', _contexts(), ids=_ids())
     def test_the_two_zeros_are_different_substitutes(self, ctx):

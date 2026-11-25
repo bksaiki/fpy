@@ -24,16 +24,25 @@ Anything failing a guard is left alone for the backend to materialize.
 """
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
-from ..analysis import DefineUseAnalysis
+from ..analysis import (
+    Alias,
+    AliasAnalysis,
+    DefineUseAnalysis,
+    TypeInfer,
+    TypeInferError,
+)
+from ..ast.accessors import subblocks, subexprs
 from ..ast.fpyast import (
     Assign,
+    Call,
     Expr,
     ForStmt,
     Fst,
     FuncDef,
+    IndexedAssign,
     Integer,
     Len,
     ListComp,
@@ -220,17 +229,43 @@ class SubstNames(DefaultTransformVisitor):
             self._subst.update(shadowed)
 
 
+def _stmts_in(block: StmtBlock) -> Iterator[Stmt]:
+    """Every statement in *block*, nested ones included."""
+    for s in block.stmts:
+        yield s
+        for _, sub in subblocks(s):
+            yield from _stmts_in(sub)
+
+
+def _may_store(block: StmtBlock) -> bool:
+    """Whether *block* may store into a list: an `xs[i] = e`, or a call."""
+    for s in _stmts_in(block):
+        if isinstance(s, IndexedAssign):
+            return True
+        todo = [e for _, _, e in subexprs(s)]
+        while todo:
+            e = todo.pop()
+            if isinstance(e, Call):
+                return True
+            todo.extend(c for _, _, c in subexprs(e))
+    return False
+
+
 class IterElimInstance(DefaultTransformVisitor):
     """Single-use visitor driving an iterable elimination; a subclass says
     which pattern it rewrites (`_match`)."""
 
     func: FuncDef
+    def_use: DefineUseAnalysis
     gensym: Gensym
+    _alias: AliasAnalysis | None
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis) -> None:
         super().__init__()
         self.func = func
+        self.def_use = def_use
         self.gensym = Gensym(reserved=def_use.names())
+        self._alias = None
 
     def apply(self) -> FuncDef:
         return self._visit_function(self.func, None)
@@ -261,9 +296,33 @@ class IterElimInstance(DefaultTransformVisitor):
     # ------------------------------------------------------------------
     # For loops
 
+    def _writes_a_source(self, stmt: ForStmt, plan: Plan) -> bool:
+        """Whether *stmt*'s body may replace an element of a source.  The
+        iterable is built before the loop, so the body must not see such a
+        write, and indexing the source directly would see it.  A write into
+        an element (`xs[i][j] = v`) is seen either way."""
+        if not _may_store(stmt.body):
+            return False
+        if self._alias is None:
+            try:
+                types = TypeInfer.check(self.func, def_use=self.def_use)
+            except TypeInferError:
+                return True
+            self._alias = Alias.analyze(self.func, def_use=self.def_use, type_info=types)
+        alias = self._alias
+        sources = [alias.region_of_expr(arg) for arg in plan.args]
+        if any(r is None or alias.callee_writes_at(r) for r in sources):
+            return True
+        for s in _stmts_in(stmt.body):
+            if isinstance(s, IndexedAssign):
+                d = self.def_use.find_def_from_site(s.var, s)
+                if alias.region_of(d, len(s.indices) - 1) in sources:
+                    return True
+        return False
+
     def _visit_for(self, stmt: ForStmt, ctx: Ctx) -> tuple[Stmt, Ctx]:
         matched = self._match(stmt.target, stmt.iterable)
-        if matched is None:
+        if matched is None or self._writes_a_source(stmt, matched[1]):
             return super()._visit_for(stmt, ctx)
         # Recursively rewrite the body first, in case it contains nested
         # patterns.

@@ -509,6 +509,24 @@ class TestListCompRewrite:
         _assert_same(new_ast, f, _ROWS)
 
 
+class TestWritesToASource:
+    def test_a_loop_that_replaces_a_source_element_keeps_the_enumerate(self):
+        """`enumerate` builds its list before the loop, so the body must not
+        see a write to its source; indexing the source directly would."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real]) -> fp.Real:
+            acc = 0
+            for i, x in enumerate(xs):
+                if i == 0:
+                    xs[1] = 100
+                acc = acc + x
+            return acc
+
+        new_ast = EnumerateElim.apply(f.ast)
+        assert _contains(new_ast, Enumerate)
+        assert _eval(new_ast, f, [1, 2, 3]) == f([1, 2, 3])
+
+
 class TestProperties:
     """Cross-cutting properties of the transform."""
 
