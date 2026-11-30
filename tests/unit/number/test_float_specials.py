@@ -145,8 +145,9 @@ class TestValidation:
     def test_an_efloat_without_nan_takes_a_finite_inf_value(self):
         ctx = fp.EFloatContext(5, 8, False, fp.EFloatNanKind.NONE, 0, inf_value=Float(c=1))
         assert ctx.inf_value == Float(c=1)
-        with pytest.raises(ValueError):
-            fp.EFloatContext(5, 8, False, fp.EFloatNanKind.NONE, 0, inf_value=Float(isnan=True))
+        for bad in (Float(isnan=True), Float(isinf=True)):
+            with pytest.raises(ValueError):
+                fp.EFloatContext(5, 8, False, fp.EFloatNanKind.NONE, 0, inf_value=bad)
 
 
 _SAT = fp.OverflowMode.SATURATE

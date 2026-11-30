@@ -420,20 +420,14 @@ class EFloatContext(EncodableContext):
         if nan_value is not None:
             if not isinstance(nan_value, Float):
                 raise TypeError(f'Expected \'Float\' for nan_value={nan_value}, got {type(nan_value)}')
-            if nan_kind == EFloatNanKind.NONE:
-                if nan_value.isinf and not enable_inf:
-                    raise ValueError(f'Cannot set NaN value to infinity when infinities are disabled: {nan_value}')
-                elif not self._fmt._mpb_fmt.representable_in(nan_value):
-                    raise ValueError(f'Cannot set NaN value to {nan_value} when it is not representable in this context')
+            if nan_kind == EFloatNanKind.NONE and not self._fmt.representable_in(nan_value):
+                raise ValueError(f'Cannot set NaN value to {nan_value} when it is not representable in this context')
 
         if inf_value is not None:
             if not isinstance(inf_value, Float):
                 raise TypeError(f'Expected \'Float\' for inf_value={inf_value}, got {type(inf_value)}')
-            if not enable_inf:
-                if inf_value.isnan and nan_kind == EFloatNanKind.NONE:
-                    raise ValueError(f'Cannot set Inf value to NaN when NaNs are disabled: {inf_value}')
-                elif not self._fmt._mpb_fmt.representable_in(inf_value):
-                    raise ValueError(f'Cannot set Inf value to {inf_value} when it is not representable in this context')
+            if not enable_inf and not self._fmt.representable_in(inf_value):
+                raise ValueError(f'Cannot set Inf value to {inf_value} when it is not representable in this context')
 
         self.es = es
         self.nbits = nbits

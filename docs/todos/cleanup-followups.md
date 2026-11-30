@@ -8,11 +8,15 @@ Open items left by the 2026-11 code review and cleanup (commits `92bf97c2` throu
   (`fpc_context.py`) maps it to `INTEGER` (round toward zero) whatever the
   `round` property says. Should it honor it, as `MPFixedContext(-1, rm)`?
 - **Float and fixed contexts round NaN and infinity differently.** In
-  `_round_at`, the MP fixed contexts keep a NaN's sign and drop the infinity's
-  sign when substituting `inf_value`; the float contexts do the opposite. Decide
-  which is intended. The answer also decides whether `MPBFloatContext` can wrap
-  `MPSFloatContext` (and `MPBFixedContext` wrap `MPFixedContext`), which would
-  remove the duplicated `_round_at` prologues and `__init__` validation.
+  `_round_at`, the MP fixed contexts keep a NaN's sign (whether NaN is enabled
+  or substituted) and drop the infinity's sign when substituting `inf_value`;
+  the float contexts do the opposite. Decide which is intended. The answer
+  also decides whether `MPBFloatContext` can wrap `MPSFloatContext` (and
+  `MPBFixedContext` wrap `MPFixedContext`), which would remove the duplicated
+  `_round_at` prologues and `__init__` validation.
+- **RTO overflow.** `MPBFloatContext` and `MPBFixedContext` round an RTO
+  overflow to infinity (`_overflow_to_infinity`: any direction but RTZ), while
+  `ExpContext` rounds it to `maxval` (RAZ and RTE only).
 
 ## Small fixes
 

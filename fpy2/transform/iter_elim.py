@@ -9,7 +9,9 @@ Each has two paths, with different capabilities:
 
 *Statement (for-loop) path.*  A statement slot exists before the loop, so each
 source binds to a fresh ``_srcK`` temp — evaluated once, and immune to the body
-rebinding the name it came from.  A binding slot of any arity lowers to a
+rebinding the name it came from.  The temp aliases the source, so a loop whose
+body may replace a source element is left alone: the iterable is built before the
+loop and must not see that write.  A binding slot of any arity lowers to a
 destructuring assign the backends already handle.  :class:`Ctx` is what lets a
 statement visitor emit that preamble.
 
@@ -259,6 +261,7 @@ class IterElimInstance(DefaultTransformVisitor):
     def_use: DefineUseAnalysis
     gensym: Gensym
     _alias: AliasAnalysis | None
+    _ill_typed: bool
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis) -> None:
         super().__init__()
@@ -266,6 +269,7 @@ class IterElimInstance(DefaultTransformVisitor):
         self.def_use = def_use
         self.gensym = Gensym(reserved=def_use.names())
         self._alias = None
+        self._ill_typed = False
 
     def apply(self) -> FuncDef:
         return self._visit_function(self.func, None)
@@ -303,10 +307,13 @@ class IterElimInstance(DefaultTransformVisitor):
         an element (`xs[i][j] = v`) is seen either way."""
         if not _may_store(stmt.body):
             return False
+        if self._ill_typed:
+            return True
         if self._alias is None:
             try:
                 types = TypeInfer.check(self.func, def_use=self.def_use)
             except TypeInferError:
+                self._ill_typed = True
                 return True
             self._alias = Alias.analyze(self.func, def_use=self.def_use, type_info=types)
         alias = self._alias
