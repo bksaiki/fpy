@@ -410,19 +410,19 @@ class TestTheMotivatingSchedule:
 
     def test_the_query_finds_the_scale(self):
         before, _ = _scheduled()
-        assert '_k' in _query(before, which=2)
+        assert 'k' in _query(before, which=2)
 
     def test_the_scale_leaves_the_loop(self):
         before, after = _scheduled()
-        assert '_k' in _body_names(before.ast)
-        assert '_k' not in _body_names(after.ast)
+        assert 'k' in _body_names(before.ast)
+        assert 'k' not in _body_names(after.ast)
 
     def test_both_scale_factors_leave_the_loop(self):
         """What statement-level motion alone could not reach: the two powers
         were operands, recomputed once per element."""
         before, after = _scheduled()
-        assert '(2 ** -_k)' in _loop_bodies_text(before.ast)
-        assert '(2 ** _k)' in _loop_bodies_text(before.ast)
+        assert '(2 ** -k)' in _loop_bodies_text(before.ast)
+        assert '(2 ** k)' in _loop_bodies_text(before.ast)
         assert '2 **' not in _loop_bodies_text(after.ast)
 
     def test_the_loop_body_is_a_multiply_a_round_and_a_store(self):
@@ -442,7 +442,7 @@ class TestTheMotivatingSchedule:
 
     def test_the_handoff_to_hoist_scale_holds(self):
         """`HoistScale`'s precondition, checked rather than eyeballed: in
-        ``ts[i] = (2 ** _k) * _t``, every name the factor reads is bound before
+        ``ts[i] = (2 ** k) * _t``, every name the factor reads is bound before
         the loop.  False beforehand — `_k` is bound in the body — and true
         after, which is what makes PR 2 applicable at all."""
         before, after = _scheduled()
@@ -585,7 +585,7 @@ class TestSoundness:
         """Above the loop an expression runs where the loop might not have run
         it.  `round(v)` has no result for a NaN `v`, which the guard keeps from
         it; `ys[0]` has none for an empty `ys`, which a zero-trip loop never
-        reads."""
+        reads; `fp.cast(y)` aborts for a `y` the context does not hold."""
         no_nan = fp.MPBFixedContext(
             -1, fp.RealFloat(exp=10, c=1), rm=fp.RM.RTZ,
             overflow=fp.OverflowMode.ASSERT,
@@ -608,7 +608,14 @@ class TestSoundness:
                 acc = acc + ys[0] * x
             return acc
 
-        for f in (guarded, subscript):
+        @fp.fpy(ctx=fp.FP64)
+        def cast(xs: list[fp.Real], y: fp.Real) -> fp.Real:
+            acc = 0.0
+            for x in xs:
+                acc = acc + fp.cast(y) * x
+            return acc
+
+        for f in (guarded, subscript, cast):
             assert _hoisted(f).ast.is_equiv(f.ast)
 
     def test_a_body_that_would_empty_keeps_one_statement(self):

@@ -490,8 +490,8 @@ class TestTheLoweredForm:
     def test_it_hoists_the_factor(self):
         out = _hoisted(_scheduled())
         src = _text(out, out.ast)
-        assert 'return (t14 * sum(ts))' in src
-        assert '(t14 * _t13)' not in src
+        assert 'return (t15 * sum(ts))' in src
+        assert '(t15 * t14)' not in src
 
     def test_the_values_are_unchanged(self):
         before = _scheduled()
@@ -535,8 +535,8 @@ class TestTheWholeSchedule:
         integer accumulation."""
         out = _full_schedule(fused_sum)
         src = _text(out, out.ast)
-        assert 'ts[t10] = _t13' in src
-        assert 'return (t14 * sum(ts))' in src
+        assert 'ts[t10] = t14' in src
+        assert 'return (t15 * sum(ts))' in src
         assert len(_loops(out.ast)[-1].body.stmts) == 4
 
     def test_the_fp32_branch_is_untouched(self):

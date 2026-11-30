@@ -20,8 +20,8 @@ tests assert three kinds of properties:
 import fpy2 as fp
 
 from fpy2.ast.fpyast import (
-    Abs, Add, BinaryOp, Cast, ContextStmt, ForeignVal, Mul, Neg, Round,
-    Sub, UnaryOp,
+    Abs, Add, BinaryOp, Cast, ContextStmt, ForeignVal, Mul, NamedId, Neg,
+    Round, Sub, UnaryOp,
 )
 from fpy2.ast.visitor import DefaultVisitor
 from fpy2.number import REAL
@@ -89,17 +89,14 @@ def _arith_op_types_under_real(ast: fp.ast.FuncDef) -> set[type]:
 
 
 def _count_fresh_temp_assigns(ast: fp.ast.FuncDef) -> int:
-    """Count ``Assign`` statements in *ast* whose target name starts
-    with ``_t`` (the convention this transform uses for hoisted
-    temporaries).  Used by the Var-skip test to detect a stray
-    copy assignment."""
+    """Count ``Assign`` statements in *ast* whose target is a ``t``
+    temporary (the name this transform mints for hoisted values).
+    Used by the Var-skip test to detect a stray copy assignment."""
     count = 0
 
     class _C(DefaultVisitor):
         def _visit_assign(self, stmt, ctx):
-            t = stmt.target
-            name = getattr(t, 'base', None) or str(t)
-            if isinstance(name, str) and name.startswith('_t'):
+            if isinstance(stmt.target, NamedId) and stmt.target.base == 't':
                 nonlocal count
                 count += 1
             super()._visit_assign(stmt, ctx)
@@ -413,7 +410,7 @@ class TestVarSkip:
         """``abs(a)`` where ``a`` is a local Var.  The hoist should
         plug ``a`` directly into the REAL block without minting a
         temp for it.  Expected fresh temps: just one (the Abs
-        result) — *not* two (which would mean `_t = a` was also
+        result) — *not* two (which would mean `t = a` was also
         emitted)."""
 
         @fp.fpy
@@ -426,7 +423,7 @@ class TestVarSkip:
         out = RoundElim.apply(f.ast)
         # Abs hoisted.
         assert Abs in _arith_op_types_under_real(out)
-        # Only one fresh temp — the Abs result.  An extra `_t = a`
+        # Only one fresh temp — the Abs result.  An extra `t = a`
         # copy would push this to 2.
         assert _count_fresh_temp_assigns(out) == 1
         assert _eval(out, f, 1.5, 2.5) == f(1.5, 2.5)
@@ -563,12 +560,12 @@ class TestRegression:
 
     def test_cleanup_chain_collapses_redundant_binds(self):
         """RoundElim intentionally leaves redundant operand binds
-        (``_t = literal`` lines) that the documented downstream
+        (``t = literal`` lines) that the documented downstream
         cleanup chain — :class:`ConstFold` then :class:`CopyPropagate`
         then :class:`DeadCodeEliminate` — is expected to collapse.
 
         ``ConstFold`` is the load-bearing piece: it inlines value-bound
-        temps (``_t = 1`` → uses of ``_t`` become ``1``) via the value
+        temps (``t = 1`` → uses of ``t`` become ``1``) via the value
         flow from :class:`PartialEval`, so the temps become dead.
         ``CopyPropagate`` handles Var→Var copies (also created by the
         per-op bind scheme).  ``DeadCodeEliminate`` removes the
@@ -588,7 +585,7 @@ class TestRegression:
                 return (1.0 + 2.0) * 3.0
 
         after_elim = RoundElim.apply(f.ast)
-        # The verbose intermediate form has several `_t` temps (per
+        # The verbose intermediate form has several `t` temps (per
         # operand + per op result).
         elim_temps = _count_fresh_temp_assigns(after_elim)
         assert elim_temps > 1, (

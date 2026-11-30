@@ -258,27 +258,19 @@ class MPFixedContext(OrdinalContext):
         if not isinstance(enable_neg_zero, bool):
             raise TypeError(f'Expected \'bool\' for enable_neg_zero={enable_neg_zero}, got {type(enable_neg_zero)}')
 
+        fmt = MPFixedFormat(nmin, enable_nan, enable_inf, enable_neg_zero)
+
         if nan_value is not None:
             if not isinstance(nan_value, Float):
-                raise TypeError(f'Expected \'RealFloat\' for nan_value={nan_value}, got {type(nan_value)}')
-            if not enable_nan:
-                if nan_value.isinf:
-                    if not enable_inf:
-                        raise ValueError('Rounding NaN to infinity, but infinity not enabled')
-                elif nan_value.is_finite():
-                    if not nan_value.as_real().is_more_significant(nmin):
-                        raise ValueError('Rounding NaN to unrepresentable value')
+                raise TypeError(f'Expected \'Float\' for nan_value={nan_value}, got {type(nan_value)}')
+            if not enable_nan and not fmt.representable_in(nan_value):
+                raise ValueError(f'Rounding NaN to unrepresentable value {nan_value}')
 
         if inf_value is not None:
             if not isinstance(inf_value, Float):
-                raise TypeError(f'Expected \'RealFloat\' for inf_value={inf_value}, got {type(inf_value)}')
-            if not enable_inf:
-                if inf_value.isnan:
-                    if not enable_nan:
-                        raise ValueError('Rounding Inf to NaN, but NaN not enabled')
-                elif inf_value.is_finite():
-                    if not inf_value.as_real().is_more_significant(nmin):
-                        raise ValueError('Rounding Inf to unrepresentable value')
+                raise TypeError(f'Expected \'Float\' for inf_value={inf_value}, got {type(inf_value)}')
+            if not enable_inf and not fmt.representable_in(inf_value):
+                raise ValueError(f'Rounding Inf to unrepresentable value {inf_value}')
 
         self.nmin = nmin
         self.rm = rm

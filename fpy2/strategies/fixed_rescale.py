@@ -82,10 +82,10 @@ def rescale_fixed(func: Function, where: int | Cursor | None = None) -> Function
             with fp.FixedContext(True, -16, 32):
                 with fp.FixedContext(True, 0, 32):
                     with fp.REAL:
-                        _t = (65536 * a)
-                    _t3 = fp.round(_t)
+                        t = (65536 * a)
+                    t3 = fp.round(t)
                     with fp.REAL:
-                        aq = (fp.rational(1, 65536) * _t3)
+                        aq = (fp.rational(1, 65536) * t3)
             return aq
 
     :func:`fpy2.strategies.simplify` drops the block, which no longer rounds.

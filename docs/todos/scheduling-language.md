@@ -13,7 +13,7 @@ Each item says what transfers and what it fixes here.
 Failure used to be inconsistent: an out-of-range `where` raised `ValueError`
 in `inline`, `split`, and `unroll_for`, but silently no-opped in the
 block-based rounding operators, and a *declined* rewrite —
-`agrees` refusing a format it cannot reproduce — was also a silent no-op, so
+a probe check refusing a format it cannot reproduce — was also a silent no-op, so
 "it worked" and "nothing happened" printed the same.
 
 The contract is the two-kind taxonomy every surveyed system converged on (Exo 2:
@@ -150,7 +150,7 @@ needs a second import from the transform layer.
 ## Not recommended
 
 - **SMT equivalence checking** (Exo 2's safety mechanism). Probes —
-  `fixed_probes` / `agrees` — fit rounding semantics exactly and are already
+  `try_round` / `same_value` — fit rounding semantics exactly and are already
   in place; Exo 2 reports 30 s – 2 min to run a schedule under SMT.
 - **E-graphs / sketch-guided search.** Rewrite *search* is not the bottleneck;
   schedules here are short. The one idea worth keeping from guided equality

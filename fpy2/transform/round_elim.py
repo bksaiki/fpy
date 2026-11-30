@@ -17,8 +17,8 @@ eliminable ``Round`` / ``Cast`` collapses to its argument.
        ...
        t_n = e_n                # of each operand
        with fp.REAL:
-           _t = g(t_1, ..., t_n)
-       a = _t
+           t = g(t_1, ..., t_n)
+       a = t
 
 The recommended cleanup chain is :class:`fpy2.transform.ConstFold` then
 :class:`fpy2.transform.CopyPropagate` then
@@ -205,7 +205,7 @@ class _RoundElimInstance(DefaultTransformVisitor):
         )
 
     def _fresh(self) -> NamedId:
-        return self.gensym.fresh('_t')
+        return self.gensym.fresh('t')
 
     def _visit_expr(self, e: Expr, ctx: Any) -> Expr:
         if isinstance(e, (Round, Cast)) and self._is_eliminable(e):

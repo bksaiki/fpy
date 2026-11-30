@@ -133,8 +133,8 @@ class TestListComp:
         assert 'for (int8_t i = 0; i < 5; ++i) {' in out
         # `range(5)` has a proven length, so the comprehension fills a
         # std::array through a running index rather than push_back
-        assert 'uint8_t _t = (i * i);' in out
-        assert re.search(r'sq\[static_cast<size_t>\(\w+\)\] = _t;', out)
+        assert 'uint8_t t = (i * i);' in out
+        assert re.search(r'sq\[static_cast<size_t>\(\w+\)\] = t;', out)
         assert 'std::array<uint8_t, 5>' in out  # {0,1,4,9,16} fits u8
         assert 'push_back' not in out
 

@@ -69,11 +69,11 @@ def elim_iter(
         @fp.fpy
         def dot(xs, ys):
             acc = 0
-            _src = xs
-            _src5 = ys
-            for _i in range(len(_src)):
-                x = _src[_i]
-                y = _src5[_i]
+            src = xs
+            src5 = ys
+            for i in range(len(src)):
+                x = src[i]
+                y = src5[i]
                 acc = (acc + (x * y))
             return acc
     """

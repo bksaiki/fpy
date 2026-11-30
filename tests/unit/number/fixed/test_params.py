@@ -1,4 +1,5 @@
 
+import fpy2 as fp
 from fpy2 import (
     UINT8, UINT16, UINT32, UINT64,
     SINT8, SINT16, SINT32, SINT64,
@@ -58,3 +59,16 @@ class TestIntegerParams():
         assert UINT64.maxval() == RealFloat.from_int(18446744073709551615)
         assert UINT64.largest() == RealFloat.from_int(18446744073709551615)
         assert UINT64.smallest() == RealFloat.from_int(0)
+
+
+class TestEquality:
+    def test_a_fixed_context_is_not_the_bounded_context_it_rounds_like(self):
+        """Their formats differ, so they must not compare or hash as one."""
+        fixed = fp.FixedContext(True, 0, 8)
+        bounded = fp.MPBFixedContext(
+            -1, RealFloat.from_int(127), neg_maxval=RealFloat.from_int(-128),
+            enable_neg_zero=False,
+        )
+        assert fixed.format() != bounded.format()
+        assert fixed != bounded
+        assert fixed == fp.FixedContext(True, 0, 8)

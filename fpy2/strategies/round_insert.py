@@ -90,10 +90,10 @@ def insert_round(
         def sum_sq(x, y):
             with fp.REAL:
                 with fp.FP64:
-                    _t = (x * x)
+                    t4 = (x * x)
                 with fp.FP64:
-                    _t4 = (y * y)
-                t = (_t + _t4)
+                    t5 = (y * y)
+                t = (t4 + t5)
             return t
 
     The add is left exact, and `where=0` naming it is declined: the exact sum

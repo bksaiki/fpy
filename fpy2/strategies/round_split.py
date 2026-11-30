@@ -107,8 +107,8 @@ def split_round(
         )
         def scale(x, y):
             with MPBFloatContext(pmax=26, ..., rm=RoundingMode.RTO):
-                _t = (x * y)
-            return fp.round(_t)
+                t = (x * y)
+            return fp.round(t)
 
     Passing ``fp.FP64`` works too, for a different reason: the exact FP32 product
     is 48 digits, which FP64 holds, so the intermediate rounding is the identity

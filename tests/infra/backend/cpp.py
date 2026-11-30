@@ -1903,7 +1903,7 @@ def _regression_enumerate_row_write(xss: list[list[fp.Real]]) -> fp.Real:
     this pins the pair rather than one code path: `optimize=False` materializes
     a `vector<tuple<I, T>>` and reaches the row through a copy synthesized by
     codegen that appears nowhere in the AST, while `optimize=True` (the
-    default) rewrites to an ordinary `row = _src0[i]`.  A boxed list is a
+    default) rewrites to an ordinary `row = src0[i]`.  A boxed list is a
     handle, so both copies share elements.
     """
     with fp.FP64:

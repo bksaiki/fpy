@@ -9,7 +9,7 @@ from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr
-from ..number import Float, RealFloat
+from ..number import Float, RealFloat, same_value
 from ..round import OverflowMode, RoundingDirection, RoundingMode
 from .context import EncodableContext
 from .format import EncodableFormat
@@ -299,7 +299,7 @@ class ExpContext(EncodableContext):
             and self.eoffset == other.eoffset
             and self.rm == other.rm
             and self.overflow == other.overflow
-            and self.inf_value == other.inf_value
+            and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:

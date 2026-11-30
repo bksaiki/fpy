@@ -468,7 +468,7 @@ def _shares_storage(
 
     Not ``is_shared``, which counts every name: what decides a representation is
     whether a second name gets its own *storage*.  ``for row in xss`` and
-    ``ZipElim``'s ``_src = xs`` do not, and are common enough that counting them
+    ``ZipElim``'s ``src = xs`` do not, and are common enough that counting them
     would box most idiomatic programs.  Mirrors the binding rules exactly --
     discounting a name the emitter then copies would be a miscompilation.
 

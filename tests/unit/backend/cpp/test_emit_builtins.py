@@ -92,7 +92,7 @@ class TestEnumerate:
         assert 'std::tuple' not in out
         assert 'std::make_tuple' not in out
         # the source is indexed directly -- copy propagation reaches the
-        # `_src` alias `EnumerateElim` binds, so not even a reference is left
+        # `src` alias `EnumerateElim` binds, so not even a reference is left
         assert 'xs[static_cast<size_t>(i)]' in out
         # ``i`` is the loop counter itself.
         assert 'for (int64_t i = 0;' in out

@@ -299,6 +299,11 @@ class TestFloatFormatSpecialValues:
         with pytest.raises(ValueError):
             f_noinf.from_ordinal(sentinel, infval=True)
 
+    def test_fixed_from_ordinal_inf_gated_by_enable_inf(self):
+        fmt = fp.number.format.MPBFixedFormat(-1, fp.RealFloat(c=7))
+        with pytest.raises(ValueError):
+            fmt.from_ordinal(fmt._pos_maxval_ord + 1, infval=True)
+
     def test_context_from_format_keeps_disabled_specials(self):
         for fmt in (self._mpb(enable_nan=False), self._mpb(enable_inf=False)):
             ctx = fp.MPBFloatContext.from_format(fmt)

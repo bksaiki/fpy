@@ -6,6 +6,8 @@ keep the bare-emitter output strings stable against optimizing
 transforms (notably :class:`fpy2.transform.RoundElim`).
 """
 
+import re
+
 import fpy2 as fp
 
 from fpy2.backend.cpp import CppCompiler
@@ -249,10 +251,10 @@ class TestElseIfChain:
         # the hoisted temporaries sit inside the `else`, not before it
         lines = [ln.strip() for ln in out.splitlines()]
         i_else = lines.index('} else {')
-        # any `TYPE _tN ...;` declaration -- which storage inference picks is
+        # any `TYPE tN ...;` declaration -- which storage inference picks is
         # not what this test is about
         hoisted = [i for i, ln in enumerate(lines)
-                   if len(p := ln.split()) >= 2 and p[1].startswith('_t')]
+                   if len(p := ln.split()) >= 2 and re.fullmatch(r't\d*', p[1])]
         assert hoisted, 'expected the condition to hoist a temporary'
         # the inner `if` is the one after the `else`; its condition reads a
         # name the setup bound, whichever name statement form gave it

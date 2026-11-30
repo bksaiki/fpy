@@ -21,9 +21,11 @@ from fpy2.ast import (
     ReturnStmt,
     Size,
     Var,
+    WhileStmt,
 )
 from fpy2.number import Context
 from fpy2.transform import ConstFold, Simplify, UnfoldZip
+from fpy2.transform.path import walk_stmts
 
 
 def _return_expr(fd):
@@ -304,6 +306,26 @@ class TestVariableSubstitution:
             f'op should not fold under enable_op=False; got {type(e).__name__}'
         ctx_stmt = _outer_context_stmt(folded)
         assert isinstance(ctx_stmt.ctx, ForeignVal)
+
+
+class TestNestedLoops:
+    def test_an_inner_condition_is_not_folded_from_an_earlier_pass(self):
+        """The inner loop's phi is constant only on the outer loop's first
+        pass; folding its condition from that pass made the loop infinite."""
+        @fp.fpy
+        def f(n: fp.Real) -> fp.Real:
+            x = 0
+            while x < n:
+                if x > 0:
+                    y = x
+                    while y < 1:
+                        y = y
+                x = x + 1
+            return x
+
+        g = ConstFold.apply(f.ast)
+        inner = [s for _, s in walk_stmts(g) if isinstance(s, WhileStmt)][1]
+        assert isinstance(inner.cond.args[0], Var), inner.cond.format()
 
 
 class TestPhiMergeFolding:

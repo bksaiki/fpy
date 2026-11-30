@@ -8,8 +8,10 @@ differing only in which pattern they match and which sources they index.
 Each has two paths, with different capabilities:
 
 *Statement (for-loop) path.*  A statement slot exists before the loop, so each
-source binds to a fresh ``_srcK`` temp — evaluated once, and immune to the body
-rebinding the name it came from.  A binding slot of any arity lowers to a
+source binds to a fresh ``srcK`` temp — evaluated once, and immune to the body
+rebinding the name it came from.  The temp aliases the source, so a loop whose
+body may replace a source element is left alone: the iterable is built before the
+loop and must not see that write.  A binding slot of any arity lowers to a
 destructuring assign the backends already handle.  :class:`Ctx` is what lets a
 statement visitor emit that preamble.
 
@@ -24,16 +26,25 @@ Anything failing a guard is left alone for the backend to materialize.
 """
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
-from ..analysis import DefineUseAnalysis
+from ..analysis import (
+    Alias,
+    AliasAnalysis,
+    DefineUseAnalysis,
+    TypeInfer,
+    TypeInferError,
+)
+from ..ast.accessors import subblocks, subexprs
 from ..ast.fpyast import (
     Assign,
+    Call,
     Expr,
     ForStmt,
     Fst,
     FuncDef,
+    IndexedAssign,
     Integer,
     Len,
     ListComp,
@@ -56,7 +67,7 @@ from .utils import clone
 @dataclasses.dataclass
 class Ctx:
     """Block-walk accumulator: a rewriting statement visitor appends its
-    ``_srcK = ...`` preamble here and returns the rewritten statement, which
+    ``srcK = ...`` preamble here and returns the rewritten statement, which
     the block visitor then appends — one-to-many statement expansion without a
     custom statement visitor."""
     stmts: list[Stmt]
@@ -146,13 +157,13 @@ def index_access(arg: Expr, idx: NamedId) -> Callable[[], Expr]:
 def comp_binding_is_pairs(binding: Id | TupleBinding) -> bool:
     """Whether the comprehension path can lower the binding slot *binding*.
 
-    A slot's own value is reached by direct indexing (``srcK[_i]``), but a slot
+    A slot's own value is reached by direct indexing (``srcK[i]``), but a slot
     that *destructures* has its leaves reached by a pair-only ``fst``/``snd``
     chain (see :func:`destructure_subst`), so it — and everything nested within
     it — must have arity 2.  A name or underscore needs no accessor at all.
 
     The enclosing target is exempt: its elements *are* the slots, each reached
-    by its own ``srcK[_i]``.
+    by its own ``srcK[i]``.
     """
     match binding:
         case TupleBinding():
@@ -220,17 +231,45 @@ class SubstNames(DefaultTransformVisitor):
             self._subst.update(shadowed)
 
 
+def _stmts_in(block: StmtBlock) -> Iterator[Stmt]:
+    """Every statement in *block*, nested ones included."""
+    for s in block.stmts:
+        yield s
+        for _, sub in subblocks(s):
+            yield from _stmts_in(sub)
+
+
+def _may_store(block: StmtBlock) -> bool:
+    """Whether *block* may store into a list: an `xs[i] = e`, or a call."""
+    for s in _stmts_in(block):
+        if isinstance(s, IndexedAssign):
+            return True
+        todo = [e for _, _, e in subexprs(s)]
+        while todo:
+            e = todo.pop()
+            if isinstance(e, Call):
+                return True
+            todo.extend(c for _, _, c in subexprs(e))
+    return False
+
+
 class IterElimInstance(DefaultTransformVisitor):
     """Single-use visitor driving an iterable elimination; a subclass says
     which pattern it rewrites (`_match`)."""
 
     func: FuncDef
+    def_use: DefineUseAnalysis
     gensym: Gensym
+    _alias: AliasAnalysis | None
+    _ill_typed: bool
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis) -> None:
         super().__init__()
         self.func = func
+        self.def_use = def_use
         self.gensym = Gensym(reserved=def_use.names())
+        self._alias = None
+        self._ill_typed = False
 
     def apply(self) -> FuncDef:
         return self._visit_function(self.func, None)
@@ -245,7 +284,7 @@ class IterElimInstance(DefaultTransformVisitor):
         counter, a discarded one gets a fresh name nothing reads."""
         if isinstance(idx, NamedId):
             return idx
-        return self.gensym.fresh('_i')
+        return self.gensym.fresh('i')
 
     # ------------------------------------------------------------------
     # Block walk with stmt → stmts expansion
@@ -261,9 +300,36 @@ class IterElimInstance(DefaultTransformVisitor):
     # ------------------------------------------------------------------
     # For loops
 
+    def _writes_a_source(self, stmt: ForStmt, plan: Plan) -> bool:
+        """Whether *stmt*'s body may replace an element of a source.  The
+        iterable is built before the loop, so the body must not see such a
+        write, and indexing the source directly would see it.  A write into
+        an element (`xs[i][j] = v`) is seen either way."""
+        if not _may_store(stmt.body):
+            return False
+        if self._ill_typed:
+            return True
+        if self._alias is None:
+            try:
+                types = TypeInfer.check(self.func, def_use=self.def_use)
+            except TypeInferError:
+                self._ill_typed = True
+                return True
+            self._alias = Alias.analyze(self.func, def_use=self.def_use, type_info=types)
+        alias = self._alias
+        sources = [alias.region_of_expr(arg) for arg in plan.args]
+        if any(r is None or alias.callee_writes_at(r) for r in sources):
+            return True
+        for s in _stmts_in(stmt.body):
+            if isinstance(s, IndexedAssign):
+                d = self.def_use.find_def_from_site(s.var, s)
+                if alias.region_of(d, len(s.indices) - 1) in sources:
+                    return True
+        return False
+
     def _visit_for(self, stmt: ForStmt, ctx: Ctx) -> tuple[Stmt, Ctx]:
         matched = self._match(stmt.target, stmt.iterable)
-        if matched is None:
+        if matched is None or self._writes_a_source(stmt, matched[1]):
             return super()._visit_for(stmt, ctx)
         # Recursively rewrite the body first, in case it contains nested
         # patterns.
@@ -273,11 +339,11 @@ class IterElimInstance(DefaultTransformVisitor):
     def _rewrite_for(
         self, stmt: ForStmt, idx_slot: Id, plan: Plan, new_body: StmtBlock, ctx: Ctx,
     ) -> ForStmt:
-        # Bind each source to a fresh `_srcK` before the loop — a discarded
+        # Bind each source to a fresh `srcK` before the loop — a discarded
         # slot's source too, so any side-effect in it still fires once.
         src_names: list[NamedId] = []
         for arg in plan.args:
-            src = self.gensym.fresh('_src')
+            src = self.gensym.fresh('src')
             ctx.stmts.append(Assign(src, None, arg, None))
             src_names.append(src)
 

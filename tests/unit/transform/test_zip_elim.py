@@ -1,7 +1,7 @@
 """
 Unit tests for the :class:`fpy2.transform.ZipElim` transform.
 
-The rewrite mints fresh ``_srcK`` / ``_iK`` names via ``Gensym``,
+The rewrite mints fresh ``srcK`` / ``iK`` names via ``Gensym``,
 whose suffix counts depend on the existing in-scope names — so an
 ``is_equiv`` comparison against a hand-written golden AST is too
 brittle.  Instead, the tests assert two things:
@@ -80,7 +80,7 @@ class TestForLoopRewrite:
         loop = _find_for(new_ast)
         # The rewritten for-stmt's target is a NamedId (the fresh _i).
         assert isinstance(loop.target, NamedId)
-        # The iterable is range(len(_src0)).
+        # The iterable is range(len(src0)).
         assert isinstance(loop.iterable, Range1)
         assert isinstance(loop.iterable.arg, Len)
         # The first two body stmts are the per-iter ListRef assigns.
@@ -217,7 +217,7 @@ class TestWholeTupleTarget:
         loop = _find_for(new_ast)
         assert isinstance(loop.target, NamedId)
         assert isinstance(loop.iterable, Range1)
-        # ``p = (_src0[_i], _src1[_i])`` — a tuple expression, not a ListRef.
+        # ``p = (src0[i], src1[i])`` — a tuple expression, not a ListRef.
         first = loop.body.stmts[0]
         assert isinstance(first, Assign)
         assert isinstance(first.expr, TupleExpr)
@@ -300,6 +300,41 @@ class TestWholeTupleTarget:
                 return acc
 
         assert ZipElim.apply(f.ast).is_equiv(f.ast)
+
+
+class TestWritesToASource:
+    """`zip` builds its list before the loop, so the body must not see a write
+    to a source; indexing the source directly would see it."""
+
+    def test_a_loop_that_replaces_a_source_element_keeps_the_zip(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real], ys: list[fp.Real]) -> fp.Real:
+            acc = 0
+            i = 0
+            for x, _ in zip(xs, ys):
+                if i == 0:
+                    xs[1] = 100
+                acc = acc + x
+                i = i + 1
+            return acc
+
+        new_ast = ZipElim.apply(f.ast)
+        assert new_ast.is_equiv(f.ast)
+        assert _eval(new_ast, f, [1, 2, 3], [4, 5, 6]) == f([1, 2, 3], [4, 5, 6])
+
+    def test_a_write_elsewhere_still_rewrites(self):
+        """A write into another list, or into a row (seen either way)."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xss: list[list[fp.Real]], ys: list[fp.Real]) -> list[fp.Real]:
+            out = [0 for _ in ys]
+            i = 0
+            for xs, y in zip(xss, ys):
+                xs[0] = y
+                out[i] = y
+                i = i + 1
+            return out
+
+        assert not _contains(ZipElim.apply(f.ast), Zip)
 
 
 class TestProperties:

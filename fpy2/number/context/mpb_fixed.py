@@ -171,7 +171,7 @@ class MPBFixedFormat(SizedFormat):
         if not isinstance(x, int):
             raise TypeError(f'Expected \'int\' for x={x}, got {type(x)}')
 
-        if infval:
+        if infval and self.enable_inf:
             pos_maxord = self._pos_maxval_ord + 1
             neg_maxord = self._neg_maxval_ord - 1
         else:
@@ -311,32 +311,22 @@ class MPBFixedContext(SizedContext):
         if num_randbits is not None and not isinstance(num_randbits, int):
             raise TypeError(f'Expected \'int\' for num_randbits={num_randbits}, got {type(num_randbits)}')
 
-        if nan_value is not None:
-            if not isinstance(nan_value, Float):
-                raise TypeError(f'Expected \'RealFloat\' for nan_value={nan_value}, got {type(nan_value)}')
-            if not enable_nan:
-                if nan_value.isinf:
-                    if not enable_inf:
-                        raise ValueError('Rounding NaN to infinity, but infinity not enabled')
-                elif nan_value.is_finite():
-                    if not nan_value.as_real().is_more_significant(nmin):
-                        raise ValueError('Rounding NaN to unrepresentable value')
-
-        if inf_value is not None:
-            if not isinstance(inf_value, Float):
-                raise TypeError(f'Expected \'RealFloat\' for inf_value={inf_value}, got {type(inf_value)}')
-            if not enable_inf:
-                if inf_value.isnan:
-                    if not enable_nan:
-                        raise ValueError('Rounding Inf to NaN, but NaN not enabled')
-                elif inf_value.is_finite():
-                    if not inf_value.as_real().is_more_significant(nmin):
-                        raise ValueError('Rounding Inf to unrepresentable value')
-
         # delegate format-level validation/normalization
         self._fmt = MPBFixedFormat(
             nmin, maxval, neg_maxval, enable_nan, enable_inf, enable_neg_zero,
         )
+
+        if nan_value is not None:
+            if not isinstance(nan_value, Float):
+                raise TypeError(f'Expected \'Float\' for nan_value={nan_value}, got {type(nan_value)}')
+            if not enable_nan and not self._fmt.representable_in(nan_value):
+                raise ValueError(f'Rounding NaN to unrepresentable value {nan_value}')
+
+        if inf_value is not None:
+            if not isinstance(inf_value, Float):
+                raise TypeError(f'Expected \'Float\' for inf_value={inf_value}, got {type(inf_value)}')
+            if not enable_inf and not self._fmt.representable_in(inf_value):
+                raise ValueError(f'Rounding Inf to unrepresentable value {inf_value}')
 
         self.nmin = nmin
         self.pos_maxval = self._fmt.pos_maxval
@@ -352,8 +342,11 @@ class MPBFixedContext(SizedContext):
         self.inf_value = inf_value
 
     def __eq__(self, other: object) -> bool:
+        # a subclass (`FixedContext`) has its own format, so it never equals
+        # the `MPBFixedContext` it rounds like
         return (
             isinstance(other, MPBFixedContext)
+            and type(self) is type(other)
             and self.nmin == other.nmin
             and self.pos_maxval == other.pos_maxval
             and self.neg_maxval == other.neg_maxval
