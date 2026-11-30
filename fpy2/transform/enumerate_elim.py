@@ -5,9 +5,9 @@ vector, so no backend has to materialize an intermediate list of
 
 .. code-block:: python
 
-   for i, x in enumerate(xs):   ->   _src0 = xs
-       BODY                          for i in range(len(_src0)):
-                                         x = _src0[i]
+   for i, x in enumerate(xs):   ->   src0 = xs
+       BODY                          for i in range(len(src0)):
+                                         x = src0[i]
                                          BODY
 
 Ordering: run this *before* :class:`fpy2.transform.ForUnpack`, which rewrites

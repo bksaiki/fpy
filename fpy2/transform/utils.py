@@ -716,7 +716,7 @@ class ExprSiteRewriter(PreambleScoped):
         return self._visit_function(self.func, None)
 
     def _fresh(self) -> NamedId:
-        return self.gensym.fresh('_t')
+        return self.gensym.fresh('t')
 
     def _candidate(self, e: Expr) -> bool:
         """Whether *e* is an expression this rewrite considers at all."""
@@ -850,7 +850,7 @@ class ScopedRoundingRewriter(ExprSiteRewriter):
         arg = e.arg
         if isinstance(arg, Var):
             return arg.name
-        t = self.gensym.fresh('_a')
+        t = self.gensym.fresh('a')
         out.append(Assign(t, None, self._visit_expr(arg, out), e.loc))
         return t
 

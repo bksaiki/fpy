@@ -166,7 +166,7 @@ class TestReferenceBoundNames:
 
     def test_zip_elim_does_not_box_its_operands(self):
         """An *optimization* must not cost a representation.  ``ZipElim``
-        rewrites ``zip(xs, ys)`` into ``_src = xs`` aliases plus indexed
+        rewrites ``zip(xs, ys)`` into ``src = xs`` aliases plus indexed
         access; those are reference bindings, so nothing is copied."""
         @fp.fpy
         def g(xs: list[fp.Real], ys: list[fp.Real]) -> fp.Real:

@@ -38,10 +38,10 @@ integer range is unchanged.
    # After
    with fp.FixedContext(True, 0, 32):       # A(inf, 0, MAX * 2**16)
        with fp.REAL:
-           _t = 65536 * a
-       _r = fp.round(_t)
+           t = 65536 * a
+       t1 = fp.round(t)
        with fp.REAL:
-           aq = fp.rational(1, 65536) * _r
+           aq = fp.rational(1, 65536) * t1
 
 The scale factors are emitted as constants, so :class:`fpy2.transform.ConstFold`
 folds them into the surrounding expressions.
@@ -393,7 +393,7 @@ class _RescaleFixedInstance(ScopedRoundingRewriter):
         if isinstance(scale, Var):
             k = scale.name
         else:
-            k = self.gensym.fresh('_k')
+            k = self.gensym.fresh('k')
             preamble.append(ContextStmt(
                 UnderscoreId(), ForeignVal(REAL, loc),
                 StmtBlock([Assign(k, None, scale, loc)]), loc,
@@ -446,11 +446,11 @@ class _RescaleFixedInstance(ScopedRoundingRewriter):
         name = self._arg_name(e, out)
 
         # scale in: the operand's digits move up to position zero
-        scaled = self.gensym.fresh('_t')
+        scaled = self.gensym.fresh('t')
         up = Assign(scaled, None, Mul(shift.up(), Var(name, loc), loc), loc)
 
         # round under the rescaled context
-        rounded = self.gensym.fresh('_t')
+        rounded = self.gensym.fresh('t')
         round_ = Assign(rounded, None, type(e)(e.func, Var(scaled, loc), loc), loc)
 
         # scale out: the result returns to its original magnitude, under the

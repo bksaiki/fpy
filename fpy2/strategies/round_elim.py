@@ -50,8 +50,8 @@ def elim_round(func: Function) -> Function:
         )
         def prod3(x, y, z):
             with fp.REAL:
-                _t = (x * y)
-            return (_t * z)
+                t = (x * y)
+            return (t * z)
     """
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")

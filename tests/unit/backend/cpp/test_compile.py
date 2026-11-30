@@ -84,7 +84,7 @@ class TestCppCompilerStub:
 
     def test_zip_elim_preserves_tuple_unpack(self):
         """``ZipElim`` rewrites ``for a, b in zip(x, x): a1, a2 = a``
-        into ``a = _src[_i]; a1, a2 = a``.  The tuple-unpack must still
+        into ``a = src[i]; a1, a2 = a``.  The tuple-unpack must still
         type-check against ``a``'s union-find resolved shape.
         """
         from fpy2.types import ListType, RealType, TupleType
@@ -102,7 +102,7 @@ class TestCppCompilerStub:
                 RealType(fp.FP64), RealType(fp.FP64),
             ))],
         )
-        # `_src`/`_src5` are reference bindings, so nothing is copied and
+        # `src`/`src5` are reference bindings, so nothing is copied and
         # the parameter unboxes despite the aliases ZipElim introduces
         assert 'const std::vector<std::tuple<double, double>>& x' in out
 

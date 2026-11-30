@@ -2,7 +2,7 @@
 Unit tests for the :class:`fpy2.transform.EnumerateElim` transform.
 
 Structured like ``test_zip_elim.py``, and for the same reason: the rewrite
-mints fresh ``_srcK`` / ``_iK`` names via ``Gensym``, whose suffix counts
+mints fresh ``srcK`` / ``iK`` names via ``Gensym``, whose suffix counts
 depend on the existing in-scope names, so comparing against a hand-written
 golden AST is too brittle.  Each positive test instead asserts both the
 **structural shape** of the output (did the rewrite fire, and is it
@@ -128,7 +128,7 @@ class TestForLoopRewrite:
         # The index slot became the loop counter itself, keeping its name.
         assert isinstance(loop.target, NamedId)
         assert loop.target.base == 'i'
-        # The iterable is range(len(_src0)).
+        # The iterable is range(len(src0)).
         assert isinstance(loop.iterable, Range1)
         assert isinstance(loop.iterable.arg, Len)
         # One per-iteration assign, for the element slot only — the index
@@ -240,7 +240,7 @@ class TestForLoopRewrite:
         assert isinstance(loop.iterable, Range1)
         assert isinstance(loop.iterable.arg, Len)
         assert isinstance(loop.iterable.arg.arg, Var)
-        assert loop.iterable.arg.arg.name.base == '_src'
+        assert loop.iterable.arg.arg.name.base == 'src'
         _assert_same(new_ast, f, _XS)
 
     def test_nested_loops_both_rewritten(self):
@@ -276,7 +276,7 @@ class TestEnumerateOfZip:
 
     This is why the transform can't defer to :class:`fpy2.transform.ZipElim`:
     after a plain enumerate rewrite the ``zip`` sits on the right-hand side of
-    ``_src0 = zip(...)``, where a transform matching ``zip`` in *iterable*
+    ``src0 = zip(...)``, where a transform matching ``zip`` in *iterable*
     position can no longer reach it.
     """
 
@@ -370,7 +370,7 @@ class TestWholeTupleSlot:
 
         new_ast = EnumerateElim.apply(f.ast)
         loop = _find_for(new_ast)
-        # ``p = (_src0[i], _src1[i])`` — a tuple expression, not a ListRef.
+        # ``p = (src0[i], src1[i])`` — a tuple expression, not a ListRef.
         first = loop.body.stmts[0]
         assert isinstance(first, Assign)
         assert isinstance(first.expr, TupleExpr)

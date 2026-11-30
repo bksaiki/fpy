@@ -1,7 +1,7 @@
 """
 Unit tests for the :class:`fpy2.transform.ZipElim` transform.
 
-The rewrite mints fresh ``_srcK`` / ``_iK`` names via ``Gensym``,
+The rewrite mints fresh ``srcK`` / ``iK`` names via ``Gensym``,
 whose suffix counts depend on the existing in-scope names — so an
 ``is_equiv`` comparison against a hand-written golden AST is too
 brittle.  Instead, the tests assert two things:
@@ -80,7 +80,7 @@ class TestForLoopRewrite:
         loop = _find_for(new_ast)
         # The rewritten for-stmt's target is a NamedId (the fresh _i).
         assert isinstance(loop.target, NamedId)
-        # The iterable is range(len(_src0)).
+        # The iterable is range(len(src0)).
         assert isinstance(loop.iterable, Range1)
         assert isinstance(loop.iterable.arg, Len)
         # The first two body stmts are the per-iter ListRef assigns.
@@ -217,7 +217,7 @@ class TestWholeTupleTarget:
         loop = _find_for(new_ast)
         assert isinstance(loop.target, NamedId)
         assert isinstance(loop.iterable, Range1)
-        # ``p = (_src0[_i], _src1[_i])`` — a tuple expression, not a ListRef.
+        # ``p = (src0[i], src1[i])`` — a tuple expression, not a ListRef.
         first = loop.body.stmts[0]
         assert isinstance(first, Assign)
         assert isinstance(first.expr, TupleExpr)

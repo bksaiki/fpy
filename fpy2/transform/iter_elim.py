@@ -8,7 +8,7 @@ differing only in which pattern they match and which sources they index.
 Each has two paths, with different capabilities:
 
 *Statement (for-loop) path.*  A statement slot exists before the loop, so each
-source binds to a fresh ``_srcK`` temp — evaluated once, and immune to the body
+source binds to a fresh ``srcK`` temp — evaluated once, and immune to the body
 rebinding the name it came from.  The temp aliases the source, so a loop whose
 body may replace a source element is left alone: the iterable is built before the
 loop and must not see that write.  A binding slot of any arity lowers to a
@@ -67,7 +67,7 @@ from .utils import clone
 @dataclasses.dataclass
 class Ctx:
     """Block-walk accumulator: a rewriting statement visitor appends its
-    ``_srcK = ...`` preamble here and returns the rewritten statement, which
+    ``srcK = ...`` preamble here and returns the rewritten statement, which
     the block visitor then appends — one-to-many statement expansion without a
     custom statement visitor."""
     stmts: list[Stmt]
@@ -157,13 +157,13 @@ def index_access(arg: Expr, idx: NamedId) -> Callable[[], Expr]:
 def comp_binding_is_pairs(binding: Id | TupleBinding) -> bool:
     """Whether the comprehension path can lower the binding slot *binding*.
 
-    A slot's own value is reached by direct indexing (``srcK[_i]``), but a slot
+    A slot's own value is reached by direct indexing (``srcK[i]``), but a slot
     that *destructures* has its leaves reached by a pair-only ``fst``/``snd``
     chain (see :func:`destructure_subst`), so it — and everything nested within
     it — must have arity 2.  A name or underscore needs no accessor at all.
 
     The enclosing target is exempt: its elements *are* the slots, each reached
-    by its own ``srcK[_i]``.
+    by its own ``srcK[i]``.
     """
     match binding:
         case TupleBinding():
@@ -284,7 +284,7 @@ class IterElimInstance(DefaultTransformVisitor):
         counter, a discarded one gets a fresh name nothing reads."""
         if isinstance(idx, NamedId):
             return idx
-        return self.gensym.fresh('_i')
+        return self.gensym.fresh('i')
 
     # ------------------------------------------------------------------
     # Block walk with stmt → stmts expansion
@@ -339,11 +339,11 @@ class IterElimInstance(DefaultTransformVisitor):
     def _rewrite_for(
         self, stmt: ForStmt, idx_slot: Id, plan: Plan, new_body: StmtBlock, ctx: Ctx,
     ) -> ForStmt:
-        # Bind each source to a fresh `_srcK` before the loop — a discarded
+        # Bind each source to a fresh `srcK` before the loop — a discarded
         # slot's source too, so any side-effect in it still fires once.
         src_names: list[NamedId] = []
         for arg in plan.args:
-            src = self.gensym.fresh('_src')
+            src = self.gensym.fresh('src')
             ctx.stmts.append(Assign(src, None, arg, None))
             src_names.append(src)
 

@@ -413,7 +413,7 @@ class _FloatToFixedInstance(ScopedRoundingRewriter):
         def rounding(nmin: Expr, reach: Expr) -> list[Stmt]:
             """`target = round(v)` under the format at `nmin`."""
             # the block holds the rounding alone, so a later pass can shift it
-            out = target if not restore_sign else self.gensym.fresh('_t')
+            out = target if not restore_sign else self.gensym.fresh('t')
             stmts: list[Stmt] = [ContextStmt(
                 UnderscoreId(), _ctx_call(nmin, src, alias, loc, reach),
                 StmtBlock([Assign(out, None, Round(None, arg(), loc), loc)]), loc,

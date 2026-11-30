@@ -24,8 +24,8 @@ and leaves the new block one operation to round.
     # after, aimed at `x * x` with a target of FP64
     with fp.REAL:
         with fp.FP64:
-            _t = (x * x)
-        t = _t + (y * y)
+            t1 = (x * x)
+        t = t1 + (y * y)
 
 Because the inserted rounding is verified an identity it changes no value, so
 operations may be given formats one at a time and in any order -- including one

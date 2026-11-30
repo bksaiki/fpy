@@ -10,11 +10,11 @@ intermediate list of tuples.
 
 is rewritten to::
 
-   _src0 = xs
-   _src1 = ys
-   for _i in range(len(_src0)):
-       a = _src0[_i]
-       b = _src1[_i]
+   src0 = xs
+   src1 = ys
+   for i in range(len(src0)):
+       a = src0[i]
+       b = src1[i]
        BODY
 
 Ordering note: run :class:`ZipElim` *before*

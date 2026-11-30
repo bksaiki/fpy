@@ -410,19 +410,19 @@ class TestTheMotivatingSchedule:
 
     def test_the_query_finds_the_scale(self):
         before, _ = _scheduled()
-        assert '_k' in _query(before, which=2)
+        assert 'k' in _query(before, which=2)
 
     def test_the_scale_leaves_the_loop(self):
         before, after = _scheduled()
-        assert '_k' in _body_names(before.ast)
-        assert '_k' not in _body_names(after.ast)
+        assert 'k' in _body_names(before.ast)
+        assert 'k' not in _body_names(after.ast)
 
     def test_both_scale_factors_leave_the_loop(self):
         """What statement-level motion alone could not reach: the two powers
         were operands, recomputed once per element."""
         before, after = _scheduled()
-        assert '(2 ** -_k)' in _loop_bodies_text(before.ast)
-        assert '(2 ** _k)' in _loop_bodies_text(before.ast)
+        assert '(2 ** -k)' in _loop_bodies_text(before.ast)
+        assert '(2 ** k)' in _loop_bodies_text(before.ast)
         assert '2 **' not in _loop_bodies_text(after.ast)
 
     def test_the_loop_body_is_a_multiply_a_round_and_a_store(self):
@@ -442,7 +442,7 @@ class TestTheMotivatingSchedule:
 
     def test_the_handoff_to_hoist_scale_holds(self):
         """`HoistScale`'s precondition, checked rather than eyeballed: in
-        ``ts[i] = (2 ** _k) * _t``, every name the factor reads is bound before
+        ``ts[i] = (2 ** k) * _t``, every name the factor reads is bound before
         the loop.  False beforehand — `_k` is bound in the body — and true
         after, which is what makes PR 2 applicable at all."""
         before, after = _scheduled()

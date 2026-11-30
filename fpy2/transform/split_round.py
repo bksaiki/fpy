@@ -18,8 +18,8 @@ where it picks up the target's own mode.
     # before                       # after, split through an RTO intermediate
     with fp.FP32:                  with fp.FP32:
         t = x * y                      with <intermediate>:
-                                           _t = x * y
-                                       t = round(_t)
+                                           t1 = x * y
+                                       t = round(t1)
 
 Explicit ``Round`` / ``Cast`` nodes are deliberately not candidates: splitting a
 rounding is the inverse of merging two, and admitting them makes a second

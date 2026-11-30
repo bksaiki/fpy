@@ -2462,8 +2462,8 @@ class TestFramesOnDesugaredLoops:
         assert self._desugared_round(f, [self.L32], 'f').pmax == 13
 
     def test_a_zip_survives_its_materialized_range(self):
-        """`zip` desugars to `_i = t[j]` over `t = range(len(xs))`.  Since
-        `range(n)[i] == i`, `_i` is a full index too."""
+        """`zip` desugars to `i = t[j]` over `t = range(len(xs))`.  Since
+        `range(n)[i] == i`, `i` is a full index too."""
         @fp.fpy(ctx=fp.REAL)
         def g(xs, ys):
             ps = [x * y for x, y in zip(xs, ys)]
@@ -3765,7 +3765,7 @@ class TestBranchRefinement:
         low = strat.rescale_fixed(strat.float_to_fixed(
             strat.unfold_overflow(ref)))
         info = FormatInfer.analyze(low.ast)
-        scale_in = next(b for d, b in info.by_def.items() if str(d.name) == '_t7')
+        scale_in = next(b for d, b in info.by_def.items() if str(d.name) == 't7')
         assert self._pos(scale_in) < 2.0 ** 64
 
 
