@@ -9,6 +9,7 @@ from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
 from ..utils import Unionfind, default_repr
 from .defs import DefAnalysis
+from .live_vars import LiveVars
 from .reachability import Reachability, ReachabilityAnalysis
 
 __all__ = [
@@ -251,6 +252,8 @@ class _ReachingDefs(DefaultVisitor):
     ast: FuncDef | StmtBlock
     def_ids: dict[StmtBlock, set[NamedId]]
     reachability: ReachabilityAnalysis
+    live_at_join: dict[Stmt, frozenset[NamedId]] | None
+    """variables live at each join; `None` (a block) is everything"""
 
     indices: Unionfind[int]
     idx_to_def: dict[int, Definition]
@@ -264,6 +267,7 @@ class _ReachingDefs(DefaultVisitor):
         self.ast = ast
         self.def_ids = def_ids
         self.reachability = Reachability.analyze(ast)
+        self.live_at_join = LiveVars.analyze_joins(ast) if isinstance(ast, FuncDef) else None
 
         self.indices = Unionfind()
         self.idx_to_def = {}
@@ -313,6 +317,17 @@ class _ReachingDefs(DefaultVisitor):
         and needs no phi -- matching `SyntaxCheck`'s terminated envs."""
         return not self.reachability.falls_through(block)
 
+    def _is_live(self, stmt: Stmt, name: NamedId) -> bool:
+        return self.live_at_join is None or name in self.live_at_join[stmt]
+
+    def _drop_dead(self, stmt: Stmt, ctx: _DefCtx, *outs: _DefCtx) -> _DefCtx:
+        """*ctx* without the names dead at the join *stmt* that a path into it
+        rebinds: no one definition reaches the join, and no use needs one."""
+        return {
+            name: d for name, d in ctx.items()
+            if self._is_live(stmt, name) or all(out.get(name) == d for out in outs)
+        }
+
     def _unify_def(self, i1: int, i2: int) -> int:
         """
         Unify two definitions in the union-find structure.
@@ -349,6 +364,7 @@ class _ReachingDefs(DefaultVisitor):
     def _visit_if1(self, stmt: If1Stmt, ctx: _DefCtx) -> _DefCtx:
         self._visit_expr(stmt.cond, ctx)
         body_out = self._visit_block(stmt.body, ctx)
+        ctx = self._drop_dead(stmt, ctx, body_out)
         phis: _DefCtx = {}
         for name, orig in ctx.items():
             if orig != body_out[name]:
@@ -361,14 +377,15 @@ class _ReachingDefs(DefaultVisitor):
         self._visit_expr(stmt.cond, ctx)
         ift_out = self._visit_block(stmt.ift, ctx)
         iff_out = self._visit_block(stmt.iff, ctx)
-        # introduce phi nodes for:
+        ctx = self._drop_dead(stmt, ctx, ift_out, iff_out)
+        # introduce phi nodes, for names live after the `if`, for:
         # (i) redefinitions in the branches
         # (ii) introductions in both branches
         phis: _DefCtx = {}
         for name in ift_out.keys() & iff_out.keys():
             d_ift = ift_out[name]
             d_iff = iff_out[name]
-            if d_ift != d_iff:
+            if d_ift != d_iff and self._is_live(stmt, name):
                 phi, ctx = self._add_phi(name, stmt, d_ift, d_iff, ctx)
                 phis[name] = phi
         # (iii) an introduction in the one branch that reaches the join.  A
@@ -381,7 +398,7 @@ class _ReachingDefs(DefaultVisitor):
         if ift_end != iff_end:
             live_out = iff_out if ift_end else ift_out
             for name, d in live_out.items():
-                if name not in ctx:
+                if name not in ctx and self._is_live(stmt, name):
                     phi, ctx = self._add_phi(name, stmt, d, d, ctx)
                     phis[name] = phi
         self.phis[stmt] = phis
@@ -394,10 +411,13 @@ class _ReachingDefs(DefaultVisitor):
         enter: Callable[[_DefCtx], _DefCtx],
     ) -> _DefCtx:
         """Visits a loop body, entered through *enter*, with phi nodes for
-        every variable it mutates."""
+        every variable it mutates that is live at its head."""
+        mutated = ctx.keys() & self.def_ids[stmt.body]
+        ctx = {name: d for name, d in ctx.items()
+               if name not in mutated or self._is_live(stmt, name)}
+        mutated &= ctx.keys()
         # temporary phi node `x' = phi(x, x)` for each mutated variable
         body_in = ctx.copy()
-        mutated = ctx.keys() & self.def_ids[stmt.body]
         for intro in mutated:
             _, body_in = self._add_phi(intro, stmt, ctx[intro], ctx[intro], body_in, is_loop=True)
         body_in = enter(body_in)

@@ -218,6 +218,43 @@ class TestTerminatedBranchJoin:
         assert f(False) == 1
 
 
+class TestMergesOnlyLiveNames:
+    """A join merges only the names live after it: a merge nothing reads would
+    still make its operands one object."""
+
+    def test_a_dead_rebinding_is_not_merged(self):
+        @fp.fpy
+        def f(x: fp.Real, c: bool) -> fp.Real:
+            if c:
+                r = x
+            else:
+                x = x * 2
+                r = x + 1
+            return r
+
+        info = DefineUse.analyze(f.ast)
+        phis = {str(p.name) for p in info.phis[f.ast.body.stmts[0]]}
+        assert phis == {'r'}
+
+    def test_the_back_edge_keeps_a_name_live(self):
+        """``y`` is not read after the loop, but the next iteration reads it."""
+        @fp.fpy
+        def f(x: fp.Real) -> fp.Real:
+            y = x
+            z = 0
+            while z < 10:
+                z = z + y
+                if z > 5:
+                    y = y * 2
+            return z
+
+        info = DefineUse.analyze(f.ast)
+        loop = _find_while(f.ast.body)
+        inner = loop.body.stmts[1]
+        assert 'y' in {str(p.name) for p in info.phis[inner]}
+        assert 'y' in {str(p.name) for p in info.phis[loop]}
+
+
 class TestAssertMessage:
     """An `assert`'s message is an expression like any other."""
 

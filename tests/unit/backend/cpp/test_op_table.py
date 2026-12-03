@@ -123,7 +123,8 @@ class TestTheBoundDecidesNotJustTheType:
             if c > 0:
                 t = (a, b)
                 a, b = b, a
-            return t
+            # read after the `if`, the swap puts `a` in `double` storage
+            return t if a > b else (b, a)
 
         out = CppCompiler().compile(f, ctx=fp.FP64, arg_types=self._ARGS)
         assert 'static_cast<float>(a)' in out
@@ -136,7 +137,8 @@ class TestTheBoundDecidesNotJustTheType:
                 with fp.FP32:
                     s = a + a
                 a, b = b, a
-            return s
+            # read after the `if`, the swap puts `a` in `double` storage
+            return s + a
 
         out = CppCompiler().compile(f, ctx=fp.FP64, arg_types=self._ARGS)
         assert '(static_cast<float>(a) + static_cast<float>(a))' in out

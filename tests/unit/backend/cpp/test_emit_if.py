@@ -218,18 +218,15 @@ class TestElseIfChain:
         assert out.count('} else {') == 1
 
     def test_an_arm_declaring_a_variable_still_compiles(self):
-        """A class anchored to the nested ``if`` is declared *before* it, and
-        the flattened form has no position for that declaration.
+        """Each arm's ``z`` is its own variable, declared inside its arm, so
+        the chain flattens.
 
         Regression: flattening emitted `} else if (...) { z = 2; ... }` with no
         declaration of `z` anywhere, which does not compile.  A line-order
         assertion cannot catch this -- only building the output can.
 
-        ``z`` is branch-local, so its class is anchored to the *nested* ``if``
-        and its declaration goes just inside the outer ``else`` -- which is the
-        position flattening removes.  It holds a call and is read twice, or
-        `Simplify` collapses it: a local that only aliases a temporary does not
-        survive, and then there is nothing to nest for.
+        ``z`` is dead after the nested ``if``, so no merge joins the arms.  It
+        holds a call and is read twice, or `Simplify` collapses it.
         """
         @fp.fpy(ctx=fp.FP64)
         def f(x: fp.Real) -> fp.Real:
@@ -246,8 +243,7 @@ class TestElseIfChain:
         # `conftest` compiles it, which is what a declaration moved out of
         # scope would fail
         out = CppCompiler().compile(f, arg_types=[RealType(fp.FP64)])
-        # the shared declaration forces the nesting to stay
-        assert 'else if' not in out
+        assert 'else if' in out
 
     def test_setup_keeps_the_nesting(self):
         """A condition needing statements of its own must not be flattened.

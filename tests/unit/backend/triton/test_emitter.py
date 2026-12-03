@@ -670,6 +670,25 @@ class TestBranch:
         out = _emit(f, [_R32, _R32])
         assert out.index('y = __t1') < out.index('w = (y * 3.0)')
 
+    def test_the_second_arm_reads_what_a_nested_branch_overwrote(self):
+        """``y`` is dead after the inner ``if``, so no definition of it leaves
+        the first arm, yet the arm still overwrites it."""
+        @fp.fpy(ctx=fp.FP32)
+        def f(x: fp.Real, z: fp.Real):
+            y = x
+            if x < 0:
+                if z < 0:
+                    y = z
+                    w = y * 2
+                else:
+                    w = z
+            else:
+                w = y * 3
+            return w
+
+        out = _emit(f, [_R32, _R32])
+        assert out.index('y = __t1') < out.index('w = (y * 3.0)')
+
     def test_a_store_in_an_arm_carries_its_mask(self):
         @fp.fpy(ctx=fp.FP32)
         def f(out: list[fp.Real], x: fp.Real):
