@@ -177,5 +177,6 @@ cython_debug/
 .vscode/
 tests/unit/backend/cpp/test_unbox_runtime.py
 
-# Common output directory
+# Miscallaneous
 output/
+*.pdf
