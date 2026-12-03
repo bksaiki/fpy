@@ -204,6 +204,20 @@ class TestCompToLoop:
         assert re.search(r'\bacc\w* = fp\.empty', out.format())
         assert _agree(f, [1.0, 2.0])
 
+    def test_an_iterable_reading_the_target_keeps_its_accumulator(self):
+        """``xs = [... for x in xs]`` fills a fresh list: filling ``xs`` would
+        first copy the old list to a temp, a second name on it that the cpp
+        backend's ``UnboxMode.STRICT`` refuses."""
+        @fp.fpy(ctx=fp.FP64)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            xs = [x * 2.0 for x in xs]
+            return xs
+
+        out = CompToLoop.apply(f.ast, temp_id=NamedId('acc'))
+        assert re.search(r'\bacc\w* = fp\.empty', out.format())
+        assert 'xs = fp.empty' not in out.format()
+        assert _agree(f, [1.0, 2.0])
+
     def test_a_nested_comprehension_allocates_into_its_slot(self):
         """``[[...] for ...]`` lowers in two passes: the outer one turns the
         inner into ``acc[i] = [...]``, and that slot is the place the inner's
