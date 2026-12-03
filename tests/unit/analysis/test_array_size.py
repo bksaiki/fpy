@@ -604,6 +604,22 @@ class TestArraySizeInfer:
 
         assert self._slice_bound(f).size == 64
 
+    def test_list_slice_offset_read_from_a_list(self) -> None:
+        """``i = t[j]`` is no sum, so ``i`` itself is the base and
+        ``x[i : i + 4]`` -> 4.  `CompToLoop` binds a comprehension's index
+        this way."""
+
+        @fp.fpy(ctx=fp.REAL)
+        def f(x: list[fp.Real]) -> list[fp.Real]:
+            t = range(0, len(x), 4)
+            ys = []
+            for j in range(len(t)):
+                i = t[j]
+                ys = x[i:i + 4]
+            return ys
+
+        assert self._slice_bound(f).size == 4
+
     def test_list_slice_range_target_under_float_is_unknown(self) -> None:
         """A float context may round integers (``FP32`` rounds ``2**24 + 1``),
         so a ``range`` target's ``i + 32`` does not cancel."""

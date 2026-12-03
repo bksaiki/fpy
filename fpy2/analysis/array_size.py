@@ -665,10 +665,12 @@ class _ArraySizeInferInstance(DefaultVisitor):
         if c is not None:
             return (None, 1, c)
 
-        # through a name: `t = i + 32; xs[i:t]` sizes like `xs[i:i+32]`
-        e = self.def_use.defining_expr(e)
-        if not (isinstance(e, Add | Sub | Mul) and (self._is_exact(e) or self._is_int_op(e))):
+        # through a name: `t = i + 32; xs[i:t]` sizes like `xs[i:i+32]`; a name
+        # bound to anything else stays the base, compared by its definition
+        d = self.def_use.defining_expr(e)
+        if not (isinstance(d, Add | Sub | Mul) and (self._is_exact(d) or self._is_int_op(d))):
             return (e, 1, 0)
+        e = d
         match e:
             case Add():
                 for rest, const in ((e.first, e.second), (e.second, e.first)):

@@ -27,8 +27,8 @@ _EXPECTED_REFUSALS = {
     # `e_fdpa` sums exactly: no storage holds the sum (C++ needs 524 bits)
     'amd.cdna1.bf16': _BOTH,
     'amd.cdna1.f16': _BOTH,
-    # C++: the fused sum has no storage, its terms' bounds lost where `prods`
-    # is rebound after the special-value guard.  Triton: `prods` is a list in
+    # C++: rebinding `prods` from itself copies the old list first, and strict
+    # unboxing counts the copy as a second holder.  Triton: `prods` is a list in
     # registers, read whole; and with `cross`, slices of a local list at a
     # loop offset.
     'tpu.v5e.bf16.k128': _BOTH,
