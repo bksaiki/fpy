@@ -43,8 +43,8 @@ Notes:
 
 import fpy2 as fp
 
-from .utils import (exponent, fused_sum, join, make_fma_dpa,
-                   round_down_at, sum_special_values)
+from .utils import (exponent, flush_subnormal, flush_subnormal_signed, fused_sum,
+                    join, make_fma_dpa, overflow_inf, round_down_at, sum_special_values)
 
 RNE_FP32 = fp.FP32
 
@@ -76,23 +76,6 @@ def exponent0(x, emin):
     if not fp.isfinite(x):
         return -1
     return exponent(x, emin)
-
-@fp.fpy(ctx=fp.REAL)
-def overflow_inf(p):
-    """TR-FDPA products overflow to infinity at 2^128 (Sec. 4.2)."""
-    if abs(p) >= 2 ** 128:
-        return -fp.inf() if fp.signbit(p) else fp.inf()
-    return p
-
-@fp.fpy(ctx=fp.REAL)
-def flush_subnormal(x, tiny):
-    """Flushes `x` to +0.0 (the sign is dropped) if `|x| < tiny`."""
-    return 0 if abs(x) < tiny else x
-
-@fp.fpy(ctx=fp.REAL)
-def flush_subnormal_signed(x, tiny):
-    """Flushes `x` to +/-0.0 (the sign is kept) if `|x| < tiny`."""
-    return x * 0 if abs(x) < tiny else x
 
 ###########################################################
 # Model factories
