@@ -1,6 +1,7 @@
 """
-Compilation tests for the MMA-Sim designs (`examples/mmasim/designs.py`):
-each design to C++, compiled with `cc -c`, and to a Triton kernel.
+Compilation tests for the MMA-Sim designs (`examples/mmasim/designs.py`,
+`DESIGNS` and `TPU_DESIGNS`): each design to C++, compiled with `cc -c`, and
+to a Triton kernel.
 
     python -m tests.infra.backend.mmasim            # every design
     python -m tests.infra.backend.mmasim -k volta   # designs whose name matches
@@ -16,16 +17,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'examples' / 'mmasim'))
 
-from designs import DESIGNS, Build, compile_matmul, cpp_compiler, prepare
+from designs import DESIGNS, TPU_DESIGNS, Build, compile_matmul, cpp_compiler, prepare
 
 from .cpp import _CPP_CMD, _CPP_OPTIONS
 
+_BOTH = frozenset({'C++', 'Triton'})
+
 _EXPECTED_REFUSALS = {
     # `e_fdpa` sums exactly: no storage holds the sum (C++ needs 524 bits)
-    'amd.cdna1.bf16',
-    'amd.cdna1.f16',
+    'amd.cdna1.bf16': _BOTH,
+    'amd.cdna1.f16': _BOTH,
+    # C++: the fused sum has no storage, its terms' bounds lost where `prods`
+    # is rebound after the special-value guard.  Triton: `prods` is a list in
+    # registers, read whole; and with `cross`, slices of a local list at a
+    # loop offset.
+    'tpu.v5e.bf16.k128': _BOTH,
+    'tpu.v6e.bf16.k256': _BOTH,
+    'tpu.v7.bf16.k128': _BOTH,
+    'tpu.v7.bf16.k256': _BOTH,
+    # Triton: slices of `cross_halves`' local list at a loop offset
+    'tpu.v7.e4m3.k256': frozenset({'Triton'}),
+    'tpu.v7.e5m2.k256': frozenset({'Triton'}),
 }
-"""Designs both backends refuse; one that compiles must be removed."""
+"""The backends each design is refused by; one that compiles must be removed."""
 
 
 def _compile_cpp(name: str, build: Build, out: Path) -> None:
@@ -37,22 +51,26 @@ def _compile_cpp(name: str, build: Build, out: Path) -> None:
     subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
+_TPU = {name for name, _ in TPU_DESIGNS}
+
+
 def _compile_triton(name: str, build: Build, out: Path) -> None:
-    compile_matmul(build, None)
+    compile_matmul(build, None, fixed_k=name in _TPU)
 
 
 def test_compile_mmasim(select: str | None = None, keep: bool = False) -> list[str]:
     """Every design matching *select* to C++ and to Triton: the failures, as
-    `<design> (<backend>): <error>`.  A refusal fails unless the design is in
-    `_EXPECTED_REFUSALS`, where compiling fails instead."""
-    designs = [(n, b) for n, b in DESIGNS if select is None or re.search(select, n)]
+    `<design> (<backend>): <error>`.  A refusal fails unless
+    `_EXPECTED_REFUSALS` expects it of that backend, where compiling fails
+    instead."""
+    designs = [(n, b) for n, b in DESIGNS + TPU_DESIGNS if select is None or re.search(select, n)]
     failures = []
     with tempfile.TemporaryDirectory(prefix='fpy_mmasim_', delete=not keep) as d:
         if keep:
             print(f'Writing C++ to `{d}`')
         for name, build in designs:
             for backend, compile_ in (('C++', _compile_cpp), ('Triton', _compile_triton)):
-                expected = name in _EXPECTED_REFUSALS
+                expected = backend in _EXPECTED_REFUSALS.get(name, ())
                 try:
                     compile_(name, build, Path(d))
                     status = 'ok'

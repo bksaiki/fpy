@@ -39,10 +39,11 @@ RNE_FP32 = fp.FP32
 P_FP32 = fp.FP32.pmax
 TINY_FP32 = 2.0 ** fp.FP32.emin
 
-# the FP8 datapath's intermediate format: 9 significant bits, unbounded
-# exponent, zero always +0
-P9_RTZ = fp.MPFloatContext(9, fp.RM.RTZ, enable_neg_zero=False)
-P9_RNE = fp.MPFloatContext(9, fp.RM.RNE, enable_neg_zero=False)
+# the FP8 datapath's intermediate format: 9 significant bits in FP32's
+# exponent range, as the hardware carries it (FP8 values never reach its
+# subnormals or overflow, and never produce -0)
+P9_RTZ = fp.IEEEContext(8, 17, fp.RM.RTZ)
+P9_RNE = fp.IEEEContext(8, 17, fp.RM.RNE)
 
 ###########################################################
 # Helpers
@@ -180,8 +181,12 @@ def make_t_fdp():
         d = 0
         for i in range(0, len(A), 8):
             x = partial(A[i:i + 8], B[i:i + 8])
+            # FP64 has at least 2 * 9 + 2 bits, so rounding its sum again
+            # is rounding the exact sum
+            with fp.FP64:
+                s = d + x
             with P9_RNE:
-                d = fp.round(d + x)
+                d = fp.round(s)
         return add_fp32(d, c)
 
     return t_fdp

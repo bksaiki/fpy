@@ -1,15 +1,15 @@
 """
 The MMA-Sim designs, and compiling them to C++ and Triton.
 
-`DESIGNS` lists every modeled instruction.  :func:`prepare` and
-:func:`cpp_compiler` compile a design to C++; :func:`compile_matmul` compiles
-it to a Triton kernel.
+`DESIGNS` lists every modeled GPU instruction, and `TPU_DESIGNS` every TPU
+one.  :func:`prepare` and :func:`cpp_compiler` compile a design to C++;
+:func:`compile_matmul` compiles it to a Triton kernel.
 """
 
 from collections.abc import Callable
 from typing import Any
 
-from models import amd, nv
+from models import amd, nv, tpu
 from models.nv import RNE_FP16, RZ_E8M13, RZ_FP32
 from models.utils import make_fma_dpa
 
@@ -139,6 +139,22 @@ DESIGNS = [
         make_fma_dpa(fp.FP32), _vecs(fp.FP32, fp.FP32, fp.FP32, 4))),
 ]
 
+# (name, builder), as `DESIGNS`: one instruction of fixed `K`, not a chain
+TPU_DESIGNS = [
+    # also v6e vmatpush3
+    ('tpu.v5e.bf16.k128', lambda: (
+        tpu.make_ftz_fdp(26, 4, 2, True, False), _vecs(fp.BF16, fp.BF16, fp.FP32, 128))),
+    ('tpu.v6e.bf16.k256', lambda: (
+        tpu.make_ftz_fdp(26, 4, 4, True, True), _vecs(fp.BF16, fp.BF16, fp.FP32, 256))),
+    ('tpu.v7.bf16.k128', lambda: (
+        tpu.make_ftz_fdp(27, 4, 2, False, False), _vecs(fp.BF16, fp.BF16, fp.FP32, 128))),
+    ('tpu.v7.bf16.k256', lambda: (
+        tpu.make_ftz_fdp(27, 8, 2, False, True), _vecs(fp.BF16, fp.BF16, fp.FP32, 256))),
+    *[(f'tpu.v7.{tag}.k256', lambda a=a: (
+        tpu.make_t_fdp(), _vecs(a, a, fp.FP32, 256)))
+      for tag, a in [('e4m3', fp.MX_E4M3), ('e5m2', fp.MX_E5M2)]],
+]
+
 
 def _declinable(step: Callable[[FuncDef], FuncDef]) -> Callable[[Any, FuncDef], FuncDef]:
     """*step* over a module's functions, where declining (nothing to do) is not
@@ -222,12 +238,15 @@ def typed(build: Build, k: int | None) -> tuple[fp.Function, list[Type]]:
 
 
 def compile_matmul(
-    build: Build, k: int | None,
+    build: Build, k: int | None, *, fixed_k: bool = False,
 ) -> tuple[KernelSource, fp.Function, list[Type]]:
     """The kernel for one design as a matmul, the function it computes and its
     argument types at *k* (:func:`typed`); raises whatever refused it.  The
-    sizes are the kernel's to be told, so one kernel runs at any `k`."""
+    sizes are the kernel's to be told, so one kernel runs at any `k`; with
+    *fixed_k* (a `TPU_DESIGNS` instruction), only at *k*."""
     f, arg_types = typed(build, k)
+    if fixed_k:
+        return _compile(f, arg_types), f, arg_types
     a, b, c, *scales = arg_types
     sym = [_L(a.elt, NamedId('k')), _L(b.elt, NamedId('k')), c,
            *(_L(t.elt, NamedId('s')) for t in scales)]
