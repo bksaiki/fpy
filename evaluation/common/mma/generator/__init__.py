@@ -182,11 +182,6 @@ def _keep(x, tiny):
 
 
 @fp.fpy(ctx=fp.REAL)
-def _same_c(c, es):
-    return c
-
-
-@fp.fpy(ctx=fp.REAL)
 def _exact_add(x, y):
     return x + y
 
@@ -218,13 +213,11 @@ class _Parts:
     tiny_c: float
     tiny_o: float
     e_zero: int
-    ex: fp.Function
     check: bool
     special: fp.Function
     rnd: fp.Function
     add: fp.Function
     term: fp.Function
-    pre_c: fp.Function
     finish: fp.Function
     tail: fp.Function
     """From the products, terms, inputs, the scales' exponent and `c`: the special
@@ -233,13 +226,12 @@ class _Parts:
 
     def __init__(self, d: Design) -> None:
         self.d = d
-        rho, F, rule = d.rho, d.F, _rule(d)
+        rho, rule = d.rho, _rule(d)
         self.e_zero = zero_exponent(d)
         self.keep_in = amd.flush_subnormal if d.ftz else _keep
         self.keep_out = amd.flush_subnormal_signed if d.ftz else _keep
         self.tiny_a, self.tiny_b = 2.0 ** d.a.emin, 2.0 ** d.b.emin
         self.tiny_c, self.tiny_o = 2.0 ** d.c.emin, 2.0 ** d.rho.emin
-        self.ex = amd.exponent0 if rule == 'gtr' else exponent
         self.check = rule != 'ieee'
         self.special = _specials_of_products if rule == 'nv' else _specials_of_terms
         keep_out, tiny_o = self.keep_out, self.tiny_o
@@ -268,49 +260,32 @@ class _Parts:
         def exact(x):
             return x
 
-        @fp.fpy(ctx=fp.REAL)
-        def drop_c(c, es):
-            """GTR-FDPA's: a NaN or infinite `c` read at exponent -1 is dropped
-            when the products' exponent exceeds `F`."""
-            return 0 if not fp.isfinite(c) and max(es) > F else c
-
         self.rnd, self.add = rnd, add
         rounded = d.products == 'rounded'
         self.term = ({(False, False): exact, (False, True): rnd, (True, False): overflowed,
                       (True, True): overflowed_rounded}[rule == 'tr', rounded])
-        self.pre_c = drop_c if rule == 'gtr' else _same_c
         self.finish = finish = _finish(self, _terms(d))
         CHECK, special = self.check, self.special
-        ex, e_zero = self.ex, self.e_zero
+        e_zero = self.e_zero
         emin_a, emin_b = d.a.emin, d.b.emin
 
         @fp.fpy(ctx=fp.REAL)
         def exps(terms, A, B, e_s):
-            return [e_zero if t == 0 else ex(a, emin_a) + ex(b, emin_b) + e_s
+            return [e_zero if t == 0 else exponent(a, emin_a) + exponent(b, emin_b) + e_s
                     for t, a, b in zip(terms, A, B)]
 
         if rule == 'gtr' and d.sum == 'fused':
-            # GTR-FDPA's: the group exponents before the check, which `c` reads
+            # GTR-FDPA's: the even and odd terms' exponents
             rest, N = _gtr_rest(self, _terms(d)), _terms(d)
 
             @fp.fpy(ctx=fp.REAL)
             def tail(ps, terms, A, B, e_s, c):
+                if any([not fp.isfinite(t) for t in terms]) or not fp.isfinite(c):
+                    return special(ps, terms, c)
                 es = exps(terms, A, B, e_s)
                 e_even = max([es[i] for i in range(0, N, 2)])
                 e_odd = max([es[i] for i in range(1, N, 2)])
-                c2 = 0 if not fp.isfinite(c) and max(e_even, e_odd) > F else c
-                if any([not fp.isfinite(t) for t in terms]) or not fp.isfinite(c2):
-                    return special(ps, terms, c2)
-                return rest(terms, e_even, e_odd, c2)
-        elif rule == 'gtr':
-            # GTR-FDPA's `c` reads the exponents before the check
-            @fp.fpy(ctx=fp.REAL)
-            def tail(ps, terms, A, B, e_s, c):
-                es = exps(terms, A, B, e_s)
-                c2 = drop_c(c, es)
-                if any([not fp.isfinite(t) for t in terms]) or not fp.isfinite(c2):
-                    return special(ps, terms, c2)
-                return finish(terms, es, c2)
+                return rest(terms, e_even, e_odd, c)
         else:
             # the exponents after the check, of finite inputs
             @fp.fpy(ctx=fp.REAL)
@@ -629,7 +604,7 @@ def _group_scaled(p: _Parts) -> fp.Function:
     assert d.scales is not None and d.G is not None
     keep_in, tiny_a, tiny_b, tiny_c, term = p.keep_in, p.tiny_a, p.tiny_b, p.tiny_c, p.term
     G, NG, emin_s, e_zero = d.G, _terms(d), d.scales.emin, p.e_zero
-    CHECK, special, pre_c, finish = p.check, p.special, p.pre_c, p.finish
+    CHECK, special, finish = p.check, p.special, p.finish
 
     @fp.fpy(ctx=fp.REAL)
     def group_scaled(A, B, c0, alphas, betas):
@@ -650,7 +625,7 @@ def _group_scaled(p: _Parts) -> fp.Function:
                 es[g] = e_zero
             else:
                 es[g] = exponent(alphas[g], emin_s) + exponent(betas[g], emin_s)
-        return finish(ts, es, pre_c(c, es))
+        return finish(ts, es, c)
     return group_scaled
 
 

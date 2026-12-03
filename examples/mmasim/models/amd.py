@@ -64,20 +64,6 @@ def _default_e_zero_tr(a_ctx: fp.EFloatContext, b_ctx: fp.EFloatContext) -> int:
     return min(a_ctx.expmin + b_ctx.expmin - 1, EMIN_FP32)
 
 ###########################################################
-# Helpers
-
-@fp.fpy(ctx=fp.REAL)
-def exponent0(x, emin):
-    """
-    `exponent`, as the reference implementation reads it via `frexp`
-    (normalized so 1 <= |mantissa| < 2): a NaN or infinity reads
-    exponent -1, independent of its payload.
-    """
-    if not fp.isfinite(x):
-        return -1
-    return exponent(x, emin)
-
-###########################################################
 # Model factories
 
 def make_e_fdpa(L: int):
@@ -258,22 +244,15 @@ def make_gtr_fdpa(L: int, a_ctx: fp.EFloatContext, b_ctx: fp.EFloatContext,
     def gtr_fdpa_block(A, B, c):
         """Group-truncated rounded fused dot-product-add (Algorithm 11)."""
         # Step 1: exact products and their exponent-field sums
-        # (a NaN or infinite factor reads exponent -1, via `exponent0`)
         prods = [a * b for a, b in zip(A, B)]
-        es = [e_zero if p == 0 else exponent0(a, emin_a) + exponent0(b, emin_b)
+        if any([not fp.isfinite(p) for p in prods]) or not fp.isfinite(c):
+            return sum_special_values(prods, c)
+
+        es = [e_zero if p == 0 else exponent(a, emin_a) + exponent(b, emin_b)
               for p, a, b in zip(prods, A, B)]
         L = len(A)
         e_even = max([es[i] for i in range(0, L, 2)])
         e_odd = max([es[i] for i in range(1, L, 2)])
-
-        # a NaN or infinite accumulator also reads exponent -1, so the
-        # special truncation of Step 4 drops it whenever the product
-        # sum's exponent exceeds F
-        if not fp.isfinite(c) and max(e_even, e_odd) > F:
-            c = 0
-
-        if any([not fp.isfinite(p) for p in prods]) or not fp.isfinite(c):
-            return sum_special_values(prods, c)
 
         # Step 2: truncated fused sums of the even- and odd-index products
         t_even = fused_sum([prods[i] for i in range(0, L, 2)], e_even - F - 1, fp.RM.RTZ)
