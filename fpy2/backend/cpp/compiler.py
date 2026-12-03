@@ -631,7 +631,7 @@ class CppCompiler(Backend):
 
         # the analysis answers in formats; this is the target's spelling
         storage = CppStorage(chosen)
-        variables = VariableAlloc.assign(du, storage)
+        variables = VariableAlloc.assign(func.ast, du, storage)
 
         # This function's own summary, from the alias analysis it already has.
         # Its callers read it to decide whether they can stop treating an

@@ -26,7 +26,7 @@ class TestIfStmt:
     def test_if1_no_else(self):
         """``if`` without an ``else`` emits a single guarded block.
         The pre-if assign declares ``y``; the in-branch assign
-        reassigns (the if1 phi has ``is_intro=False``)."""
+        reassigns."""
 
         @fp.fpy
         def f(x: fp.Real) -> fp.Real:
@@ -109,6 +109,29 @@ class TestIfStmt:
             '    return y;\n'
             '}'
         )
+
+    def test_rebinding_in_both_branches_hoists(self):
+        """A name defined before the ``if`` and rebound in both branches,
+        where the rebinding takes a storage of its own: the join's class does
+        not include the earlier ``t``, and its first writer, in the ``then``
+        branch, does not dominate the ``else``, so it hoists like a fresh
+        name."""
+
+        @fp.fpy(ctx=fp.REAL)
+        def f(x):
+            t = x * 2
+            s = t + 2 ** -12
+            if abs(t) < 1:
+                with fp.MPFixedContext(-12, fp.RM.RTZ):
+                    t = fp.round(s)
+            else:
+                t = s
+            with fp.FP32:
+                return fp.round(t)
+
+        cc = CppCompiler(optimize=False, unfold=CppCompiler.UnfoldMode.ROUNDINGS, enable_fenv=False)
+        out = cc.compile(f, ctx=fp.REAL, arg_types=[RealType(fp.FP16)])
+        assert re.search(r'\n    double t_1\{\};\n    if ', out)
 
     def test_nested_if_else_anchors_at_outermost(self):
         """When both an outer and an inner ``if/else`` introduce the

@@ -78,8 +78,6 @@ class PhiDef:
     """first argument of the phi node"""
     rhs: int
     """second argument of the phi node"""
-    is_intro: bool
-    """relevant for `If`: is this a variable introduced by (both) branches?"""
     is_loop: bool
     """is this a phi node introduced by a loop?"""
 
@@ -303,7 +301,7 @@ class _ReachingDefs(DefaultVisitor):
         is_loop: bool = False
     ) -> tuple[int, _DefCtx]:
         """Adds a new phi node definition, returning the new context."""
-        d = PhiDef(name, site, lhs, rhs, name not in ctx, is_loop)
+        d = PhiDef(name, site, lhs, rhs, is_loop)
         idx = self._add_def(d)
         new_ctx = ctx.copy()
         new_ctx[name] = idx
@@ -376,7 +374,7 @@ class _ReachingDefs(DefaultVisitor):
         # (iii) an introduction in the one branch that reaches the join.  A
         # branch that returns is not a predecessor, so the name is live after
         # the `if` even though the intersection above misses it.  The phi has
-        # one real operand but is still needed: `is_intro` is what tells
+        # one real operand but is still needed: it is what tells
         # `cpp/variables` to declare the name outside the branch.
         ift_end = self._terminates(stmt.ift)
         iff_end = self._terminates(stmt.iff)
@@ -490,7 +488,7 @@ class _ReachingDefs(DefaultVisitor):
                 case PhiDef():
                     lhs = repr_indices[d.lhs]
                     rhs = repr_indices[d.rhs]
-                    d = PhiDef(d.name, d.site, lhs, rhs, d.is_intro, d.is_loop)
+                    d = PhiDef(d.name, d.site, lhs, rhs, d.is_loop)
                 case _:
                     raise RuntimeError(f'unexpected definition {d}')
 

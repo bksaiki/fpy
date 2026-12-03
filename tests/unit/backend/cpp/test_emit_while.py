@@ -25,8 +25,7 @@ class TestWhileStmt:
 
     def test_simple_countdown(self):
         """The pre-loop assign declares ``y``; the body reassigns across
-        iterations.  The loop's phi is not is_intro because ``y`` already
-        existed when the loop started.
+        iterations, since ``y`` already existed when the loop started.
 
         The rotated condition is tested twice, and copy propagation reaches the
         pre-loop copy but not the loop-carried one -- so the first test reads

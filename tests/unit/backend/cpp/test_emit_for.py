@@ -29,9 +29,8 @@ class TestForRange:
                 return acc
 
         out = _compile(CppCompiler(), f)
-        # ``i`` is single-writer; ``acc``'s loop phi has is_intro=False
-        # (acc was assigned before the loop), so the pre-loop assign
-        # declares and the body reassigns.
+        # ``i`` is single-writer; ``acc`` was assigned before the loop,
+        # so the pre-loop assign declares and the body reassigns.
         assert 'double acc = 0;' in out
         assert 'for (int8_t i = 0; i < 10; ++i) {' in out
         assert 'acc = (acc + x);' in out

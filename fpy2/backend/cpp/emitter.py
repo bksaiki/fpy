@@ -1023,7 +1023,7 @@ class CppEmitter(Visitor):
         """
         Emit a zero-initialised C++ variable declaration for a single
         storage class (used to anchor declarations just before the
-        ``IfStmt`` that introduces a fresh-in-both-branches name).
+        ``IfStmt`` whose branches hold the class's first writer).
         """
         name = self.variables.def_to_name[self.storage.class_members[c][0]]
         storage = self.storage.class_storage[c]
@@ -1043,8 +1043,8 @@ class CppEmitter(Visitor):
 
     def _visit_block(self, block: StmtBlock, ctx: None) -> None:
         for stmt in block.stmts:
-            # Storage classes anchored to this stmt (currently only
-            # ``IfStmt``s with is_intro phi merges) declare just before
+            # Storage classes anchored to this stmt (an ``IfStmt`` whose
+            # branches hold a class's first writer) declare just before
             # the stmt, narrowing the variable's scope.
             for c in self.variables.hoists_before.get(stmt, ()):
                 self._emit_hoist_for_class(c)

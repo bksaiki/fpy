@@ -183,9 +183,9 @@ class TestTerminatedBranchJoin:
         DefineUse.analyze(f.ast)
         assert f(False) == 1
 
-    def test_intro_gets_an_is_intro_phi(self):
-        # `cpp/variables` hoists a declaration only for an `is_intro` phi,
-        # so the join must carry one or the name is declared inside the branch
+    def test_intro_gets_a_phi(self):
+        # `cpp/variables` hoists a declaration before the `if` its class joins
+        # at, so the join must have a phi or the name is declared inside the branch
         @fp.fpy
         def f(c: bool):
             if c:
@@ -198,7 +198,6 @@ class TestTerminatedBranchJoin:
         stmt = f.ast.body.stmts[0]
         phis = {str(p.name): p for p in info.phis[stmt]}
         assert 'y' in phis
-        assert phis['y'].is_intro
 
     def test_redefinition_keeps_its_two_operand_phi(self):
         # `x` exists before the `if`, so the surviving branch's redefinition
@@ -215,7 +214,7 @@ class TestTerminatedBranchJoin:
         info = DefineUse.analyze(f.ast)
         stmt = f.ast.body.stmts[1]
         phis = {str(p.name): p for p in info.phis[stmt]}
-        assert 'x' in phis and not phis['x'].is_intro
+        assert 'x' in phis and phis['x'].lhs != phis['x'].rhs
         assert f(False) == 1
 
 
