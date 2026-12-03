@@ -29,11 +29,8 @@ _EXPECTED_REFUSALS = {
     # `e_fdpa` sums exactly: no storage holds the sum (C++ needs 524 bits)
     'amd.cdna1.bf16': _BOTH,
     'amd.cdna1.f16': _BOTH,
-    # Triton: `prods` is a list in registers, read whole; and with `cross`,
-    # slices of a local list at a loop offset
-    'tpu.v5e.bf16.k128': frozenset({'Triton'}),
+    # Triton: slices of a local list at a loop offset
     'tpu.v6e.bf16.k256': frozenset({'Triton'}),
-    'tpu.v7.bf16.k128': frozenset({'Triton'}),
     'tpu.v7.bf16.k256': frozenset({'Triton'}),
     # Triton: slices of `cross_halves`' local list at a loop offset
     'tpu.v7.e4m3.k256': frozenset({'Triton'}),

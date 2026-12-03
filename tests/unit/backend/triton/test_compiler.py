@@ -107,6 +107,23 @@ class TestOptimize:
         assert '2.5' in on and '2.5' in off
 
 
+class TestIterElim:
+    def test_a_for_over_a_list_compiles(self):
+        """`tl.static_range` yields an index, so the loop is indexed first."""
+        @fp.fpy(ctx=fp.FP32)
+        def f(xs: list[fp.Real], out: list[fp.Real], BLOCK: fp.Real):
+            for i in range(len(out)):
+                acc = fp.round(0)
+                for x in xs:
+                    acc = acc + x
+                out[i] = acc
+            return out
+
+        k = TritonCompiler(drop_asserts=True).compile(
+            f, ctx=fp.FP32, arg_types=[_V4, _V4, RealType(fp.INTEGER)])
+        assert 'tl.load(xs_ptr + ' in k.source
+
+
 RZ_FP16 = fp.IEEEContext(5, 16, fp.RM.RTZ)
 _RZ_ARGT = [ListType(RealType(fp.FP64), 8), ListType(RealType(fp.FP16), 8),
             RealType(fp.INTEGER)]

@@ -3,9 +3,9 @@ Triton backend: the compiler driver.
 
 The pipeline, in order, and why:
 
-1. ``FreeVarElim`` and ``ZipElim``: a kernel runs from a generated file and
-   cannot reference a closure, and a ``zip`` binds a tuple, which has no
-   storage.
+1. ``FreeVarElim``, ``ZipElim`` and ``IterElim``: a kernel runs from a
+   generated file and cannot reference a closure, a ``zip`` binds a tuple,
+   which has no storage, and ``tl.static_range`` yields indices, not elements.
 2. ``Specialize``: a kernel argument is a bare pointer, so its offsets need
    proven lengths.
 3. ``Simplify``: folds the constants ``tl.static_range`` needs as trip counts,
@@ -28,6 +28,7 @@ from ...number import Context
 from ...transform import (
     AssertElim,
     FreeVarElim,
+    IterElim,
     Simplify,
     Specialize,
     ZipElim,
@@ -131,7 +132,9 @@ class TritonCompiler(Backend):
         if self.drop_asserts:
             # module-wide: the assert is often in a callee
             module = module.map(lambda _m, fd: AssertElim.apply(fd))
-        module = module.map(lambda _m, fd: ZipElim.apply(FreeVarElim.apply(fd)))
+        module = module.map(
+            lambda _m, fd: IterElim.apply(ZipElim.apply(FreeVarElim.apply(fd)))
+        )
         return Specialize.apply(module, size_key=True)
 
     def _compile_one(self, spec: Module, name: str) -> KernelSource:

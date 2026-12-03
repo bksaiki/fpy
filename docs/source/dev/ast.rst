@@ -138,6 +138,10 @@ Transformations
    :members:
    :show-inheritance:
 
+.. autoclass:: fpy2.transform.IterElim
+   :members:
+   :show-inheritance:
+
 .. autoclass:: fpy2.transform.LiftContext
    :members:
    :show-inheritance:

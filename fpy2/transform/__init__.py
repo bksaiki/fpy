@@ -29,6 +29,7 @@ from .hoist_invariant import HoistInvariant
 from .hoist_scale import HoistScale
 from .hoistable import Hoistable
 from .if_bundling import IfBundling
+from .iter_elim import IterElim
 from .lift_context import LiftContext
 from .monomorphize import Monomorphize
 from .path import (
