@@ -1245,19 +1245,15 @@ class _Emitter(Visitor):
                 'it is merged out of'
             )
 
-    def _aligned_block(self, start: Expr | None, width: int) -> str | None:
-        """*start* as `k` where it is `k * width`, else `None`."""
-        if start is None:
+    def _aligned_block(self, e: ListSlice, width: int) -> str | None:
+        """*e*'s start as `k` where it is `k * width`, else `None`."""
+        if self.sizes.alignment.get(e, 1) % width != 0:
+            return None
+        if e.start is None:
             return '0'
-        if isinstance(start, Integer):
-            return str(start.val // width) if start.val % width == 0 else None
-        if isinstance(start, Mul):
-            for c, k in ((start.first, start.second), (start.second, start.first)):
-                if isinstance(c, Integer) and c.val % width == 0:
-                    scale = c.val // width
-                    code = self.emit(k)
-                    return code if scale == 1 else f'({code} * {scale})'
-        return None
+        if isinstance(e.start, Integer):
+            return str(e.start.val // width)
+        return f'({self.emit(e.start)} // {width})'
 
     def _within(self, e: Expr | None, hi: int) -> bool:
         """Whether *e* is proven in `[0, hi]`; `None` is `0`."""
@@ -1279,7 +1275,7 @@ class _Emitter(Visitor):
         w = bound.size if isinstance(bound, ListSize) else None
         k = None
         if isinstance(w, int) and w > 0 and width % w == 0:
-            k = self._aligned_block(stmt.expr.start, w)
+            k = self._aligned_block(stmt.expr, w)
         if k is None or not isinstance(w, int):
             raise TritonEmitError(
                 f'a slice of `{tile}` is a tile only where it is a power of two '

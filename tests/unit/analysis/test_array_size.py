@@ -1628,6 +1628,62 @@ class TestAffineAcrossProgramPoints:
         assert sizes[0].size == 32
 
 
+class TestSliceAlignment:
+    """A number each slice's start is a multiple of."""
+
+    @staticmethod
+    def _alignment(f) -> int:
+        info = ArraySizeInfer.analyze(f.ast)
+        (e,) = [e for _p, e in walk_exprs(f.ast) if isinstance(e, ListSlice)]
+        return info.alignment[e]
+
+    def test_a_constant_start(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            return xs[6:8]
+
+        assert self._alignment(f) == 6
+
+    def test_an_omitted_start_is_zero(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            return xs[:2]
+
+        assert self._alignment(f) == 0
+
+    def test_a_range_target(self):
+        """`range(4, n, 8)` counts `4, 12, 20, ...`: multiples of 4."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            ys = xs
+            for i in range(4, len(xs), 8):
+                ys = xs[i:i + 4]
+            return ys
+
+        assert self._alignment(f) == 4
+
+    def test_a_scaled_counter(self):
+        """`CompToLoop` computes a `range(0, n, 4)` target from its count."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            ys = xs
+            for t in range(8):
+                with fp.INTEGER:
+                    i = 0 + 4 * t
+                ys = xs[i:i + 4]
+            return ys
+
+        assert self._alignment(f) == 4
+
+    def test_a_scaled_real_is_not_aligned(self):
+        """`2 * x` is `1` at `x = 0.5`."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real], x: fp.Real) -> list[fp.Real]:
+            return xs[2 * x:2 * x + 2]
+
+        assert self._alignment(f) == 1
+
+
 class TestTupleAccessorSizes:
     """``fst`` / ``snd`` project the operand's :class:`TupleSize`, so a
     known list length survives a tuple access."""

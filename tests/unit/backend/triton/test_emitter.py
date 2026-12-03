@@ -1046,6 +1046,24 @@ def test_an_unaligned_slice_of_a_tile_is_refused():
         _flat(f, n_out=1, ctx=fp.REAL)
 
 
+def test_a_slice_at_a_loop_offset_is_a_tile():
+    """`range(0, 8, 4)` counts multiples of 4, so `ys[i:i + 4]` is a block."""
+    @fp.fpy(ctx=fp.REAL)
+    def f(xss: list[list[fp.Real]], out: list[list[fp.Real]], BLOCK: fp.Real):
+        for j in range(len(out)):
+            xs = xss[j]
+            row = out[j]
+            ys = [x * 2 for x in xs]
+            d = 0
+            for i in range(0, len(ys), 4):
+                zs = ys[i:i + 4]
+                d = max(d, max(zs))
+            row[0] = d
+        return out
+
+    assert '== (i // 4)' in _rows(f, 8, 1).source
+
+
 def test_a_slice_into_the_tail_is_refused():
     """`ys[4:6]` of six is past the tile's four lanes, in its tail."""
     @fp.fpy(ctx=fp.REAL)
