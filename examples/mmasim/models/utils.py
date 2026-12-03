@@ -1,5 +1,5 @@
 """
-Shared helpers for the MMA-Sim models (`nv.py`, `amd.py`).
+Shared helpers for the MMA-Sim models (`nv.py`, `amd.py`, `tpu.py`).
 """
 
 import fpy2 as fp
