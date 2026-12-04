@@ -90,12 +90,15 @@ that, and blocked chaining block-scaled designs over `k` in one kernel.
 
 ## What is left
 
-- **TPU k = 256 compile time.** `cross_halves` no longer costs selects
-  across a 256-wide tile, and the six TPU designs agree bit for bit, but a
-  k = 256 design still takes minutes to compile (v6e: 14 s FPy, 136 s in
-  `TritonGPUCoalesce`, which grows with tensor-pointer loads times ops
-  squared).  Most ops are the 64 unrolled copies of `partial`'s
-  special-value arms.
+- **TPU k = 256 compile time** is minutes per design (v6e 464 s and v7 bf16
+  k256 845 s end to end; v6e: 14 s FPy, 136 s in `TritonGPUCoalesce`, 24 s
+  to LLVM, the rest unsplit between `ptxas` and the interpreter).
+  `TritonGPUCoalesce` grows with tensor-pointer loads times ops squared, and
+  most ops are the 64 unrolled copies of `partial`'s special-value arms.
+  Directions: fewer ops per copy (the uniform-condition item below would
+  skip the special-value arm), or fewer tensor-pointer loads.  A list read
+  at a lane index (`parts`, `merge_pairs`) stays a tile, so its fixed-index
+  writes are still one select each.
 - **`serve` runs a block-scaled design chained in the kernel** (done):
   one kernel at any `k` (`compile_triton._chained`, `A` and `B` `k` long,
   the scales `s`, both symbolic), as fast as the fused one per `k` it

@@ -1060,7 +1060,7 @@ def test_a_slice_at_a_loop_offset_is_a_tile():
         return out
 
     src = _rows(f, 8, 1).source
-    assert '== 0)' in src and '== 1)' in src
+    assert all(f'tl.arange(0, 2)[None, :, None] == {k})' in src for k in (0, 1))
 
 
 def test_a_slice_into_the_tail_is_refused():

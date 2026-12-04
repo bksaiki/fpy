@@ -1249,6 +1249,28 @@ def test_an_interleaved_copy_is_read_from_its_source() -> None:
 
 
 @fp.fpy(ctx=fp.REAL)
+def _list_in_a_loop(xss: list[list[fp.Real]], out: list[list[fp.Real]], BLOCK: fp.Real):
+    """A list allocated in the loop indexing it, which no inner loop lets run
+    across lanes."""
+    for r in range(len(out)):
+        xs = xss[r]
+        row = out[r]
+        for t in range(4):
+            zs = fp.empty(4)
+            zs[t] = xs[t]
+            for i in range(2):
+                row[t + 4 * i] = zs[t]
+    return out
+
+
+def test_a_list_allocated_in_its_loop_agrees() -> None:
+    """The loop is unrolled, as `zs` is in registers before it is allocated."""
+    rows = ListType(ListType(F32, 8), _ROWS)
+    src = _compile(_list_in_a_loop, [rows, rows, INT])
+    _agree(src, _list_in_a_loop, [*_randn(8)[:1], torch.zeros(_ROWS, 8).cuda()])
+
+
+@fp.fpy(ctx=fp.REAL)
 def _integer_index(xss: list[list[fp.Real]], yss: list[list[fp.Real]], out: list[fp.Real],
                    BLOCK: fp.Real):
     """A local list of the slice at `t * 16`, the index computed under

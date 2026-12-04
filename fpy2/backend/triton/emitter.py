@@ -293,7 +293,8 @@ class _IndentedWriter:
     expanded, and the names that reads: equal texts are equal values."""
     _readers: defaultdict[str, set[str]]
     """The value holders and load addresses that may read each name, so a
-    rebinding finds them without a scan; checked against them at use."""
+    rebinding finds them without a scan; an entry is dropped only where it
+    still reads the name."""
 
     def __init__(self) -> None:
         self._lines = []
@@ -663,6 +664,9 @@ class _Emitter(Visitor):
     """The scale-ins those rounds compute themselves."""
     _fixed: dict[NamedId, bool]
     """Which local lists :meth:`_fixed_indices` holds element by element."""
+    _locals: set[NamedId]
+    """The local lists, allocated or sliced from one: held in registers,
+    though not yet in :attr:`tiles` where a loop around them starts."""
     _origin: dict[str, tuple[NamedId, tuple[str, ...], str | None, int, str]]
     """Tail elements holding a copy of an element of a pointer-backed list:
     its base, row prefix, slice offset and index, and the name loading it."""
@@ -732,6 +736,12 @@ class _Emitter(Visitor):
         self._fused, self._unmaterialized = {}, set()
         self._logb_floor = {}
         self._fixed = {}
+        self._locals = set()
+        for _, st in walk_stmts(func):
+            if isinstance(st, Assign) and isinstance(st.target, NamedId) and (
+                    isinstance(st.expr, Empty) or isinstance(st.expr, ListSlice)
+                    and isinstance(st.expr.value, Var) and st.expr.value.name in self._locals):
+                self._locals.add(st.target)
         self._origin = {}
         self._fuse_rounds()
 
@@ -1133,7 +1143,7 @@ class _Emitter(Visitor):
         reshaped to `s`-wide rows: a `split` per bit of `s`.  Otherwise each
         lane selects its element by a one-hot reduction."""
         assert self._lane is not None
-        self._tile_lanes(tile)
+        self._require_lanes(tile)
         width, tail, elt = self.tiles[tile]
         lanes = self._lane[1]
         if not self._within(index, width + tail - 1):
@@ -1161,7 +1171,7 @@ class _Emitter(Visitor):
             code = f'tl.where(({idx}) == {width + j}, {tile}_t{j}[:, None], {code})'
         return self._bind(code, 'wide')
 
-    def _tile_lanes(self, tile: NamedId) -> None:
+    def _require_lanes(self, tile: NamedId) -> None:
         """Refuse selecting into *tile* where it is all tail: every index
         was to be fixed here."""
         if self.tiles[tile][0] == 0:
@@ -1204,7 +1214,7 @@ class _Emitter(Visitor):
         k = _literal_int(idx)
         if k is not None and k >= width:
             return f'{tile}_t{k - width}'
-        self._tile_lanes(tile)
+        self._require_lanes(tile)
         at = f'({self._lane_vec(width)} == {self._as_col(idx)})'
         if elt is TritonScalar.BOOL:
             code = (f'(tl.max(tl.where({at}, {tile}, False).to(tl.int32), '
@@ -1225,7 +1235,7 @@ class _Emitter(Visitor):
         mask = self.mask if self._branches else None
         k = _literal_int(idx)
         if k is None or k < width:
-            self._tile_lanes(tile)
+            self._require_lanes(tile)
             at = f'({self._lane_vec(width)} == {self._as_col(idx)})'
             if mask is not None:
                 at = f'({at} & {self._as_col(mask)})'
@@ -1328,8 +1338,8 @@ class _Emitter(Visitor):
 
     def _static_int(self, e: Expr, target: Callable[[ForStmt], int | None]) -> int | None:
         """*e* as an integer fixed when emitted: from literals and the loop
-        targets *target* values, through names assigned once, each step exact
-        in its context; else `None`."""
+        targets *target* values, through the assignments reaching them, each
+        step exact in its context; else `None`."""
         match e:
             case Integer():
                 return e.val
@@ -2704,8 +2714,8 @@ class _Emitter(Visitor):
             return bool(names_in(e) & dep)
 
         def held(e: Expr) -> bool:
-            return isinstance(e, ListExpr) or (
-                isinstance(e, Var) and (e.name in self.tiles or e.name in self.seqs))
+            return isinstance(e, ListExpr) or (isinstance(e, Var) and (
+                e.name in self.tiles or e.name in self.seqs or e.name in self._locals))
 
         def in_expr(e: Expr) -> bool:
             if isinstance(e, ListRef | ListSlice) and held(e.value) and any(
@@ -2717,7 +2727,7 @@ class _Emitter(Visitor):
             for st in block.stmts:
                 if isinstance(st, Assign) and isinstance(st.target, NamedId) and uses(st.expr):
                     dep.add(st.target)
-                if (isinstance(st, IndexedAssign) and st.var in self.tiles
+                if (isinstance(st, IndexedAssign) and (st.var in self.tiles or st.var in self._locals)
                         and any(uses(i) for i in st.indices)):
                     return True
                 if any(in_expr(x) for _, _, x in subexprs(st)):
