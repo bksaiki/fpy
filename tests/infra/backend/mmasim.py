@@ -23,14 +23,12 @@ from designs import DESIGNS, TPU_DESIGNS, Build, compile_matmul, cpp_compiler, p
 
 from .cpp import _CPP_CMD, _CPP_OPTIONS
 
-_BOTH = frozenset({'C++', 'Triton'})
-
 _EXPECTED_REFUSALS = {
     # `e_fdpa` sums exactly: no storage holds the sum (C++ needs 524 bits)
-    'amd.cdna1.bf16': _BOTH,
-    'amd.cdna1.f16': _BOTH,
+    'amd.cdna1.bf16',
+    'amd.cdna1.f16',
 }
-"""The backends each design is refused by; one that compiles must be removed."""
+"""Designs both backends refuse; one that compiles must be removed."""
 
 
 def _compile_cpp(name: str, build: Build, out: Path) -> None:
@@ -57,7 +55,7 @@ def _check(task: tuple[str, str, str]) -> tuple[str, str | None]:
     """Compiles one `(design, backend, out dir)`: its report line, and its
     failure if any."""
     name, backend, out = task
-    expected = backend in _EXPECTED_REFUSALS.get(name, ())
+    expected = name in _EXPECTED_REFUSALS
     failure = None
     try:
         _BACKENDS[backend](name, _BUILDS[name], Path(out))
@@ -77,8 +75,8 @@ def _check(task: tuple[str, str, str]) -> tuple[str, str | None]:
 def test_compile_mmasim(select: str | None = None, keep: bool = False, threads: int = 1) -> list[str]:
     """Every design matching *select* to C++ and to Triton, in *threads* worker
     processes: the failures, as `<design> (<backend>): <error>`.  A refusal
-    fails unless `_EXPECTED_REFUSALS` expects it of that backend, where
-    compiling fails instead."""
+    fails unless the design is in `_EXPECTED_REFUSALS`, where compiling fails
+    instead."""
     names = [n for n in _BUILDS if select is None or re.search(select, n)]
     failures = []
     with tempfile.TemporaryDirectory(prefix='fpy_mmasim_', delete=not keep) as d:

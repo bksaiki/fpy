@@ -2,8 +2,7 @@
 Machinery shared by the *iterable-elimination* transforms —
 :class:`fpy2.transform.ZipElim`, :class:`fpy2.transform.EnumerateElim` and
 :class:`IterElim`.
-Both rewrite iteration over a *derived* sequence (``zip(...)``,
-``enumerate(...)``) into an indexed traversal of the underlying source vectors,
+Each rewrites iteration into an indexed traversal of the source lists,
 differing only in which pattern they match and which sources they index.
 
 Each has two paths, with different capabilities:
@@ -436,7 +435,7 @@ class IterElimInstance(DefaultTransformVisitor):
         return idx, Range1(None, Len(None, clone(plan.args[0]), None), None)
 
 
-class _IterElimInstance(IterElimInstance):
+class _ListIterInstance(IterElimInstance):
     def _match(self, target: Slot, iterable: Expr) -> tuple[Id, Plan] | None:
         if isinstance(iterable, Range1 | Range2 | Range3 | Zip | Enumerate):
             return None
@@ -470,6 +469,6 @@ class IterElim:
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got `{func}`")
         def_use = DefineUse.analyze(func)
-        out = _IterElimInstance(func, def_use).apply()
+        out = _ListIterInstance(func, def_use).apply()
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

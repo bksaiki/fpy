@@ -112,8 +112,7 @@ class VariableAlloc:
 
         def_to_name = {d: class_to_name[c] for d, c in def_class.items()}
 
-        dom = _Dominators()
-        dom._visit_function(func, None)
+        dom = _Dominators.analyze(func)
         hoists_before: dict[Stmt, list[Definition]] = defaultdict(list)
         declare_at_assign: set[AssignDef] = set()
         for c, members in class_members.items():
@@ -141,11 +140,21 @@ class _Dominators(DefaultVisitor):
     dominator is the one before it in its block, or, first in its block, the
     statement holding the block."""
 
+    idom: dict[Stmt, Stmt | None]
+    stmt_of: dict[Ast, Stmt]
+    """each def site's statement: a comprehension's is the one holding it"""
+    _stmt: Stmt | None
+
     def __init__(self) -> None:
-        self.idom: dict[Stmt, Stmt | None] = {}
-        self.stmt_of: dict[Ast, Stmt] = {}
-        """each def site's statement: a comprehension's is the one holding it"""
-        self._stmt: Stmt | None = None
+        self.idom = {}
+        self.stmt_of = {}
+        self._stmt = None
+
+    @staticmethod
+    def analyze(func: FuncDef) -> '_Dominators':
+        dom = _Dominators()
+        dom._visit_function(func, None)
+        return dom
 
     def _visit_block(self, block: StmtBlock, ctx: None) -> None:
         holder = idom = self._stmt

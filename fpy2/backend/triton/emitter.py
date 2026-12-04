@@ -2397,11 +2397,11 @@ class _Emitter(Visitor):
 
         cond = self._bind(self.emit(stmt.cond))
         # what the first arm overwrites that the merge or the second arm reads
-        in_ctx, out_ctx = self.def_use.in_defs[ift], self.def_use.out_defs[ift]
+        in_ctx = self.def_use.in_defs[ift]
         reads = set() if iff is None else LiveVars.analyze(iff)
         saved = {
             v: self._bind(str(v))
-            for v in sorted(v for v, d in in_ctx.items() if out_ctx.get(v) != d)
+            for v in sorted(self.def_use.mutated_in(ift))
             if v in merged
             or (v in reads and not isinstance(self.types.by_def.get(in_ctx[v]), ListType))
         }

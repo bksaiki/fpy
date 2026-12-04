@@ -199,6 +199,24 @@ class TestSemanticsArePreserved:
     def test_nested(self, x, y):
         _agrees(nested, x, y)
 
+    @pytest.mark.parametrize('c', [1.0, -1.0])
+    @pytest.mark.parametrize('c2', [1.0, -1.0])
+    def test_a_name_dead_after_an_inner_if_is_still_renamed(self, c, c2):
+        """`x` is dead after the inner `if`, but the `else` reads it, so the
+        hoisted `then` arm must not overwrite it."""
+        @fp.fpy
+        def f(x: fp.Real, c: fp.Real, c2: fp.Real) -> fp.Real:
+            if c > 0:
+                y, z = (1, 2)
+                if c2 > 0:
+                    x = 5
+                    y = x + z
+            else:
+                y = x
+            return y
+
+        _agrees(f, 7.0, c, c2)
+
 
 class TestTheConditionTemporary:
     def test_a_compound_condition_is_bound_once(self):

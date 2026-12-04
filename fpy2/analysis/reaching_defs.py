@@ -227,14 +227,12 @@ class ReachingDefsAnalysis:
         raise KeyError(f'no definition found for {name} at {site}')
 
     def mutated_in(self, block: StmtBlock) -> set[NamedId]:
-        """Returns the set of variables mutated in the given block."""
-        names: set[NamedId] = set()
+        """The variables defined before *block* that it rebinds: another
+        definition reaches its end, or none does, where a join drops one dead
+        there."""
         in_ctx = self.in_defs[block]
         out_ctx = self.out_defs[block]
-        for name in in_ctx.keys() & out_ctx.keys():
-            if in_ctx[name] != out_ctx[name]:
-                names.add(name)
-        return names
+        return {name for name, d in in_ctx.items() if out_ctx.get(name) != d}
 
     def introed_in(self, block: StmtBlock) -> set[NamedId]:
         """Returns the set of variables freshly defined in the given block."""
