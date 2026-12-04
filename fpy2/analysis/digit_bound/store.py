@@ -71,6 +71,9 @@ class DigitBoundStore:
     """Which index spaces each variable varies over, kept with the variables so
     every walk sharing them shares it."""
 
+    walking: int
+    """How many walks are stating constraints: none may query."""
+
     def __init__(self, solver: Solver | None = None) -> None:
         self._solver = solver if solver is not None else default_solver()
         self._constraints = []
@@ -86,6 +89,7 @@ class DigitBoundStore:
         self._vars = []
         self._naming = {}
         self.spaces = IndexSpaces()
+        self.walking = 0
 
     def _add(self, c: Constraint) -> None:
         self._constraints.append(c)
@@ -310,6 +314,7 @@ class DigitBoundStore:
         A free term is unbounded above, which a set lookup settles where the
         solver would have to search.
         """
+        assert not self.walking, 'a query during a walk'
         assuming = self.closed(assuming)
         asked: list[Term] = []
         for t in terms:
@@ -340,6 +345,7 @@ class DigitBoundStore:
         """
         if not bounds:
             return False
+        assert not self.walking, 'a query during a walk'
         assuming = self.closed(assuming)
         key = (tuple(bounds), assuming)
         answer = self._decisions.get(key)

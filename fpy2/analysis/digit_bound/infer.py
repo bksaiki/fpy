@@ -452,6 +452,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _established_at: dict[Expr, frozenset[tuple[int, int]]]
     _summaries: set[int] | None
     """:meth:`_summary_vars`, once the walk is over."""
+    _floors: list[tuple[Term, Term, Term, frozenset[int]]]
+    """Each arm merge's value, its arms, and the facts the `else` arm holds
+    under: floored by :meth:`_state_floors` once every walk is over."""
 
     def __init__(
         self,
@@ -510,6 +513,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._established = frozenset()
         self._established_at = {}
         self._summaries = None
+        self._floors = []
 
     def analyze(self) -> DigitBoundAnalysis:
         # one term per parameter, or none: `zip` would hide a mismatch
@@ -529,17 +533,37 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 d = self.def_use.find_def_from_site(arg.name, arg)
                 for k, key in enumerate(keys):
                     self.store.spaces.unify(self._elements(d, k), key)
-        self._unvalued_regions = self._unvalued()    # and which loops build index functions
-        self._visit_block(self.func.body, None)
-        self._bound_summaries()
-        # a fact stated after a part was read, such as a `max` over the whole
-        # list, still holds of the part
-        self._replay_all()
-        self.out.ret = self._merge_returns()
-        self.out.ret_elements = self._return_elements()
-        self._summaries = self._summary_vars()
-        self.out.assume_at = self._assumed
+        self.store.walking += 1
+        try:
+            self._unvalued_regions = self._unvalued()    # and which loops build index functions
+            self._visit_block(self.func.body, None)
+            self._bound_summaries()
+            # a fact stated after a part was read, such as a `max` over the whole
+            # list, still holds of the part
+            self._replay_all()
+            self.out.ret = self._merge_returns()
+            self.out.ret_elements = self._return_elements()
+            self._summaries = self._summary_vars()
+            self.out.assume_at = self._assumed
+        finally:
+            self.store.walking -= 1
         return self.out
+
+    def _all_floors(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
+        yield from self._floors
+        for walk in self._callees:
+            yield from walk._all_floors()
+
+    def _state_floors(self) -> None:
+        """Floor each arm merge's value (:meth:`_merge_arms`), this walk's and
+        its callees', and replay the floors onto the index sets.  Asked once
+        every walk is over, so the walks themselves ask nothing."""
+        floors = [(m, min(self._floor(ift), self._floor(iff, facts)))
+                  for m, ift, iff, facts in self._all_floors()]
+        for m, lo in floors:
+            if isinstance(lo, int):
+                self.store.ge(m, lo)
+        self._replay_all()
 
     # -- terms ---------------------------------------------------------
 
@@ -1440,9 +1464,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         # `else` arm's facts onto the `then` path.
         facts = self._else_facts(cond)
         if facts:
-            lo = min(self._floor(ift), self._floor(iff, facts))
-            if isinstance(lo, int):
-                self.store.ge(m, lo)
+            self._floors.append((m, ift, iff, facts))
         return m
 
     def _floor(self, t: Term, assuming: frozenset[int] = frozenset()) -> int | float:
@@ -2810,4 +2832,7 @@ class DigitBoundInfer:
             raise TypeError(f'Expected \'FuncDef\', got {type(func)} for {func}')
         if params is None:
             params = DigitBoundParams(DigitBoundStore(), ())
-        return _DigitBoundInferInstance(func, view, params, classes).analyze()
+        walk = _DigitBoundInferInstance(func, view, params, classes)
+        out = walk.analyze()
+        walk._state_floors()
+        return out

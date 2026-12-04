@@ -196,7 +196,8 @@ refused by both).  `compile_times.py -j 4` on an idle machine; generation
 seconds summed per design.  Snapshots and tables under
 `evaluation/results/digit-bound-fixpoint/<phase>/` (git-ignored).  `checks`
 varies by about 0.3% between identical runs (z3's models depend on process
-history); every other count is exact.
+history), and seconds by about 10% (Phases 2 and 3, each run twice); every
+other count is exact.
 
 | after | backend | gen s | solver s | stores | variables | constraints | queries | checks | degraded | rounds |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -204,6 +205,8 @@ history); every other count is exact.
 | Phase 1 (baseline, `60e14ebd`) | triton | 260.1 | 95.4 | 1,623 | 241,521 | 383,053 | 8,132 | 184,765 | 0 | 2 |
 | Phase 2 (Triton `Specialize`) | cpp | 125.9 | 48.8 | 168 | 144,599 | 258,915 | 2,388 | 32,510 | 0 | 2 |
 | Phase 2 (Triton `Specialize`) | triton | 162.7 | 27.2 | 56 | 52,699 | 93,628 | 846 | 49,740 | 0 | 2 |
+| Phase 3 (no queries in the walk) | cpp | 129.7 | 50.6 | 168 | 144,599 | 258,915 | 2,388 | 32,198 | 0 | 2 |
+| Phase 3 (no queries in the walk) | triton | 189.8 | 31.9 | 56 | 52,699 | 93,628 | 846 | 49,774 | 0 | 2 |
 | Phase 5 (view-independent walk) | | | | | | | | | | |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
@@ -283,6 +286,17 @@ Regenerate every model and diff against Phase 1's snapshot: identical.
 Record a measurement row.
 
 ### Phase 3 - No solver queries during the walk
+
+**Done.**  Where it diverged:
+- A callee's walk runs inside its caller's, so floors are stated by the
+  top-level walk (`DigitBoundInfer.analyze` -> `_state_floors`), its callees'
+  included, not at the end of each walk.
+- Floors are stated after `_replay_all`, so `_state_floors` replays again:
+  index-set copies get them, as they did when they were stated mid-walk.
+- The assertion is `DigitBoundStore.walking`, a count of walks in progress,
+  checked by `maximums` and `reaches`; not debug-only.
+- Models identical, and every count but `checks` unchanged: no floor came
+  out tighter on this suite.
 
 - `infer.py`: `_merge_arms` records `(m, ift, iff, facts)` instead of calling
   `_floor`; `_DigitBoundInferInstance.analyze` states `m >= lo` for each after
