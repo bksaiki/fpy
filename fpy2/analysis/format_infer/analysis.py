@@ -2506,7 +2506,7 @@ class _FormatInferInstance(Visitor):
 
     # -- consuming digit-bound inference --------------------------------------
 
-    def _tighter(
+    def _meet_digit_bounds(
         self, e: ContextUseSite, fmt: FormatBound, arg_fmt: FormatBound = None,
     ) -> FormatBound:
         """*fmt* met with what digit-bound inference says: both are sound, so
@@ -2673,7 +2673,7 @@ class _FormatInferInstance(Visitor):
                 # `_sum_bound` simulates pairwise adds over the element
                 # *format*, which drops the shared grid the summands were
                 # rounded onto.  The store still has it.
-                return self._tighter(e, self._sum_bound(e, arg_fmt))
+                return self._meet_digit_bounds(e, self._sum_bound(e, arg_fmt))
             case AMin() | AMax():
                 # ``min(xs)`` / ``max(xs)`` selects one element of ``xs``
                 # exactly — no rounding.  Result format is the list's
@@ -2689,7 +2689,7 @@ class _FormatInferInstance(Visitor):
                 # resolves: a fixed-point context is unbounded above, so what
                 # limits the result is the operand's own reach relative to the
                 # position.
-                return self._tighter(
+                return self._meet_digit_bounds(
                     e, fitted if fitted is not None else self._op_bound(e), arg_fmt,
                 )
             case Abs():
@@ -2829,7 +2829,7 @@ class _FormatInferInstance(Visitor):
                     e, exact_binop(lhs, rhs, op, cap=self._set_format_threshold),
                 )
                 if fitted is not None:
-                    return self._tighter(e, fitted)
+                    return self._meet_digit_bounds(e, fitted)
             case Mul():
                 fitted = self._bound_if_fits(
                     e, exact_binop(lhs, rhs, operator.mul, cap=self._set_format_threshold),
@@ -3599,10 +3599,11 @@ class FormatInfer:
                 digit_bound=digit_bound,
             ).analyze()
 
-        # A reduced product: the second pass seeds digit-bound inference
-        # from the ranges the first derived and consumes the precisions it
-        # derives.  The first is sound alone, and supplies exactly the seeds
-        # digit-bound inference never tightens, so the split costs nothing.
+        # A reduced product: digit-bound inference bounds its terms by the
+        # ranges the first pass derived, and the second pass consumes the
+        # precisions it derives.  The first is sound alone, and supplies
+        # exactly the format bounds digit-bound inference never tightens, so
+        # the split costs nothing.
         first = pass_(None)
         if not use_digit_bounds:
             return first

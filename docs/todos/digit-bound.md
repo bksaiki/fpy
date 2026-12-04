@@ -124,11 +124,11 @@ unit (float: `X + 1` while `n - 1 <= 2^(p - 2)`, `max(X + 2, expmin + 1 +
 ceil(log2 n))` with subnormals, else none).  `lsb(y) >= min(lsb(xs))`, and the
 context's floor where `n >= 2`.
 
-**Seeds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`, `val`'s range
+**Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`, `val`'s range
 -- bound the *finite* values the format admits, where the site runs: an upper
 bound under the term's `high` where the format admits a non-finite value, a
 lower one under its `low` where it may be `-inf`, and both under the literals
-of the arms around the site.  One function states every seed.
+of the arms around the site.  One function states every format bound.
 
 Obligation: each row is a theorem of the operation for every exact or virtual
 assignment; the guards cover exactly where it is not.
@@ -177,7 +177,7 @@ index functions, wherever they are defined.
   branches merge): `msb` equal, `val` equal, `lsb` at least.  Where the
   invariant refuses the builder's index the list's element, it is what some
   iteration left, bounded above only.  A read inside the builder anywhere but
-  at its own index is seeded alone: it is stated before the builder's terms
+  at its own index is format-bounded alone: it is stated before the builder's terms
   are.
 - **Any other list** -- written in place, written by a callee, built in pieces,
   carried by a loop, aliased and written -- is a **region summary**.  Each
@@ -187,7 +187,7 @@ index functions, wherever they are defined.
   value varies with -- but the loops every object in the region is made in,
   where no phi carries one past an iteration: there the read sees that
   iteration's objects alone.  A region a callee may write has no bound but its
-  seed.
+  format bound.
 
 Obligation: an index function's definition denotes its object at every use
 -- its stores build it, and an element read before it is written is
@@ -218,7 +218,7 @@ share a copy.  Obligation: the copy's point is the index read (section 6).
   before; past the loop it is the pre-loop value or a copy at the last
   iteration.  A list it carries
   is a summary (Lists).
-- **A `while` loop** is a binder no copy moves: its phis are fresh, seeded.
+- **A `while` loop** is a binder no copy moves: its phis are fresh, format-bounded.
 
 ### Calls and returns
 

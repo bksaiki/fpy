@@ -1147,7 +1147,7 @@ def _double(y):
 
 
 @fp.fpy(ctx=fp.REAL)
-def _call_seed(x, y):
+def _call_format_bound(x, y):
     r = _double(y)
     a = x * x
     with fp.FP64:
@@ -1366,7 +1366,7 @@ SHAPES = {
     'declared-fixed': (_declared_fixed, [*_F32, *_F32]),
     'declared-overflow': (_declared_overflow, [RealType(fp.FP16), RealType(fp.FP16)]),
     'inner-cover': (_inner_cover, [L4, L4]),
-    'call-seed': (_call_seed, [*_F32, *_F32]),
+    'call-format-bound': (_call_format_bound, [*_F32, *_F32]),
     'row-alias': (_row_alias, [_L2x4]),
     'row-iterated': (_row_iterated, [_L2x4]),
     'row-shared': (_row_shared, [L4]),

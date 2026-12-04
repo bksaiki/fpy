@@ -12,7 +12,7 @@ their difference answers the one question this analysis exists for --
 ``docs/todos/digit-bound.md``.
 
 A reduced product with :class:`fpy2.analysis.FormatInfer`: that pass supplies
-the ranges this seeds from and consumes the precisions this derives.  Nothing
+the ranges this bounds terms by and consumes the precisions this derives.  Nothing
 here builds a :class:`Format`, and nothing in the format lattice names a term.
 """
 
@@ -452,9 +452,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _established_at: dict[Expr, frozenset[tuple[int, int]]]
     _summaries: set[int] | None
     """:meth:`_summary_vars`, once the walk is over."""
-    _floors: list[tuple[Term, Term, Term, frozenset[int]]]
+    _merges: list[tuple[Term, Term, Term, frozenset[int]]]
     """Each arm merge's value, its arms, and the facts the `else` arm holds
-    under: floored by :meth:`_state_floors` once every walk is over."""
+    under: bounded below by :meth:`_bound_merges_below` once every walk is
+    over."""
 
     def __init__(
         self,
@@ -513,7 +514,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._established = frozenset()
         self._established_at = {}
         self._summaries = None
-        self._floors = []
+        self._merges = []
 
     def analyze(self) -> DigitBoundAnalysis:
         # one term per parameter, or none: `zip` would hide a mismatch
@@ -549,18 +550,19 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self.store.walking -= 1
         return self.out
 
-    def _all_floors(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
-        yield from self._floors
+    def _all_merges(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
+        yield from self._merges
         for walk in self._callees:
-            yield from walk._all_floors()
+            yield from walk._all_merges()
 
-    def _state_floors(self) -> None:
-        """Floor each arm merge's value (:meth:`_merge_arms`), this walk's and
-        its callees', and replay the floors onto the index sets.  Asked once
-        every walk is over, so the walks themselves ask nothing."""
-        floors = [(m, min(self._floor(ift), self._floor(iff, facts)))
-                  for m, ift, iff, facts in self._all_floors()]
-        for m, lo in floors:
+    def _bound_merges_below(self) -> None:
+        """Bound each arm merge's value (:meth:`_merge_arms`) below by its arms'
+        lesser minimum, this walk's merges and its callees', and replay the
+        bounds onto the index sets.  Asked once every walk is over, so the
+        walks themselves ask nothing."""
+        bounds = [(m, min(self._minimum(ift), self._minimum(iff, facts)))
+                  for m, ift, iff, facts in self._all_merges()]
+        for m, lo in bounds:
             if isinstance(lo, int):
                 self.store.ge(m, lo)
         self._replay_all()
@@ -672,9 +674,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
         return self._read_apart(src, d_lst, binder)
 
     def _fresh_interval(self, terms: Terms, of: Expr | Definition, tag: str) -> tuple[Term, Term]:
-        """Give *terms* a bracketing pair, seeded from *of*'s inferred range.
+        """Give *terms* a bracketing pair, bounded by *of*'s inferred range.
 
-        ``logb`` gets no lower seed: it bounds a magnitude from above, and a
+        ``logb`` gets no lower format bound: it bounds a magnitude from above, and a
         zero has no magnitude to bound.  Pinning it above the format's least
         non-zero value would make a zero's own reading contradictory.
         """
@@ -683,11 +685,11 @@ class _DigitBoundInferInstance(DefaultVisitor):
         terms.lsb = self._var(f'lsb{tag}')
         self._lsb_vars.update(v.index for v, _ in terms.lsb.coeffs)
         self._mark_elt(of, terms.msb)
-        self._seed(terms.msb, of, None, hi)
-        self._seed(terms.lsb, of, lo, None)
+        self._format_bound(terms.msb, of, None, hi)
+        self._format_bound(terms.lsb, of, lo, None)
         return terms.msb, terms.lsb
 
-    def _seed(
+    def _format_bound(
         self, t: Term, of: Expr | Definition, lo: int | None, hi: int | None,
         low: tuple[int, ...] = (),
     ) -> None:
@@ -905,7 +907,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         src: Terms | None
         match e:
             case Var() | ListRef(value=Var()) if self._mid_build(e):
-                src = None      # what other iterations wrote, or nothing yet: seeded alone
+                src = None      # what other iterations wrote, or nothing yet: format-bounded alone
             case Var() if self._is_unvalued(self.def_use.find_def_from_use(e)):
                 src = None      # a region summary: bounded by what enters it, once the walk is over
                 self._summary_reads.append((terms, e, self._inner_region(e)))
@@ -1205,7 +1207,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 if k is not None:
                     store.le(t, k)
             case _:
-                pass    # no rule: the term keeps whatever its seed gave it
+                pass    # no rule: the term keeps only its format bound
 
     def _emit_finite(self, e: Expr, logb: Term) -> None:
         """Relate *e*'s finiteness to its operands': *e* finite implies each
@@ -1328,13 +1330,13 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 found = self._rounding(e)
                 if found is not None:
                     self._grid_ge(g, found[0] + 1)
-                    self._seed(g, e.arg, self.view.logb_range(e.arg)[0], None)
+                    self._format_bound(g, e.arg, self.view.logb_range(e.arg)[0], None)
             case Exp2() | Pow():
                 k = self._exp2_arg(e)
                 if k is not None:
                     self._grid_ge(g, k)   # one digit, at position `k`
             case _:
-                pass    # no rule: the grid keeps whatever its seed gave it
+                pass    # no rule: the grid keeps only its format bound
 
     # -- the value channel ---------------------------------------------
     #
@@ -1383,7 +1385,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 # non-zero, since `logb(0)` is `-inf`.  A `with` at a position
                 # built from it establishes so (`_visit_context`).
                 if t is not None:
-                    self._seed(t, of, self.view.logb_range(of)[0], None, low=store.not_neg_inf(t))
+                    self._format_bound(t, of, self.view.logb_range(of)[0], None, low=store.not_neg_inf(t))
                 return t
             case Neg():
                 inner = self.value_of(e.arg)
@@ -1460,15 +1462,15 @@ class _DigitBoundInferInstance(DefaultVisitor):
         if vacuous is not None:
             self.store.ge_min(m, [iff, *vacuous])
         # Each arm is reached only where its facts hold, so `m` is at least the
-        # lesser arm floor under them.  A constant, which carries none of the
+        # lesser arm minimum under them.  A constant, which carries none of the
         # `else` arm's facts onto the `then` path.
         facts = self._else_facts(cond)
         if facts:
-            self._floors.append((m, ift, iff, facts))
+            self._merges.append((m, ift, iff, facts))
         return m
 
-    def _floor(self, t: Term, assuming: frozenset[int] = frozenset()) -> int | float:
-        """The least value *t* can take; `-inf` where nothing floors it."""
+    def _minimum(self, t: Term, assuming: frozenset[int] = frozenset()) -> int | float:
+        """The least value *t* can take; `-inf` where nothing bounds it below."""
         return -self.store.maximum(-t, assuming)
 
     def _vacuous(self, cond: Expr) -> list[Term] | None:
@@ -2153,7 +2155,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         if rng is not None:
             # `min(logb(0), 5)` is not finite
             low = self.store.not_neg_inf(v) if self.view.has_non_finite(e) else ()
-            self._seed(v, e, *rng, low=low)
+            self._format_bound(v, e, *rng, low=low)
         return v
 
     def _exp2_arg(self, e: Expr) -> Term | None:
@@ -2593,7 +2595,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 terms = self._def(d)
                 self._unify_elements(d, stmt.expr)
                 (src,) = self._aligned(d, [src])
-                # One-directional: `_def` seeds *d* from its path-refined
+                # One-directional: `_def` bounds *d* by its path-refined
                 # format, and an equality would export that bound to every
                 # use of the expression.
                 if terms.msb is not None and src.msb is not None:
@@ -2634,7 +2636,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case _:
                 return
         if self._is_unvalued(d_lst):
-            return      # a region summary: its fields are seeded alone
+            return      # a region summary: its fields are format-bounded alone
         r = self._built_region(d_lst)
         fields = (self._built_fields.get(r) if r is not None else None) or self._zip_fields(d_lst)
         if fields is None:
@@ -2800,7 +2802,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             # this site's bound may hold only on the path reaching the call.
             passed = {a.msb for a in args if a.msb is not None}
             if sub.ret.msb is not None and sub.ret.msb not in passed:
-                self._seed(sub.ret.msb, e, None, self.view.logb_range(e)[1])
+                self._format_bound(sub.ret.msb, e, None, self.view.logb_range(e)[1])
             self.out.by_expr[e] = Terms(sub.ret.msb, sub.ret.lsb, sub.ret.value)
             for k, key in enumerate(sub.ret_elements):
                 # the result is the returned list, element for element
@@ -2810,7 +2812,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
 class DigitBoundInfer:
     """Digit-bound inference.
 
-    Runs after format inference, which supplies the ranges it seeds from, and
+    Runs after format inference, which supplies the ranges it bounds terms by, and
     before the pass that consumes the precisions it derives.
     """
 
@@ -2821,7 +2823,7 @@ class DigitBoundInfer:
         params: DigitBoundParams | None = None,
         classes: ValueClassAnalysis | None = None,
     ) -> DigitBoundAnalysis:
-        """Infer digit-bound relations for *func*, seeded from *view*.
+        """Infer digit-bound relations for *func*, its terms bounded by *view*.
 
         *params* continues a caller's constraint system instead of starting
         a fresh one; see :class:`DigitBoundParams`.  *classes* is *func*'s
@@ -2834,5 +2836,5 @@ class DigitBoundInfer:
             params = DigitBoundParams(DigitBoundStore(), ())
         walk = _DigitBoundInferInstance(func, view, params, classes)
         out = walk.analyze()
-        walk._state_floors()
+        walk._bound_merges_below()
         return out

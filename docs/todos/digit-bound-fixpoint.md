@@ -26,18 +26,18 @@ breakdown, one phase per commit.
 ```
 first = FI pass (no digit bounds)
 db    = DigitBoundInfer.analyze(func, view=first)   # one walk; builds the store
-final = FI pass (digit_bound=db)                     # `_tighter` meets each rounding
+final = FI pass (digit_bound=db)                     # meets each rounding
 return final
 ```
 
 Nothing flows back into digit-bound inference after `final`.  The docstring's
-justification -- the first pass "supplies exactly the seeds digit-bound
-inference never tightens" -- is false: `_tighter` narrows magnitude and
-can produce `SetFormat{0, -0}`, and FI then propagates that through its own
-rules to sites the digit-bound rules bound more loosely.
+justification -- the first pass "supplies exactly the format bounds
+digit-bound inference never tightens" -- is false: `_meet_digit_bounds`
+narrows magnitude and can produce `SetFormat{0, -0}`, and FI then propagates
+that through its own rules to sites the digit-bound rules bound more loosely.
 
 **Witness** (`f(x: FP32, z: FP16)`, run by hand, rounds beyond 2 on a fresh
-store seeded from the previous FI pass):
+store whose terms are bounded by the previous FI pass):
 
 ```python
 n = logb(x) + 5;  with MPFixedContext(n, RTZ): r = round(x)   # r is always 0
@@ -53,8 +53,8 @@ m = logb(z) - 8;  with MPFixedContext(m, RTZ): w = round(y)
 | 4 | = round 3 | = round 3 |
 
 Round 2 proves `r` digitless, FI's exact add gives `y` `z`'s format, and the
-seed `msb(y) <= 15` is one the digit-bound add rule (`max(...) + 1`) cannot
-derive.
+format bound `msb(y) <= 15` is one the digit-bound add rule (`max(...) + 1`)
+cannot derive.
 
 Beyond precision, the current structure is ad hoc in ways that cost time:
 
@@ -64,9 +64,9 @@ Beyond precision, the current structure is ad hoc in ways that cost time:
   rebuilt from nothing after each one.
 - **Cold bisection.**  `_bisect` (`solver.py:460`) finds its upper end by
   doubling from a model value, ignoring the upper bounds the store already
-  proved (the seeds) and any earlier answer.
+  proved (the format bounds) and any earlier answer.
 - **FI shapes the walk.**  About 25 `self.view.*` reads decide which terms and
-  constraints exist, and `_seed` reads the view at mint time.  A fact FI
+  constraints exist, and `_format_bound` reads the view at mint time.  A fact FI
   learns later can only reach DB by re-walking.
 
 ## The principle
@@ -74,8 +74,8 @@ Beyond precision, the current structure is ad hoc in ways that cost time:
 Format inference (FI) and digit-bound inference (DB) are each sound alone.
 Every fact one hands the other is sound, so:
 
-- **Exchanged facts are constraints, appended, never retracted.**  A seed
-  looser than one already stated is redundant, never wrong.  No rollback.
+- **Exchanged facts are constraints, appended, never retracted.**  A format
+  bound looser than one already stated is redundant, never wrong.  No rollback.
 - **Each round is met with the last**, so the sequence of FI results is
   descending.  Monotonicity is enforced, not assumed: FI's widening and set
   thresholds need not be monotone in their inputs.
@@ -94,7 +94,7 @@ falls in one of three classes:
 
 | class | reads | treatment |
 |---|---|---|
-| **bound** | `logb_range`, `int_range`, `int_value` as a value, precision | a **seed site**: a bound on a term, restated each round.  A value term is minted wherever the type is integer, not where `int_range` is known; a constant is a seed `lo = hi = c` on it. |
+| **bound** | `logb_range`, `int_range`, `int_value` as a value, precision | a **format-bound site**: a bound on a term, restated each round.  A value term is minted wherever the type is integer, not where `int_range` is known; a constant is a format bound `lo = hi = c` on it. |
 | **fact** | `has_digits`, `has_finite`, `has_non_finite`, `int_value(e) == 0` / `!= 0` / `== 1` tests | a **fact literal**: the walk emits the always-sound constraint, plus the stronger one guarded by the literal.  `refine` asserts the literals FI proves. |
 | **identity** | `int_value` choosing a range key (`_range_key`, `_part_key`, `_elt_key_of`), `2 ** k` encoded exactly, `view_of_call` | which terms and spaces exist.  Read from FI round 1, which DB does not influence, so it is an input, not a guess. |
 
@@ -111,14 +111,14 @@ Where the store can define a literal arithmetically (`nodigits_r` where
 The walk is typed to enforce this: it takes a `FixedView` (identity reads
 only); `refine` takes the full `FormatView`.
 
-A seed site records the term, what bounds it, the side (msb upper, lsb
+A format-bound site records the term, what bounds it, the side (msb upper, lsb
 lower, value, precision) and its guards (`_high_if`, `_arms_at`).  A fact
 site records its literal and what it states.  `refine(view) -> bool` appends
-only seeds strictly tighter than the site's last and literals not yet
+only format bounds strictly tighter than the site's last and literals not yet
 asserted, recursing into callees through `by_call` and `view_of_call`; it
 returns whether it appended anything.
 
-New seed: **precision**, `msb - lsb + 1 <= p` where the format has `p`
+New format bound: **precision**, `msb - lsb + 1 <= p` where the format has `p`
 digits, under the same guards.
 
 ## Solving
@@ -129,23 +129,25 @@ digits, under the same guards.
   carries the epoch it was computed in.  Within a query epoch the store does
   not change, so a cached answer is exact.  The store asserts the alternation:
   no `_add` during a solve, no query during a walk or `refine`.
-- **Stale answers are upper bounds.**  An answer from an earlier epoch seeds
-  the re-solve; a stale `False` from `reaches` is still `False`.  A degraded
-  answer (a timeout's `inf` or `True`) is never reused as a refutation.
+- **Stale answers are upper bounds.**  An answer from an earlier epoch
+  warm-starts the re-solve; a stale `False` from `reaches` is still `False`.  A
+  degraded answer (a timeout's `inf` or `True`) is never reused as a
+  refutation.
 - **Stable keys.**  Answers are keyed by `(term, assumptions)`.  Fact
   literals enter as constraints, not as query assumptions, so a round's new
   facts do not change a site's key.
 - **Warm-started bisection.**  `maximize` takes a proven upper bound per
-  objective: the stale answer, else the seeds' constants (a term's seeded
-  `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of those
-  seeds is among the query's literals.  `reaches(bound)` sat means the answer
-  is `bound`; otherwise bisect in `[model value, bound)`, with no doubling.
-- **Lazy, per point.**  FI's `_tighter` asks `bounds(e)` where it reads one,
-  so exactly the points FI consumes are solved.  Each point is its own
-  maximization: maxima of different points are attained by different
-  solutions, and each point is asked under its own literals (`query_at`).
-  Reuse comes from the shared incremental per-component solvers, the epoch's
-  exact cache, and warm starts.
+  objective: the stale answer, else the format bounds' constants (a term's
+  bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of
+  those bounds is among the query's literals.  `reaches(bound)` sat means the
+  answer is `bound`; otherwise bisect in `[model value, bound)`, with no
+  doubling.
+- **Lazy, per point.**  FI's `_meet_digit_bounds` asks `bounds(e)` where it
+  reads one, so exactly the points FI consumes are solved.  Each point is its
+  own maximization: maxima of different points are attained by different
+  solutions, and each point is asked under its own literals (`query_at`).  Reuse
+  comes from the shared incremental per-component solvers, the epoch's exact
+  cache, and warm starts.
 
 ## The loop
 
@@ -287,16 +289,17 @@ Record a measurement row.
 
 ### Phase 3 - No solver queries during the walk
 
-**Done.**  Where it diverged:
-- A callee's walk runs inside its caller's, so floors are stated by the
-  top-level walk (`DigitBoundInfer.analyze` -> `_state_floors`), its callees'
-  included, not at the end of each walk.
-- Floors are stated after `_replay_all`, so `_state_floors` replays again:
-  index-set copies get them, as they did when they were stated mid-walk.
+**Done.**  Renamed after it landed: `_floor` -> `_minimum`, and the merges'
+lower bounds are `_merges` / `_bound_merges_below`.  Where it diverged:
+- A callee's walk runs inside its caller's, so the merges' lower bounds are
+  stated by the top-level walk (`DigitBoundInfer.analyze` ->
+  `_bound_merges_below`), its callees' included, not at the end of each walk.
+- They are stated after `_replay_all`, so `_bound_merges_below` replays
+  again: index-set copies get them, as they did when stated mid-walk.
 - The assertion is `DigitBoundStore.walking`, a count of walks in progress,
   checked by `maximums` and `reaches`; not debug-only.
-- Models identical, and every count but `checks` unchanged: no floor came
-  out tighter on this suite.
+- Models identical, and every count but `checks` unchanged: no lower bound
+  came out tighter on this suite.
 
 - `infer.py`: `_merge_arms` records `(m, ift, iff, facts)` instead of calling
   `_floor`; `_DigitBoundInferInstance.analyze` states `m >= lo` for each after
@@ -310,17 +313,19 @@ constraints.
 
 Tests: `DB_TESTS`.
 
-### Phase 4 - Audit; seed sites
+### Phase 4 - Audit; format-bound sites
 
 - Classify every `self.view.*` read in `infer.py` as bound, fact or
   identity; record the table here.  A read fitting none is a finding, raised
   before continuing.
-- `infer.py`: a `_SeedSite` record (term, of, side, guards); `_seed` appends
-  one and states it from the round-1 view.  `DigitBoundAnalysis.refine(view)
-  -> bool` restates seed sites as described above.
+- `infer.py`: a `_FormatBoundSite` record (term, of, side, guards);
+  `_format_bound` appends one and states it from the round-1 view.
+  `DigitBoundAnalysis.refine(view) -> bool` restates format-bound sites as
+  described above.
 - No caller calls `refine` yet; output identical.
 
-Separate so the seed mechanism lands before the walk's reads move onto it.
+Separate so the format-bound mechanism lands before the walk's reads move onto
+it.
 
 Tests: `DB_TESTS`, plus a unit test that `refine` on the round-1 view appends
 nothing and on a tighter view appends exactly the tighter bounds.
@@ -328,7 +333,7 @@ nothing and on a tighter view appends exactly the tighter bounds.
 ### Phase 5 - View-independent walk
 
 - Bound reads: value terms minted by type; `int_range` and constant
-  `int_value` become seeds.
+  `int_value` become format bounds.
 - Fact reads: each emits the always-sound constraint and the guarded one;
   a `_FactSite` per literal; `refine` asserts them.  Literals the store can
   define arithmetically are defined there.
@@ -344,11 +349,11 @@ Tests: `DB_TESTS`, plus a unit test that the walk's constraints are identical
 under two different round-1 views agreeing on identity reads.  Record a
 measurement row.
 
-### Phase 6 - Precision seeds
+### Phase 6 - Precision format bounds
 
 - `FormatView.prec(of)` and `FormatAnalysis.prec`: a format's digit count,
   where finite.
-- Seed sites of side precision: `msb - lsb + 1 <= p`.
+- Format-bound sites of side precision: `msb - lsb + 1 <= p`.
 
 Tests: `DB_TESTS`; snapshot may tighten.
 
@@ -374,8 +379,8 @@ a solve raises; record a measurement row.
 - `Solver.maximize(objectives, assuming, above=None)`: `above[i]` a proven
   upper bound or `None`.  `_bisect` with a bound: `reaches(bound)` sat ->
   `bound`; else bisect in `[model value, bound)`.
-- `DigitBoundStore.maximums` passes the stale answer, else the seeds'
-  constant where the seeds' guards are among the query's literals.
+- `DigitBoundStore.maximums` passes the stale answer, else the format
+  bounds' constant where their guards are among the query's literals.
 - `evaluation/sensitivity/` backends accept and may ignore `above`.
 
 Tests: `DB_TESTS`, `.venv/bin/python -m pytest evaluation/sensitivity/tests`,
@@ -404,19 +409,20 @@ Record a measurement row; snapshot may tighten.
 
 Each candidate is removed only if the snapshot is unchanged without it:
 
-- `_tighter`'s `fmt == REAL_FORMAT` replace branch: the ceiling meet covers
-  it.
-- `_tighter`'s operand precision clamp ("rounding in range never raises
-  precision"): a precision seed on the operand may already state it.
+- `_meet_digit_bounds`'s `fmt == REAL_FORMAT` replace branch: the ceiling
+  meet covers it.
+- `_meet_digit_bounds`'s operand precision clamp ("rounding in range never
+  raises precision"): a precision format bound on the operand may already
+  state it.
 - The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
 
 Tests: `DB_TESTS` and the Phase 9 consumer set.
 
 ### After the last phase
 
-- Design docs: `docs/todos/digit-bound.md` (a section on the product: the
-  three classes of FI reads, seed and fact sites, rounds; section 5 on epochs,
-  stale answers and warm starts); the module docstrings of
+- Design docs: `docs/todos/digit-bound.md` (a section on the product: the three
+  classes of FI reads, format-bound and fact sites, rounds; section 5 on
+  epochs, stale answers and warm starts); the module docstrings of
   `format_infer/analysis.py` ("Analysis pipeline") and `digit_bound/infer.py`;
   `FormatInfer.analyze`'s docstring.
 - Full suites and lint, once:
