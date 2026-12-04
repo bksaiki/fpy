@@ -2487,21 +2487,20 @@ class _Emitter(Visitor):
             base, indices, extra = self._flatten(e)
         except TritonEmitError:
             return
-        prefix = indices[:-1]
-        if c is None or not all(isinstance(p, str) for p in prefix) or len(prefix) + 1 != len(self._dims(base)):
+        prefix = tuple(p for p in indices[:-1] if isinstance(p, str))
+        if c is None or len(prefix) + 1 != len(indices) or len(indices) != len(self._dims(base)):
             return
-        self._origin[f'{tile}_t{i - width}'] = (base, tuple(prefix), extra, c, val)
+        self._origin[f'{tile}_t{i - width}'] = (base, prefix, extra, c, val)
 
     def _copied_slice(self, tile: NamedId, s: int, w: int) -> tuple[NamedId, list[Expr | str], str] | None:
         """`tile[s:s + w]` as a slice of a pointer-backed list, as
         :attr:`slices` holds one, where its elements are copies of consecutive
         elements of that list (:meth:`_note_copy`) still held where loaded."""
-        origins = [self._origin.get(f'{tile}_t{s + j}') for j in range(w)]
-        if any(o is None for o in origins):
+        origins = [o for j in range(w) if (o := self._origin.get(f'{tile}_t{s + j}'))]
+        if len(origins) < w:
             return None
         base, prefix, extra, c0, _ = origins[0]
         for j, o in enumerate(origins):
-            assert o is not None
             if o[:4] != (base, prefix, extra, c0 + j):
                 return None
             addr = f'{base}_ptr + {self._offset(base, [*prefix, str(c0 + j)], extra)}'
