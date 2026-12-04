@@ -11,7 +11,9 @@ declarations or block scope has no use for any of it.
 """
 
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import reduce
 
 from ...analysis import Definition
 from ...analysis.define_use import DefineUseAnalysis
@@ -19,14 +21,18 @@ from ...analysis.reaching_defs import AssignDef, PhiDef
 from ...ast.fpyast import (
     Argument,
     Assign,
+    Ast,
     Expr,
     ForStmt,
+    FuncDef,
     ListComp,
     ListRef,
     NamedId,
     Stmt,
+    StmtBlock,
     Var,
 )
+from ...ast.visitor import DefaultVisitor
 from .storage import CppStorage
 
 
@@ -34,16 +40,16 @@ from .storage import CppStorage
 class VariableAnalysis:
     """Where each storage class lives in the emitted source.
 
-    A class declares at its lowest-index writer (``declare_at_assign``), except
-    where writers sit in disjoint ``if``/``else`` branches and the name did not
-    exist before: no writer dominates, so the declaration hoists just before that
-    ``IfStmt`` (``hoists_before``) and every writer reassigns.  External classes
-    -- an argument or free variable -- appear in neither; the signature or
-    enclosing scope already declares them.
+    A class declares at the nearest common dominator of its definitions: at
+    the writer there, which declares and assigns (``declare_at_assign``), or,
+    where no writer is (writers in both branches of an ``if``), just before
+    that statement (``hoists_before``), every writer then reassigning.
+    External classes -- an argument or free variable -- appear in neither; the
+    signature or enclosing scope already declares them.
 
     Attributes:
         def_to_name:        the identifier each def reads/writes through.
-        hoists_before:      anchor ``IfStmt`` -> classes to declare before it.
+        hoists_before:      anchor statement -> classes to declare before it.
         declare_at_assign:  AssignDefs that declare and assign in one go.
     """
 
@@ -63,7 +69,7 @@ class VariableAlloc:
 
     @staticmethod
     def assign(
-        def_use: DefineUseAnalysis, storage: CppStorage,
+        func: FuncDef, def_use: DefineUseAnalysis, storage: CppStorage,
     ) -> VariableAnalysis:
         """Name and place every class of *storage*."""
         def_class = storage.def_class
@@ -106,33 +112,19 @@ class VariableAlloc:
 
         def_to_name = {d: class_to_name[c] for d, c in def_class.items()}
 
-        # Hoisting is required only for a phi that introduces a name fresh in
-        # both branches (`is_intro`); otherwise FPy well-formedness guarantees
-        # the lowest-index AssignDef dominates the class, so it declares on
-        # assign and the rest reassign.
-        #
-        # A hoist anchors at the outermost responsible IfStmt rather than the
-        # function top, keeping the variable's scope to what its writers need.
-        # That phi is the one with the highest def index, since phis are
-        # appended after their branches finish in pre-order.
+        dom = _Dominators.analyze(func)
         hoists_before: dict[Stmt, list[Definition]] = defaultdict(list)
         declare_at_assign: set[AssignDef] = set()
         for c, members in class_members.items():
             if c in external_classes:
                 continue
-            intro_phis = [d for d in members
-                          if isinstance(d, PhiDef) and d.is_intro]
-            if intro_phis:
-                anchor_phi = max(intro_phis, key=lambda d: def_use.def_to_idx[d])
-                hoists_before[anchor_phi.site].append(c)
-                continue
-            assigns = [d for d in members if isinstance(d, AssignDef)]
-            assert assigns, (
-                f'non-external class {c} has no AssignDef members '
-                f'(members={members})'
-            )
-            first_assign = min(assigns, key=lambda d: def_use.def_to_idx[d])
-            declare_at_assign.add(first_assign)
+            point = reduce(dom.meet, (dom.stmt_of[d.site] for d in members))
+            writer = next((d for d in members
+                           if isinstance(d, AssignDef) and dom.stmt_of[d.site] is point), None)
+            if writer is None:
+                hoists_before[point].append(c)
+            else:
+                declare_at_assign.add(writer)
         # Stable order per anchor for deterministic output.
         for cs in hoists_before.values():
             cs.sort(key=lambda c: class_to_name[c])
@@ -141,6 +133,53 @@ class VariableAlloc:
             hoists_before=dict(hoists_before),
             declare_at_assign=declare_at_assign,
         )
+
+
+class _Dominators(DefaultVisitor):
+    """The dominator tree of a function's statements: a statement's immediate
+    dominator is the one before it in its block, or, first in its block, the
+    statement holding the block."""
+
+    idom: dict[Stmt, Stmt | None]
+    stmt_of: dict[Ast, Stmt]
+    """each def site's statement: a comprehension's is the one holding it"""
+    _stmt: Stmt | None
+
+    def __init__(self) -> None:
+        self.idom = {}
+        self.stmt_of = {}
+        self._stmt = None
+
+    @staticmethod
+    def analyze(func: FuncDef) -> '_Dominators':
+        dom = _Dominators()
+        dom._visit_function(func, None)
+        return dom
+
+    def _visit_block(self, block: StmtBlock, ctx: None) -> None:
+        holder = idom = self._stmt
+        for stmt in block.stmts:
+            self.idom[stmt] = idom
+            self.stmt_of[stmt] = stmt
+            self._stmt = idom = stmt
+            self._visit_statement(stmt, ctx)
+        self._stmt = holder
+
+    def _visit_list_comp(self, e: ListComp, ctx: None) -> None:
+        assert self._stmt is not None
+        self.stmt_of[e] = self._stmt
+        super()._visit_list_comp(e, ctx)
+
+    def _chain(self, s: Stmt | None) -> Iterator[Stmt]:
+        """*s* and its dominators, nearest first."""
+        while s is not None:
+            yield s
+            s = self.idom[s]
+
+    def meet(self, a: Stmt, b: Stmt) -> Stmt:
+        """The nearest common dominator of *a* and *b*."""
+        above_a = set(self._chain(a))
+        return next(s for s in self._chain(b) if s in above_a)
 
 
 def _is_external(members: list[Definition]) -> bool:

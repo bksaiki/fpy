@@ -34,6 +34,11 @@ far below its FP16 peak.  The FMA rows are the harness's own ceiling.
   `[BLOCK, P]` tile, `P` the largest power of two in `N`, plus the `N - P`
   elements past it as per-row values.  A loop over a list's elements runs
   once across the tile's lanes and once per tail element.
+- **A list indexed only at fixed indices is all tail**: one name per
+  element, so an access is a rename, not a select across the tile.  A
+  static loop that indexes a register list is unrolled by the emitter, which
+  fixes its target in each copy.  A slice whose elements copy consecutive
+  elements of a kernel argument is read from the argument.
 - **Reductions run across the lanes.** `max` / `min` / `any` / `all` always
   do; `sum` does under `REAL`, where every partial sum is exact in its
   storage, and otherwise folds left to right.  An aligned slice of a tile is
@@ -85,6 +90,15 @@ that, and blocked chaining block-scaled designs over `k` in one kernel.
 
 ## What is left
 
+- **TPU k = 256 compile time** is minutes per design (v6e 464 s and v7 bf16
+  k256 845 s end to end; v6e: 14 s FPy, 136 s in `TritonGPUCoalesce`, 24 s
+  to LLVM, the rest unsplit between `ptxas` and the interpreter).
+  `TritonGPUCoalesce` grows with tensor-pointer loads times ops squared, and
+  most ops are the 64 unrolled copies of `partial`'s special-value arms.
+  Directions: fewer ops per copy (the uniform-condition item below would
+  skip the special-value arm), or fewer tensor-pointer loads.  A list read
+  at a lane index (`parts`, `merge_pairs`) stays a tile, so its fixed-index
+  writes are still one select each.
 - **`serve` runs a block-scaled design chained in the kernel** (done):
   one kernel at any `k` (`compile_triton._chained`, `A` and `B` `k` long,
   the scales `s`, both symbolic), as fast as the fused one per `k` it

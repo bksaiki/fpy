@@ -1,5 +1,5 @@
 """
-Shared helpers for the MMA-Sim models (`nv.py`, `amd.py`).
+Shared helpers for the MMA-Sim models (`nv.py`, `amd.py`, `tpu.py`).
 """
 
 import fpy2 as fp
@@ -57,6 +57,23 @@ def round_down_at(x, n):
     """
     with fp.MPFixedContext(n, fp.RM.RTN):
         return fp.round(x)
+
+@fp.fpy(ctx=fp.REAL)
+def overflow_inf(p):
+    """Overflows `p` to +/-infinity if `|p| >= 2^128`."""
+    if abs(p) >= 2 ** 128:
+        return -fp.inf() if fp.signbit(p) else fp.inf()
+    return p
+
+@fp.fpy(ctx=fp.REAL)
+def flush_subnormal(x, tiny):
+    """Flushes `x` to +0.0 (the sign is dropped) if `|x| < tiny`."""
+    return 0 if abs(x) < tiny else x
+
+@fp.fpy(ctx=fp.REAL)
+def flush_subnormal_signed(x, tiny):
+    """Flushes `x` to +/-0.0 (the sign is kept) if `|x| < tiny`."""
+    return x * 0 if abs(x) < tiny else x
 
 @fp.fpy(ctx=fp.REAL)
 def sum_special_values(ts, c):

@@ -15,7 +15,7 @@ import math
 import re
 import struct
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import reduce
@@ -33,6 +33,7 @@ from ...analysis import (
     Definition,
     FormatAnalysis,
     FormatInfer,
+    LiveVars,
     TypeAnalysis,
     TypeInfer,
     ValueClassAnalysis,
@@ -275,15 +276,25 @@ class _IndentedWriter:
     wide: set[str]
     """The names holding a `[rows, lanes]` tile: a line reading one, or
     broadcasting across the lanes."""
-    _loads: list[tuple[bool, dict[str, tuple[str, frozenset[str]]]]]
+    _loads: list[tuple[bool, dict[str, tuple[str, frozenset[str], frozenset[str]]]]]
     """Per open block, whether it is a loop body, and the loads it bound: by
-    canonical address, the name holding it and its mask's conjuncts."""
+    canonical address, the name holding it, its mask's conjuncts, and the
+    names it reads."""
     _assigned: list[set[str]]
     """Per open block, the names it assigns, whose known values are dropped
     when it closes."""
-    _value: dict[str, str]
+    _new: list[set[str]]
+    """Per open block, the names first assigned in it: Triton scopes them to
+    it."""
+    _visible: set[str]
+    """The names assigned in the open blocks or before them."""
+    _value: dict[str, tuple[str, frozenset[str]]]
     """What each name bound to a pure expression holds, its own names
-    expanded: equal texts are equal values."""
+    expanded, and the names that reads: equal texts are equal values."""
+    _readers: defaultdict[str, set[str]]
+    """The value holders and load addresses that may read each name, so a
+    rebinding finds them without a scan; an entry is dropped only where it
+    still reads the name."""
 
     def __init__(self) -> None:
         self._lines = []
@@ -293,7 +304,10 @@ class _IndentedWriter:
         self.wide = set()
         self._loads = [(False, {})]
         self._assigned = [set()]
+        self._new = [set()]
+        self._visible = set()
         self._value = {}
+        self._readers = defaultdict(set)
 
     def along_of(self, code: str) -> frozenset[str]:
         """The axes *code* varies along, by the names it reads."""
@@ -320,7 +334,8 @@ class _IndentedWriter:
             self._rebind(name)
             idents = set(_IDENT.findall(code))
             if 'tl.load(' not in code and name not in idents:
-                self._value[name] = self.canonical(code)
+                canon = self.canonical(code)
+                self._value[name] = (canon, self._read_by(name, canon))
             along = self.along_of(code)
             if shape is None:
                 if '[None, :]' in code or '[:, None]' in code or self.wide & idents:
@@ -341,45 +356,61 @@ class _IndentedWriter:
     def _rebind(self, name: str) -> None:
         """Drop what is known of *name*'s old value (its own, and the loads
         and values reading it); record it assigned in the open block."""
-        for _, loads in self._loads:
-            for addr in [a for a, (held, conj) in loads.items()
-                         if held == name or name in _IDENT.findall(a)
-                         or any(name in _IDENT.findall(c) for c in conj)]:
-                del loads[addr]
-        for held in [n for n, v in self._value.items() if name in _IDENT.findall(v)]:
-            del self._value[held]
+        self._drop_readers({name})
         self._value.pop(name, None)
         self._assigned[-1].add(name)
+        if name not in self._visible:
+            self._visible.add(name)
+            self._new[-1].add(name)
+
+    def _read_by(self, key: str, *codes: str) -> frozenset[str]:
+        """The names *codes* read, each indexed as read by *key*."""
+        names = frozenset(n for c in codes for n in _IDENT.findall(c))
+        for n in names:
+            self._readers[n].add(key)
+        return names
+
+    def _drop_readers(self, names: set[str]) -> None:
+        """Drop the values and loads reading any of *names*."""
+        for n in names:
+            for key in self._readers.pop(n, ()):
+                v = self._value.get(key)
+                if v is not None and n in v[1]:
+                    del self._value[key]
+                for _, loads in self._loads:
+                    hit = loads.get(key)
+                    if hit is not None and n in hit[2]:
+                        del loads[key]
 
     def indent(self) -> None:
         self._depth += 1
         header = self._lines[-1].lstrip() if self._lines else ''
         self._loads.append((header.startswith(('for ', 'while ')), {}))
         self._assigned.append(set())
+        self._new.append(set())
 
     def dedent(self) -> None:
         self._depth -= 1
         self._loads.pop()
-        gone = self._assigned.pop()
-        self._assigned[-1] |= gone
-        for held in [n for n, v in self._value.items()
-                     if n in gone or gone & set(_IDENT.findall(v))]:
-            del self._value[held]
+        gone, new = self._assigned.pop(), self._new.pop()
+        self._assigned[-1] |= gone - new
+        self._visible -= new
+        self.forget(gone)
 
     def forget(self, names: set[str]) -> None:
         """Drop the values known of *names* and of what reads them: a loop
         body's carried names hold something else on a later iteration."""
-        for held in [n for n, v in self._value.items()
-                     if n in names or names & set(_IDENT.findall(v))]:
-            del self._value[held]
+        self._drop_readers(names)
+        for n in names:
+            self._value.pop(n, None)
 
     def mark(self) -> int:
         """Where the next line goes, for :meth:`insert`."""
         return len(self._lines)
 
     def defined(self) -> set[str]:
-        """Every name assigned so far."""
-        return set().union(*self._assigned)
+        """Every name in scope: assigned in an open block or before it."""
+        return set(self._visible)
 
     def reassigned(self) -> set[str]:
         """The names the open block has assigned."""
@@ -392,7 +423,7 @@ class _IndentedWriter:
 
     def canonical(self, code: str) -> str:
         """*code* with each name bound to a pure expression replaced by it."""
-        return _IDENT.sub(lambda m: f'({self._value[m[0]]})'
+        return _IDENT.sub(lambda m: f'({self._value[m[0]][0]})'
                           if m[0] in self._value else m[0], code)
 
     def load(self, addr: str, mask: str | None) -> str | None:
@@ -411,7 +442,7 @@ class _IndentedWriter:
     def loaded(self, addr: str, mask: str | None, name: str) -> None:
         """*name* holds a load of *addr* under *mask*."""
         addr, conj = self._key(addr, mask)
-        self._loads[-1][1][addr] = (name, conj)
+        self._loads[-1][1][addr] = (name, conj, self._read_by(addr, name, addr, *conj))
 
     def _key(self, addr: str, mask: str | None) -> tuple[str, frozenset[str]]:
         """A load's address and mask conjuncts, each name bound to a pure
@@ -631,6 +662,14 @@ class _Emitter(Visitor):
     `x`'s storage: `(n, x, storage)`; see :meth:`_fuse_rounds`."""
     _unmaterialized: set[Definition]
     """The scale-ins those rounds compute themselves."""
+    _fixed: dict[NamedId, bool]
+    """Which local lists :meth:`_fixed_indices` holds element by element."""
+    _locals: set[NamedId]
+    """The local lists, allocated or sliced from one: held in registers,
+    though not yet in :attr:`tiles` where a loop around them starts."""
+    _origin: dict[str, tuple[NamedId, tuple[str, ...], str | None, int, str]]
+    """Tail elements holding a copy of an element of a pointer-backed list:
+    its base, row prefix, slice offset and index, and the name loading it."""
 
     def __init__(
         self,
@@ -696,6 +735,14 @@ class _Emitter(Visitor):
         self._merging = set()
         self._fused, self._unmaterialized = {}, set()
         self._logb_floor = {}
+        self._fixed = {}
+        self._locals = set()
+        for _, st in walk_stmts(func):
+            if isinstance(st, Assign) and isinstance(st.target, NamedId) and (
+                    isinstance(st.expr, Empty) or isinstance(st.expr, ListSlice)
+                    and isinstance(st.expr.value, Var) and st.expr.value.name in self._locals):
+                self._locals.add(st.target)
+        self._origin = {}
         self._fuse_rounds()
 
     # -- storage and context -------------------------------------------
@@ -1044,7 +1091,7 @@ class _Emitter(Visitor):
         strides = self._strides(base, len(indices))
         # a pinned row index, as a column against a lane loop's tile
         codes = [
-            self._index(i) if not isinstance(i, str)
+            self._fixed_index(i) if not isinstance(i, str)
             else f'{i}[:, None]' if self._lane is not None and i in self._out.along
             else i
             for i in indices
@@ -1096,6 +1143,7 @@ class _Emitter(Visitor):
         reshaped to `s`-wide rows: a `split` per bit of `s`.  Otherwise each
         lane selects its element by a one-hot reduction."""
         assert self._lane is not None
+        self._require_lanes(tile)
         width, tail, elt = self.tiles[tile]
         lanes = self._lane[1]
         if not self._within(index, width + tail - 1):
@@ -1122,6 +1170,15 @@ class _Emitter(Visitor):
         for j in reversed(range(tail)):
             code = f'tl.where(({idx}) == {width + j}, {tile}_t{j}[:, None], {code})'
         return self._bind(code, 'wide')
+
+    def _require_lanes(self, tile: NamedId) -> None:
+        """Refuse selecting into *tile* where it is all tail: every index
+        was to be fixed here."""
+        if self.tiles[tile][0] == 0:
+            raise TritonEmitError(
+                f'`{tile}` is held element by element, and an index into it '
+                'is not fixed when emitted'
+            )
 
     def _affine_lane(self, e: Expr) -> tuple[int, int] | None:
         """*e* as `(a, s)` where it is `a + s * lane`, through the names the
@@ -1157,6 +1214,7 @@ class _Emitter(Visitor):
         k = _literal_int(idx)
         if k is not None and k >= width:
             return f'{tile}_t{k - width}'
+        self._require_lanes(tile)
         at = f'({self._lane_vec(width)} == {self._as_col(idx)})'
         if elt is TritonScalar.BOOL:
             code = (f'(tl.max(tl.where({at}, {tile}, False).to(tl.int32), '
@@ -1177,6 +1235,7 @@ class _Emitter(Visitor):
         mask = self.mask if self._branches else None
         k = _literal_int(idx)
         if k is None or k < width:
+            self._require_lanes(tile)
             at = f'({self._lane_vec(width)} == {self._as_col(idx)})'
             if mask is not None:
                 at = f'({at} & {self._as_col(mask)})'
@@ -1186,6 +1245,7 @@ class _Emitter(Visitor):
             if k is not None and k != width + j:
                 continue
             name = f'{tile}_t{j}'
+            self._origin.pop(name, None)
             held = self._carried.get(name)
             val = v if held is None else self._as_row(v, held)
             cond = None if k is not None else f'({idx} == {width + j})'
@@ -1224,16 +1284,110 @@ class _Emitter(Visitor):
                 'a local list needs one dimension of static, nonzero length '
                 'to be held in registers'
             )
-        n = bound.size
-        width = 1 << (n.bit_length() - 1)
-        elt = self._elt_storage(stmt)
-        self.tiles[stmt.target] = (width, n - width, elt)
-        ctx.add_line(
-            f'{stmt.target} = tl.zeros(({self._row_width}, {width}), '
-            f'dtype={elt.format()})', 'wide')
+        self._new_list(stmt.target, bound.size, self._elt_storage(stmt), ctx)
+
+    def _new_list(self, name: NamedId, n: int, elt: TritonScalar, ctx: _IndentedWriter) -> None:
+        """A local list of *n* zeros: all tail where every index into it is
+        fixed here (:meth:`_fixed_indices`), else a tile and its tail."""
+        width = 0 if self._fixed_indices(name) else 1 << (n.bit_length() - 1)
+        self.tiles[name] = (width, n - width, elt)
+        if width:
+            ctx.add_line(
+                f'{name} = tl.zeros(({self._row_width}, {width}), '
+                f'dtype={elt.format()})', 'wide')
         zero = 'False' if elt is TritonScalar.BOOL else '0.0' if elt.is_float() else '0'
         for j in range(n - width):
-            ctx.add_line(f'{stmt.target}_t{j} = {self._typed(zero, elt)}')
+            self._origin.pop(f'{name}_t{j}', None)
+            ctx.add_line(f'{name}_t{j} = {self._typed(zero, elt)}')
+
+    def _fixed_indices(self, name: NamedId) -> bool:
+        """Whether *name* is only indexed, sliced and measured, at indices
+        fixed when emitted, as in a loop unrolled here: then each element is
+        a name, and an access a rename rather than a select."""
+        if name in self._fixed:
+            return self._fixed[name]
+
+        def fixed(e: Expr | None) -> bool:
+            return e is None or self._static_int(e, self._unrollable_start) is not None
+
+        self._fixed[name] = False
+        uses = 0
+        for _, e in walk_exprs(self.func):
+            match e:
+                case Var() if e.name == name:
+                    uses -= 1
+                case ListRef(value=Var(name=n), index=i) if n == name:
+                    if not fixed(i):
+                        return False
+                    uses += 1
+                case ListSlice(value=Var(name=n)) if n == name:
+                    if not (fixed(e.start) and fixed(e.stop)):
+                        return False
+                    uses += 1
+                case Len(arg=Var(name=n)) if n == name:
+                    uses += 1
+        self._fixed[name] = uses == 0 and all(
+            fixed(i) for _, st in walk_stmts(self.func)
+            if isinstance(st, IndexedAssign) and st.var == name for i in st.indices)
+        return self._fixed[name]
+
+    def _written(self, name: NamedId) -> bool:
+        """Whether an indexed assignment writes *name*."""
+        return any(isinstance(st, IndexedAssign) and st.var == name
+                   for _, st in walk_stmts(self.func))
+
+    def _static_int(self, e: Expr, target: Callable[[ForStmt], int | None]) -> int | None:
+        """*e* as an integer fixed when emitted: from literals and the loop
+        targets *target* values, through the assignments reaching them, each
+        step exact in its context; else `None`."""
+        match e:
+            case Integer():
+                return e.val
+            case Var():
+                d = self.def_use.use_to_def.get(e)
+                if isinstance(d, AssignDef) and isinstance(d.site, ForStmt):
+                    return target(d.site)
+                if isinstance(d, AssignDef) and isinstance(d.site, Assign):
+                    return self._static_int(d.site.expr, target)
+                return None
+            case Add() | Sub() | Mul():
+                a = self._static_int(e.first, target)
+                b = self._static_int(e.second, target)
+                if a is None or b is None:
+                    return None
+                v = a + b if isinstance(e, Add) else a - b if isinstance(e, Sub) else a * b
+                try:
+                    self._active_ctx(e).round(v, exact=True)
+                except ValueError:
+                    return None
+                return v
+            case _:
+                return None
+
+    def _unrollable_start(self, loop: ForStmt) -> int | None:
+        """Where *loop*'s target starts, if `_visit_for` may unroll it with
+        every value fixed; else `None`."""
+        if any(loop is s for s in (*self.tiled, *self.lane_loops, *self.grid_loops)):
+            return None
+        if static_trip_count(loop.iterable, self.sizes) is None:
+            return None
+        match loop.iterable:
+            case Range1():
+                return 0
+            case Range3() if self._static_int(loop.iterable.third, self._unrollable_start) is not None:
+                return self._static_int(loop.iterable.first, self._unrollable_start)
+            case _:
+                return None
+
+    def _unrolled(self, loop: ForStmt) -> int | None:
+        """*loop*'s target, where the copy of its body being emitted fixes it."""
+        bound = self.subst.get(loop.target) if isinstance(loop.target, NamedId) else None
+        return None if bound is None else _literal_int(bound)
+
+    def _fixed_index(self, e: Expr) -> str:
+        """*e* as an index: a literal where fixed here."""
+        k = self._static_int(e, self._unrolled)
+        return self._index(e) if k is None else str(k)
 
     def _no_branch(self, name: NamedId) -> None:
         """Refuse rebinding a list a branch merges: a tile merges by its
@@ -1244,19 +1398,16 @@ class _Emitter(Visitor):
                 'it is merged out of'
             )
 
-    def _aligned_block(self, start: Expr | None, width: int) -> str | None:
-        """*start* as `k` where it is `k * width`, else `None`."""
-        if start is None:
+    def _aligned_block(self, e: ListSlice, width: int) -> str | None:
+        """*e*'s start as `k` where it is `k * width`, else `None`."""
+        if self.sizes.alignment.get(e, 1) % width != 0:
+            return None
+        if e.start is None:
             return '0'
-        if isinstance(start, Integer):
-            return str(start.val // width) if start.val % width == 0 else None
-        if isinstance(start, Mul):
-            for c, k in ((start.first, start.second), (start.second, start.first)):
-                if isinstance(c, Integer) and c.val % width == 0:
-                    scale = c.val // width
-                    code = self.emit(k)
-                    return code if scale == 1 else f'({code} * {scale})'
-        return None
+        k = self._static_int(e.start, self._unrolled)
+        if k is not None:
+            return str(k // width)
+        return f'({self.emit(e.start)} // {width})'
 
     def _within(self, e: Expr | None, hi: int) -> bool:
         """Whether *e* is proven in `[0, hi]`; `None` is `0`."""
@@ -1273,12 +1424,29 @@ class _Emitter(Visitor):
         `-0.0`."""
         assert isinstance(stmt.target, NamedId) and isinstance(stmt.expr, ListSlice)
         self._no_branch(stmt.target)
-        width, _, elt = self.tiles[tile]
+        width, tail, elt = self.tiles[tile]
         bound = self.sizes.by_expr.get(stmt.expr)
         w = bound.size if isinstance(bound, ListSize) else None
+        if width == 0:
+            # its elements, copied by name
+            s = 0 if stmt.expr.start is None else self._static_int(stmt.expr.start, self._unrolled)
+            if s is None or not isinstance(w, int) or not 0 <= s <= tail - w:
+                raise TritonEmitError(
+                    f'a slice of `{tile}` is held only where its start and '
+                    'length are fixed and it lies inside'
+                )
+            copied = self._copied_slice(tile, s, w)
+            if copied is not None and not self._written(stmt.target):
+                # read from the list they were copied from
+                self.slices[stmt.target] = copied
+                return
+            self._new_list(stmt.target, w, elt, ctx)
+            for j in range(w):
+                self._insert(stmt.target, str(j), f'{tile}_t{s + j}')
+            return
         k = None
         if isinstance(w, int) and w > 0 and width % w == 0:
-            k = self._aligned_block(stmt.expr.start, w)
+            k = self._aligned_block(stmt.expr, w)
         if k is None or not isinstance(w, int):
             raise TritonEmitError(
                 f'a slice of `{tile}` is a tile only where it is a power of two '
@@ -1391,7 +1559,7 @@ class _Emitter(Visitor):
         if tile is not None:
             if self._at_lane(tile, e.index):
                 return str(tile)
-            idx = self._index(e.index)
+            idx = self._fixed_index(e.index)
             if self._out.wide & set(_IDENT.findall(idx)):
                 return self._gather(tile, e.index, idx)
             code = self._extract(tile, idx)
@@ -2301,7 +2469,44 @@ class _Emitter(Visitor):
                 f'a lane loop writes `{tile}` other than at its own index'
             )
         else:
-            self._insert(tile, self._index(idx), val)
+            k = self._fixed_index(idx)
+            self._insert(tile, k, val)
+            self._note_copy(tile, k, stmt.expr, val)
+
+    def _note_copy(self, tile: NamedId, k: str, e: Expr, val: str) -> None:
+        """Record tail element *k* of *tile*, just set to *val*, as a copy of
+        element *e* of a pointer-backed list at a fixed index, for
+        :meth:`_copied_slice`."""
+        width = self.tiles[tile][0]
+        i = _literal_int(k)
+        if (self._branches or i is None or i < width or not isinstance(e, ListRef)
+                or not _IDENT.fullmatch(val) or self._tile_of(e.value) is not None):
+            return
+        c = self._static_int(e.index, self._unrolled)
+        try:
+            base, indices, extra = self._flatten(e)
+        except TritonEmitError:
+            return
+        prefix = tuple(p for p in indices[:-1] if isinstance(p, str))
+        if c is None or len(prefix) + 1 != len(indices) or len(indices) != len(self._dims(base)):
+            return
+        self._origin[f'{tile}_t{i - width}'] = (base, prefix, extra, c, val)
+
+    def _copied_slice(self, tile: NamedId, s: int, w: int) -> tuple[NamedId, list[Expr | str], str] | None:
+        """`tile[s:s + w]` as a slice of a pointer-backed list, as
+        :attr:`slices` holds one, where its elements are copies of consecutive
+        elements of that list (:meth:`_note_copy`) still held where loaded."""
+        origins = [o for j in range(w) if (o := self._origin.get(f'{tile}_t{s + j}'))]
+        if len(origins) < w:
+            return None
+        base, prefix, extra, c0, _ = origins[0]
+        for j, o in enumerate(origins):
+            if o[:4] != (base, prefix, extra, c0 + j):
+                return None
+            addr = f'{base}_ptr + {self._offset(base, [*prefix, str(c0 + j)], extra)}'
+            if self._out.load(addr, self.mask) != o[4]:
+                return None
+        return base, list(prefix), str(c0) if extra is None else _plus(extra, str(c0))
 
     def _visit_return(self, stmt: ReturnStmt, ctx: _IndentedWriter) -> None:
         if self._branches:
@@ -2399,9 +2604,14 @@ class _Emitter(Visitor):
         outer = self.mask
 
         cond = self._bind(self.emit(stmt.cond))
+        # what the first arm overwrites that the merge or the second arm reads
+        in_ctx = self.def_use.in_defs[ift]
+        reads = set() if iff is None else LiveVars.analyze(iff)
         saved = {
             v: self._bind(str(v))
-            for v in sorted(self.def_use.mutated_in(ift)) if v in merged
+            for v in sorted(self.def_use.mutated_in(ift))
+            if v in merged
+            or (v in reads and not isinstance(self.types.by_def.get(in_ctx[v]), ListType))
         }
         self._branches += 1
         prev_merging, self._merging = self._merging, self._merging | lists
@@ -2480,22 +2690,16 @@ class _Emitter(Visitor):
         n = static_trip_count(stmt.iterable, self.sizes)
         if not isinstance(n, int) or not self._indexes_registers(stmt):
             return self._emit_runtime_loop(stmt, ctx)
-        if isinstance(stmt.iterable, Range1):
-            ctx.add_line(f'for {stmt.target} in tl.static_range({n}):')
-            ctx.indent()
-            ctx.forget(self._carried_names(stmt))
-        else:
-            # `static_range` counts from zero: the target is where the
-            # count lands in `range(start, stop, step)`
-            k = self._fresh()
-            start = self.emit(stmt.iterable.first)
-            step = self.emit(stmt.iterable.third)
-            ctx.add_line(f'for {k} in tl.static_range({n}):')
-            ctx.indent()
-            ctx.forget(self._carried_names(stmt))
-            ctx.add_line(f'{stmt.target} = {start} + {k} * {step}')
-        self._visit_block(stmt.body, ctx)
-        ctx.dedent()
+        # unrolled here, so each copy of the body sees its target fixed
+        assert isinstance(stmt.target, NamedId)
+        it = stmt.iterable
+        start, step = (('0', '1') if isinstance(it, Range1)
+                       else (self._pin(self.emit(it.first)), self._pin(self.emit(it.third))))
+        for k in range(n):
+            at = _plus(start, _times(str(k), step))
+            self.subst[stmt.target] = at if _literal_int(at) is not None else f'({at})'
+            self._visit_block(stmt.body, ctx)
+        self.subst.pop(stmt.target, None)
 
     def _indexes_registers(self, stmt: ForStmt) -> bool:
         """Whether *stmt*'s body indexes a list held in registers by a value
@@ -2509,8 +2713,8 @@ class _Emitter(Visitor):
             return bool(names_in(e) & dep)
 
         def held(e: Expr) -> bool:
-            return isinstance(e, ListExpr) or (
-                isinstance(e, Var) and (e.name in self.tiles or e.name in self.seqs))
+            return isinstance(e, ListExpr) or (isinstance(e, Var) and (
+                e.name in self.tiles or e.name in self.seqs or e.name in self._locals))
 
         def in_expr(e: Expr) -> bool:
             if isinstance(e, ListRef | ListSlice) and held(e.value) and any(
@@ -2522,7 +2726,7 @@ class _Emitter(Visitor):
             for st in block.stmts:
                 if isinstance(st, Assign) and isinstance(st.target, NamedId) and uses(st.expr):
                     dep.add(st.target)
-                if (isinstance(st, IndexedAssign) and st.var in self.tiles
+                if (isinstance(st, IndexedAssign) and (st.var in self.tiles or st.var in self._locals)
                         and any(uses(i) for i in st.indices)):
                     return True
                 if any(in_expr(x) for _, _, x in subexprs(st)):

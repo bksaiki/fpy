@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import reduce
 from itertools import pairwise
+from math import gcd
 
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
@@ -182,6 +183,8 @@ class ArraySizeAnalysis:
     by_def: dict[Definition, ArraySizeBound]
     ret_size: ArraySizeBound
     def_use: DefineUseAnalysis
+    alignment: dict[ListSlice, int]
+    """a number each slice's start is a multiple of; `0` for a start of `0`"""
 
 
 def trip_count(iterable: Expr, sizes: ArraySizeAnalysis) -> ArraySize:
@@ -254,6 +257,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
     by_expr: dict[Expr, ArraySizeBound]
     by_def: dict[Definition, ArraySizeBound]
     ret_size: ArraySizeBound
+    alignment: dict[ListSlice, int]
     uf: SizeUnionfind
     gensym: Gensym
     _uf_changes: int
@@ -280,6 +284,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
         self.by_expr = {}
         self.by_def = {}
         self.ret_size = None
+        self.alignment = {}
         self.uf = Unionfind()
         self.gensym = Gensym()
         # Counts unions; lets the loop fixpoint detect progress when a
@@ -348,7 +353,9 @@ class _ArraySizeInferInstance(DefaultVisitor):
         by_expr = {e: self._resolve(b) for e, b in self.by_expr.items()}
         by_def = {d: self._resolve(b) for d, b in self.by_def.items()}
         ret_size = self._resolve(self.ret_size)
-        return ArraySizeAnalysis(by_expr, by_def, ret_size, self.partial_eval.def_use)
+        return ArraySizeAnalysis(
+            by_expr, by_def, ret_size, self.partial_eval.def_use, self.alignment
+        )
 
     def _resolve(self, bound: ArraySizeBound) -> ArraySizeBound:
         """Replace every size variable in *bound* with its union-find
@@ -618,6 +625,10 @@ class _ArraySizeInferInstance(DefaultVisitor):
         if e.stop is not None:
             self._visit_expr(e.stop, ctx)
 
+        start: _Affine
+        start = (None, 1, 0) if e.start is None else self._affine(e.start)
+        self.alignment[e] = self._alignment(start)
+
         # ``xs[:]`` spans the whole list — propagate its (possibly
         # symbolic) size verbatim.
         if e.start is None and e.stop is None:
@@ -627,8 +638,6 @@ class _ArraySizeInferInstance(DefaultVisitor):
         # constant (``x[1:3]`` -> 2, or ``x[i:i+16]`` where the base
         # cancels; see ``_affine``).  An omitted ``stop`` is the list's own
         # size, usable only when concrete.
-        start: _Affine
-        start = (None, 1, 0) if e.start is None else self._affine(e.start)
         stop: _Affine | None
         if e.stop is None:
             stop = (None, 1, ty.size) if isinstance(ty.size, int) else None
@@ -665,10 +674,12 @@ class _ArraySizeInferInstance(DefaultVisitor):
         if c is not None:
             return (None, 1, c)
 
-        # through a name: `t = i + 32; xs[i:t]` sizes like `xs[i:i+32]`
-        e = self.def_use.defining_expr(e)
-        if not (isinstance(e, Add | Sub | Mul) and (self._is_exact(e) or self._is_int_op(e))):
+        # through a name: `t = i + 32; xs[i:t]` sizes like `xs[i:i+32]`; a name
+        # bound to anything else stays the base, compared by its definition
+        d = self.def_use.defining_expr(e)
+        if not (isinstance(d, Add | Sub | Mul) and (self._is_exact(d) or self._is_int_op(d))):
             return (e, 1, 0)
+        e = d
         match e:
             case Add():
                 for rest, const in ((e.first, e.second), (e.second, e.first)):
@@ -694,6 +705,23 @@ class _ArraySizeInferInstance(DefaultVisitor):
                 raise RuntimeError(f'unreachable: {e}')
 
         return (e, 1, 0)
+
+    def _alignment(self, a: _Affine) -> int:
+        """A number *a* is a multiple of, `0` when *a* is `0`."""
+        base, scale, off = a
+        if base is None:
+            return abs(off)
+        if not self._is_int_valued(base):
+            return 1
+        # a `range(start, stop, step)` target is a multiple of `gcd(start, step)`
+        m = 1
+        d = self.def_use.use_to_def.get(base) if isinstance(base, Var) else None
+        if isinstance(d, AssignDef) and isinstance(d.site, ForStmt) and isinstance(d.site.iterable, Range3):
+            start = self._const_int(d.site.iterable.first)
+            step = self._const_int(d.site.iterable.third)
+            if start is not None and step is not None:
+                m = gcd(start, step)
+        return gcd(scale * m, off)
 
     def _affine_diff(self, lo: _Affine, hi: _Affine) -> int | None:
         """``hi - lo`` as a compile-time constant, or ``None``.

@@ -204,18 +204,12 @@ class _CompToLoopInstance(SiteRewriter):
     def _fillable(self, e: ListComp, target: NamedId, slot: bool) -> bool:
         """Whether the loops of *e* may write into a place based on *target*.
 
-        The element must not read *target*: the loops overwrite the place before
-        it runs.  An iterable may -- bound to a temp first, it still sees what
-        the place held.  A slot's indices need no check, since going stale would
-        take a target shadowing an existing definition, which FPy rejects.
-
-        A *slot* fill needs more.  ``zs[i] = fp.empty(n)`` mutates the list
-        already there, so every alias of that slot sees the uninitialised cells,
-        and an alias need not name ``zs``.  Nothing here can rule one out, so
-        the element must read nothing the comprehension did not bind.  A plain
-        ``z = fp.empty(n)`` *rebinds*, leaving an alias on the old list.
+        Nothing in *e* may read *target*: the loops overwrite it before the
+        element runs, and an iterable would need a temp aliasing the old list.
+        A slot fill mutates a list other names may hold, so its element may
+        read only what *e* binds.
         """
-        if target in LiveVars.analyze(e.elt):
+        if any(target in LiveVars.analyze(x) for x in (e.elt, *e.iterables)):
             return False
         if not slot:
             return True

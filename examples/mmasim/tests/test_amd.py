@@ -88,6 +88,14 @@ def check_directed():
         d = model([0.0] * L, [0.0] * L, 2.0**-100)
         check(f'{name} zero products keep c', float(d) == 2.0**-100, f'got {float(d)}')
 
+    # GTR-FDPA keeps a NaN or infinite c far below the product sum
+    # (MMA-Sim 2.1.1 dropped it)
+    gtr = amd.make_gtr_fdpa(16, fp.S1E5M2, fp.S1E5M2)
+    big = pad([2.0**15], 16)
+    check('gtr-fdpa keeps NaN c', fp.isnan(gtr(big, big, float('nan'))))
+    d = gtr(big, big, float('-inf'))
+    check('gtr-fdpa keeps inf c', float(d) == float('-inf'), f'got {float(d)}')
+
 ###########################################################
 # Tier 2: randomized differential sweep vs MMA-Sim (needs torch)
 

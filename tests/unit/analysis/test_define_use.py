@@ -183,9 +183,9 @@ class TestTerminatedBranchJoin:
         DefineUse.analyze(f.ast)
         assert f(False) == 1
 
-    def test_intro_gets_an_is_intro_phi(self):
-        # `cpp/variables` hoists a declaration only for an `is_intro` phi,
-        # so the join must carry one or the name is declared inside the branch
+    def test_intro_gets_a_phi(self):
+        # `cpp/variables` hoists a declaration before the `if` its class joins
+        # at, so the join must have a phi or the name is declared inside the branch
         @fp.fpy
         def f(c: bool):
             if c:
@@ -198,7 +198,6 @@ class TestTerminatedBranchJoin:
         stmt = f.ast.body.stmts[0]
         phis = {str(p.name): p for p in info.phis[stmt]}
         assert 'y' in phis
-        assert phis['y'].is_intro
 
     def test_redefinition_keeps_its_two_operand_phi(self):
         # `x` exists before the `if`, so the surviving branch's redefinition
@@ -215,8 +214,45 @@ class TestTerminatedBranchJoin:
         info = DefineUse.analyze(f.ast)
         stmt = f.ast.body.stmts[1]
         phis = {str(p.name): p for p in info.phis[stmt]}
-        assert 'x' in phis and not phis['x'].is_intro
+        assert 'x' in phis and phis['x'].lhs != phis['x'].rhs
         assert f(False) == 1
+
+
+class TestMergesOnlyLiveNames:
+    """A join merges only the names live after it: a merge nothing reads would
+    still make its operands one object."""
+
+    def test_a_dead_rebinding_is_not_merged(self):
+        @fp.fpy
+        def f(x: fp.Real, c: bool) -> fp.Real:
+            if c:
+                r = x
+            else:
+                x = x * 2
+                r = x + 1
+            return r
+
+        info = DefineUse.analyze(f.ast)
+        phis = {str(p.name) for p in info.phis[f.ast.body.stmts[0]]}
+        assert phis == {'r'}
+
+    def test_the_back_edge_keeps_a_name_live(self):
+        """``y`` is not read after the loop, but the next iteration reads it."""
+        @fp.fpy
+        def f(x: fp.Real) -> fp.Real:
+            y = x
+            z = 0
+            while z < 10:
+                z = z + y
+                if z > 5:
+                    y = y * 2
+            return z
+
+        info = DefineUse.analyze(f.ast)
+        loop = _find_while(f.ast.body)
+        inner = loop.body.stmts[1]
+        assert 'y' in {str(p.name) for p in info.phis[inner]}
+        assert 'y' in {str(p.name) for p in info.phis[loop]}
 
 
 class TestAssertMessage:

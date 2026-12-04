@@ -1,8 +1,8 @@
 """
 Machinery shared by the *iterable-elimination* transforms —
-:class:`fpy2.transform.ZipElim` and :class:`fpy2.transform.EnumerateElim`.
-Both rewrite iteration over a *derived* sequence (``zip(...)``,
-``enumerate(...)``) into an indexed traversal of the underlying source vectors,
+:class:`fpy2.transform.ZipElim`, :class:`fpy2.transform.EnumerateElim` and
+:class:`IterElim`.
+Each rewrites iteration into an indexed traversal of the source lists,
 differing only in which pattern they match and which sources they index.
 
 Each has two paths, with different capabilities:
@@ -32,7 +32,9 @@ from typing import Any
 from ..analysis import (
     Alias,
     AliasAnalysis,
+    DefineUse,
     DefineUseAnalysis,
+    SyntaxCheck,
     TypeInfer,
     TypeInferError,
 )
@@ -40,6 +42,7 @@ from ..ast.accessors import subblocks, subexprs
 from ..ast.fpyast import (
     Assign,
     Call,
+    Enumerate,
     Expr,
     ForStmt,
     Fst,
@@ -51,6 +54,8 @@ from ..ast.fpyast import (
     ListRef,
     NamedId,
     Range1,
+    Range2,
+    Range3,
     Snd,
     Stmt,
     StmtBlock,
@@ -58,6 +63,7 @@ from ..ast.fpyast import (
     TupleExpr,
     UnderscoreId,
     Var,
+    Zip,
 )
 from ..ast.visitor import DefaultTransformVisitor
 from ..utils import Gensym, Id
@@ -427,3 +433,42 @@ class IterElimInstance(DefaultTransformVisitor):
             for slot, arg in zip(plan.slots, plan.args):
                 destructure_subst(slot, index_access(arg, idx), subst)
         return idx, Range1(None, Len(None, clone(plan.args[0]), None), None)
+
+
+class _ListIterInstance(IterElimInstance):
+    def _match(self, target: Slot, iterable: Expr) -> tuple[Id, Plan] | None:
+        if isinstance(iterable, Range1 | Range2 | Range3 | Zip | Enumerate):
+            return None
+        return UnderscoreId(), Plan([iterable], [target], tupled=False)
+
+    def _rewrite_comp_stage(
+        self, target: Id | TupleBinding, iterable: Expr, subst: dict[NamedId, Expr],
+    ) -> tuple[Id, Expr] | None:
+        # `CompToLoop` already indexes comprehensions
+        return None
+
+
+class IterElim:
+    """Rewrite a ``for`` into an indexed loop.
+
+    .. code-block:: python
+
+       for x in xs:     ->   src0 = xs
+           BODY              for i in range(len(src0)):
+                                 x = src0[i]
+                                 BODY
+
+    A ``range`` is left alone; ``zip`` and ``enumerate`` belong to
+    :class:`fpy2.transform.ZipElim` and :class:`fpy2.transform.EnumerateElim`.
+    """
+
+    @staticmethod
+    def apply(func: FuncDef) -> FuncDef:
+        """Apply the transformation to a :class:`FuncDef`.  Returns a new
+        ``FuncDef``; the input is not mutated."""
+        if not isinstance(func, FuncDef):
+            raise TypeError(f"expected a 'FuncDef', got `{func}`")
+        def_use = DefineUse.analyze(func)
+        out = _ListIterInstance(func, def_use).apply()
+        SyntaxCheck.check(out, ignore_unknown=True)
+        return out

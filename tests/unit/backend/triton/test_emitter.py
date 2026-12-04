@@ -670,6 +670,25 @@ class TestBranch:
         out = _emit(f, [_R32, _R32])
         assert out.index('y = __t1') < out.index('w = (y * 3.0)')
 
+    def test_the_second_arm_reads_what_a_nested_branch_overwrote(self):
+        """``y`` is dead after the inner ``if``, so no definition of it leaves
+        the first arm, yet the arm still overwrites it."""
+        @fp.fpy(ctx=fp.FP32)
+        def f(x: fp.Real, z: fp.Real):
+            y = x
+            if x < 0:
+                if z < 0:
+                    y = z
+                    w = y * 2
+                else:
+                    w = z
+            else:
+                w = y * 3
+            return w
+
+        out = _emit(f, [_R32, _R32])
+        assert out.index('y = __t1') < out.index('w = (y * 3.0)')
+
     def test_a_store_in_an_arm_carries_its_mask(self):
         @fp.fpy(ctx=fp.FP32)
         def f(out: list[fp.Real], x: fp.Real):
@@ -788,9 +807,8 @@ def test_a_float_held_exponent_is_cast_for_ldexp():
 
 class TestLoopCarried:
     def test_a_range_keeps_its_start_and_step(self):
-        """`tl.static_range` counts from zero, so the target is where the
-        count lands: `range(1, 4, 2)` is 1 and 3, not 0 and 1.  Unrolled, as
-        it indexes a literal list."""
+        """Unrolled, as it indexes a literal list: `range(1, 4, 2)` is 1 and
+        3, not 0 and 1."""
         @fp.fpy(ctx=fp.FP32)
         def f(xs: list[fp.Real]):
             ys = [xs[0], xs[1], xs[2], xs[3]]
@@ -800,8 +818,7 @@ class TestLoopCarried:
             return acc
 
         out = _emit(f, [ListType(_R32, 8)])
-        assert 'in tl.static_range(2):' in out
-        assert re.search(r'i = 1 \+ __t\d+ \* 2', out)
+        assert 'acc = (acc + ys_1)\nacc = (acc + ys_3)' in out
 
     def test_a_carried_value_is_held_in_its_class(self):
         """Triton declares nothing, so a value narrower than the phi joining
@@ -1025,6 +1042,25 @@ def test_an_unaligned_slice_of_a_tile_is_refused():
 
     with pytest.raises(TritonEmitError, match='starts at a multiple'):
         _flat(f, n_out=1, ctx=fp.REAL)
+
+
+def test_a_slice_at_a_loop_offset_is_a_tile():
+    """`range(0, 8, 4)` counts multiples of 4, so `ys[i:i + 4]` is a block."""
+    @fp.fpy(ctx=fp.REAL)
+    def f(xss: list[list[fp.Real]], out: list[list[fp.Real]], BLOCK: fp.Real):
+        for j in range(len(out)):
+            xs = xss[j]
+            row = out[j]
+            ys = [x * 2 for x in xs]
+            d = 0
+            for i in range(0, len(ys), 4):
+                zs = ys[i:i + 4]
+                d = max(d, max(zs))
+            row[0] = d
+        return out
+
+    src = _rows(f, 8, 1).source
+    assert all(f'tl.arange(0, 2)[None, :, None] == {k})' in src for k in (0, 1))
 
 
 def test_a_slice_into_the_tail_is_refused():

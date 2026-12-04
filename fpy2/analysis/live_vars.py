@@ -7,16 +7,21 @@ _LiveSet = set[NamedId]
 class LiveVarsInstance(Visitor):
     """Single-use live variable analyzer"""
 
-    ast: FuncDef | Expr
+    ast: FuncDef | StmtBlock | Expr
+    live_at_join: dict[Stmt, frozenset[NamedId]]
+    """variables live at each join: after an `if`, and at a loop's head"""
 
-    def __init__(self, ast: FuncDef | Expr) -> None:
+    def __init__(self, ast: FuncDef | StmtBlock | Expr) -> None:
         super().__init__()
         self.ast = ast
+        self.live_at_join = {}
 
     def analyze(self) -> _LiveSet:
         match self.ast:
             case FuncDef():
                 return self._visit_function(self.ast, set())
+            case StmtBlock():
+                return self._visit_block(self.ast, set())
             case Expr():
                 return self._visit_expr(self.ast, None)
             case _:
@@ -137,30 +142,42 @@ class LiveVarsInstance(Visitor):
         return live
 
     def _visit_if1(self, stmt: If1Stmt, live: _LiveSet) -> _LiveSet:
+        self.live_at_join[stmt] = frozenset(live)
         live = set(live)
         live |= self._visit_block(stmt.body, live)
         live |= self._visit_expr(stmt.cond, None)
         return live
 
     def _visit_if(self, stmt: IfStmt, live: _LiveSet) -> _LiveSet:
+        self.live_at_join[stmt] = frozenset(live)
         live = set(live)
         ift_live = self._visit_block(stmt.ift, live)
         iff_live = self._visit_block(stmt.iff, live)
         cond_live = self._visit_expr(stmt.cond, None)
         return (ift_live | iff_live) | cond_live
 
+    # A loop's head is iterated to a fixpoint, as the body's end reaches it: a
+    # set inside the body then includes what the next iteration reads.
+
     def _visit_while(self, stmt: WhileStmt, live: _LiveSet) -> _LiveSet:
-        live = set(live)
-        live |= self._visit_block(stmt.body, live)
-        live |= self._visit_expr(stmt.cond, None)
-        return live
+        head = live | self._visit_expr(stmt.cond, None)
+        while True:
+            new = head | self._visit_block(stmt.body, head)
+            if new == head:
+                break
+            head = new
+        self.live_at_join[stmt] = frozenset(head)
+        return head
 
     def _visit_for(self, stmt: ForStmt, live: _LiveSet) -> _LiveSet:
-        live = set(live)
-        live |= self._visit_block(stmt.body, live)
-        live -= stmt.target.names()
-        live |= self._visit_expr(stmt.iterable, None)
-        return live
+        head = set(live)
+        while True:
+            new = head | (self._visit_block(stmt.body, head) - stmt.target.names())
+            if new == head:
+                break
+            head = new
+        self.live_at_join[stmt] = frozenset(head)
+        return (head - stmt.target.names()) | self._visit_expr(stmt.iterable, None)
 
     def _visit_context(self, stmt: ContextStmt, live: _LiveSet) -> _LiveSet:
         live = set(live)
@@ -211,8 +228,17 @@ class LiveVars:
     """Live variable analysis for the FPy AST."""
 
     @staticmethod
-    def analyze(ast: FuncDef | Expr) -> _LiveSet:
-        """Analyze the live variables in a function."""
-        if not isinstance(ast, FuncDef | Expr):
-            raise TypeError(f'expected a \'Function\' or \'Expr\', got {ast}')
+    def analyze(ast: FuncDef | StmtBlock | Expr) -> _LiveSet:
+        """The variables live on entry to *ast*; for a block, with nothing live
+        after it."""
+        if not isinstance(ast, FuncDef | StmtBlock | Expr):
+            raise TypeError(f'expected a \'Function\', \'StmtBlock\' or \'Expr\', got {ast}')
         return LiveVarsInstance(ast).analyze()
+
+    @staticmethod
+    def analyze_joins(func: FuncDef) -> dict[Stmt, frozenset[NamedId]]:
+        """The variables live at each join in *func*: after each `if`, and at
+        each loop's head."""
+        inst = LiveVarsInstance(func)
+        inst.analyze()
+        return inst.live_at_join

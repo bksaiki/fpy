@@ -1,7 +1,7 @@
 """
-Shared helpers for the differential sweeps in `test_nv.py` and
-`test_amd.py`: the five input distributions and the bit-exact
-output comparison.
+Shared helpers for the differential sweeps in `test_nv.py`,
+`test_amd.py` and `test_tpu.py`: the five input distributions and
+the bit-exact output comparison.
 
 Importing this module requires `torch` (see requirements.txt); the
 validators import it lazily so their directed tiers run with only
