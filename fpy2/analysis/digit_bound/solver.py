@@ -198,6 +198,10 @@ class SolverStats:
     unknown."""
     constraints: int = 0
     """Calls to :meth:`Solver.assume`."""
+    checks: int = 0
+    """Satisfiability checks: a query is one or more."""
+    variables: int = 0
+    """Distinct variables the assumed constraints name."""
 
     def __add__(self, other: 'SolverStats') -> 'SolverStats':
         return SolverStats(*(a + b for a, b in zip(astuple(self), astuple(other))))
@@ -343,6 +347,7 @@ class _ComponentSolver[S]:
         # every constraint the store builds names at least one variable: each
         # of `le`/`ge`/`eq`/`le_max` takes a term the store minted
         assert named, f'constraint over no variable: {constraint}'
+        self.stats.variables += sum(v not in self._components for v in named)
         root = self._union(named)
         self._group.setdefault(root, []).append(constraint)
         self.stats.constraints += 1
@@ -430,6 +435,7 @@ class _ComponentSolver[S]:
     def _record(self, status: Status) -> Status:
         """Note a backend call's result: an undecided one degrades the query
         it serves."""
+        self.stats.checks += 1
         if status is Status.UNKNOWN:
             self._degraded = True
         return status

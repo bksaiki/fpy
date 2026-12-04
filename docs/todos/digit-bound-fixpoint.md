@@ -1,0 +1,438 @@
+# Format and digit-bound inference: a reduced product iterated to a fixpoint
+
+Implementation plan.  The design is settled; what follows is the phase
+breakdown, one phase per commit.
+
+## Working policy
+
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full unit suite runs
+  once, after the last phase.  `pytest -n 8`, never `-n auto`.
+- **Comments stay succinct.**  Process notes (what was tried, what a phase
+  decided, why an order was chosen) belong here, not in source comments.
+- **Design docs are synced after the last phase**, so they never describe an
+  intermediate state.  Each phase records its decisions here.
+- **Design docs stay succinct**: only what a reader needs to understand the
+  current implementation, without process notes.
+
+## Context
+
+`FormatInfer.analyze(..., use_digit_bounds=True)`
+(`fpy2/analysis/format_infer/analysis.py:3590-3610`) runs a fixed pipeline:
+
+```
+first = FI pass (no digit bounds)
+db    = DigitBoundInfer.analyze(func, view=first)   # one walk; builds the store
+final = FI pass (digit_bound=db)                     # `_tighter` meets each rounding
+return final
+```
+
+Nothing flows back into digit-bound inference after `final`.  The docstring's
+justification -- the first pass "supplies exactly the seeds digit-bound
+inference never tightens" -- is false: `_tighter` narrows magnitude and
+can produce `SetFormat{0, -0}`, and FI then propagates that through its own
+rules to sites the digit-bound rules bound more loosely.
+
+**Witness** (`f(x: FP32, z: FP16)`, run by hand, rounds beyond 2 on a fresh
+store seeded from the previous FI pass):
+
+```python
+n = logb(x) + 5;  with MPFixedContext(n, RTZ): r = round(x)   # r is always 0
+y = r + z                                                     # y == z exactly
+m = logb(z) - 8;  with MPFixedContext(m, RTZ): w = round(y)
+```
+
+| FI round | `round(y)` format | digit bounds (prec, exp, mag) |
+|---|---|---|
+| 1 | `REAL` | -- |
+| 2 (today's result) | fixed, `nmin=-32` | 160, -31, 128 |
+| 3 | fixed, `nmin=-25` | 40, -24, 15 |
+| 4 | = round 3 | = round 3 |
+
+Round 2 proves `r` digitless, FI's exact add gives `y` `z`'s format, and the
+seed `msb(y) <= 15` is one the digit-bound add rule (`max(...) + 1`) cannot
+derive.
+
+Beyond precision, the current structure is ad hoc in ways that cost time:
+
+- **Mid-walk queries.**  `_merge_arms` -> `_floor` (`infer.py:1443-1450`)
+  asks the solver during the walk, and every `DigitBoundStore._add`
+  (`store.py:90`) clears all of `_answers` and `_decisions`, so the memo is
+  rebuilt from nothing after each one.
+- **Cold bisection.**  `_bisect` (`solver.py:460`) finds its upper end by
+  doubling from a model value, ignoring the upper bounds the store already
+  proved (the seeds) and any earlier answer.
+- **FI shapes the walk.**  About 25 `self.view.*` reads decide which terms and
+  constraints exist, and `_seed` reads the view at mint time.  A fact FI
+  learns later can only reach DB by re-walking.
+
+## The principle
+
+Format inference (FI) and digit-bound inference (DB) are each sound alone.
+Every fact one hands the other is sound, so:
+
+- **Exchanged facts are constraints, appended, never retracted.**  A seed
+  looser than one already stated is redundant, never wrong.  No rollback.
+- **Each round is met with the last**, so the sequence of FI results is
+  descending.  Monotonicity is enforced, not assumed: FI's widening and set
+  thresholds need not be monotone in their inputs.
+- **Every round is a sound place to stop.**  The fixpoint is the target; the
+  iteration cap only trades precision for time.
+- **Answers only decrease.**  With constraints only added, an earlier
+  maximum stays a proven upper bound, and an `unsat` stays `unsat`.  Both are
+  reused, not discarded.  This is the store's monotonicity, which holds by
+  logic; it assumes nothing of FI.
+
+## The walk: independent of what the loop refines
+
+The walk emits the same system whatever FI proves later.  FI facts enter only
+as constraints, which `refine(view)` appends each round.  Every read of FI
+falls in one of three classes:
+
+| class | reads | treatment |
+|---|---|---|
+| **bound** | `logb_range`, `int_range`, `int_value` as a value, precision | a **seed site**: a bound on a term, restated each round.  A value term is minted wherever the type is integer, not where `int_range` is known; a constant is a seed `lo = hi = c` on it. |
+| **fact** | `has_digits`, `has_finite`, `has_non_finite`, `int_value(e) == 0` / `!= 0` / `== 1` tests | a **fact literal**: the walk emits the always-sound constraint, plus the stronger one guarded by the literal.  `refine` asserts the literals FI proves. |
+| **identity** | `int_value` choosing a range key (`_range_key`, `_part_key`, `_elt_key_of`), `2 ** k` encoded exactly, `view_of_call` | which terms and spaces exist.  Read from FI round 1, which DB does not influence, so it is an input, not a guess. |
+
+Example, an `if` merge (`infer.py:1674-1683`) of `v = r` / `v = z`:
+
+```
+msb(v) <= max(msb(r), msb(z))          # always
+nodigits_r  ->  msb(v) <= msb(z)       # inert until `refine` asserts nodigits_r
+```
+
+Where the store can define a literal arithmetically (`nodigits_r` where
+`msb(r) < lsb(r)`), it does, and DB proves the fact itself.
+
+The walk is typed to enforce this: it takes a `FixedView` (identity reads
+only); `refine` takes the full `FormatView`.
+
+A seed site records the term, what bounds it, the side (msb upper, lsb
+lower, value, precision) and its guards (`_high_if`, `_arms_at`).  A fact
+site records its literal and what it states.  `refine(view) -> bool` appends
+only seeds strictly tighter than the site's last and literals not yet
+asserted, recursing into callees through `by_call` and `view_of_call`; it
+returns whether it appended anything.
+
+New seed: **precision**, `msb - lsb + 1 <= p` where the format has `p`
+digits, under the same guards.
+
+## Solving
+
+- **Epochs.**  The store alternates strictly: the walk and each `refine`
+  only state constraints; each `solve` only queries.  An epoch is one stretch
+  of either, numbered by a counter in the store, and every cached answer
+  carries the epoch it was computed in.  Within a query epoch the store does
+  not change, so a cached answer is exact.  The store asserts the alternation:
+  no `_add` during a solve, no query during a walk or `refine`.
+- **Stale answers are upper bounds.**  An answer from an earlier epoch seeds
+  the re-solve; a stale `False` from `reaches` is still `False`.  A degraded
+  answer (a timeout's `inf` or `True`) is never reused as a refutation.
+- **Stable keys.**  Answers are keyed by `(term, assumptions)`.  Fact
+  literals enter as constraints, not as query assumptions, so a round's new
+  facts do not change a site's key.
+- **Warm-started bisection.**  `maximize` takes a proven upper bound per
+  objective: the stale answer, else the seeds' constants (a term's seeded
+  `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of those
+  seeds is among the query's literals.  `reaches(bound)` sat means the answer
+  is `bound`; otherwise bisect in `[model value, bound)`, with no doubling.
+- **Lazy, per point.**  FI's `_tighter` asks `bounds(e)` where it reads one,
+  so exactly the points FI consumes are solved.  Each point is its own
+  maximization: maxima of different points are attained by different
+  solutions, and each point is asked under its own literals (`query_at`).
+  Reuse comes from the shared incremental per-component solvers, the epoch's
+  exact cache, and warm starts.
+
+## The loop
+
+```
+first = FI(None)
+db    = walk(func, fixed=first)                # identity from round 1; no solver queries
+db.refine(first)
+prev  = first
+repeat up to cap:
+    cur = FI(db, ceiling=prev)                 # query epoch: lazy, warm-started;
+                                               # every bound met with prev's
+    if not db.refine(cur): return cur          # nothing new appended: fixpoint
+    prev = cur
+return cur
+```
+
+`ceiling=prev` meets each definition's and expression's bound with the
+previous round's as it is computed, so downstream rules see the tighter
+bound.  Inside a loop fixpoint this is sound: the previous round's phi bound
+covers every iteration.
+
+## Metrics
+
+Recorded by `evaluation/compilation/compile_times.py`, per design and backend
+(`cpp`, `triton`), and summed:
+
+| metric | source |
+|---|---|
+| wall seconds | existing |
+| stores | `len(solvers)` under `solver_factory`: one per pipeline run |
+| variables | new `SolverStats.variables`: distinct solver variables |
+| constraints | existing `SolverStats.constraints` |
+| queries | existing `SolverStats.queries`: `maximize` + `reaches` calls |
+| checks | new `SolverStats.checks`: satisfiability checks, i.e. solver calls |
+| confirmed | new, from Phase 7: stale answers confirmed by one check |
+| solver seconds | existing `SolverStats.solver_time` |
+| degraded | existing `SolverStats.degraded` |
+| rounds | new, from Phase 9: FI rounds per pipeline run |
+
+Command (generation only; no C++ or Triton compilation):
+
+    .venv/bin/python evaluation/compilation/compile_times.py -j 8 --dump <dir>
+
+### Measurements
+
+Totals over the 56 designs both backends generate (`amd.cdna1.{bf16,f16}` are
+refused by both).  `compile_times.py -j 4` on an idle machine; generation
+seconds summed per design.  Snapshots and tables under
+`evaluation/results/digit-bound-fixpoint/<phase>/` (git-ignored).  `checks`
+varies by about 0.3% between identical runs (z3's models depend on process
+history); every other count is exact.
+
+| after | backend | gen s | solver s | stores | variables | constraints | queries | checks | degraded | rounds |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Phase 1 (baseline, `60e14ebd`) | cpp | 120.4 | 46.2 | 168 | 144,599 | 258,915 | 2,388 | 32,344 | 0 | 2 |
+| Phase 1 (baseline, `60e14ebd`) | triton | 260.1 | 95.4 | 1,623 | 241,521 | 383,053 | 8,132 | 184,765 | 0 | 2 |
+| Phase 2 (Triton `Specialize`) | | | | | | | | | | |
+| Phase 5 (view-independent walk) | | | | | | | | | | |
+| Phase 7 (epochs) | | | | | | | | | | |
+| Phase 8 (warm start) | | | | | | | | | | |
+| Phase 9 (loop) | | | | | | | | | | |
+
+## Phases
+
+Common test set, `DB_TESTS`:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/analysis/test_digit_bound.py \
+        tests/unit/analysis/test_digit_bound_oracle.py \
+        tests/unit/analysis/test_digit_bound_backends.py \
+        tests/unit/analysis/test_format_infer.py
+
+**Output snapshot.**  Every phase diffs `--dump` against the previous phase's.
+Phases 2, 4, 5, 7, 8 and 10 must produce identical output.  Phases 3, 6
+and 9 may only tighten.  Any loosening is a bug.
+
+### Phase 1 - Baseline and regression net
+
+**Done.**  Where it diverged:
+- `checks` is counted in `_ComponentSolver._record`, which every backend's
+  check passes through (z3, z3-opt, cvc5), so no `evaluation/sensitivity/`
+  backend changed.  `variables` is counted in `_ComponentSolver.assume`.
+- `--dump` writes `<dir>/cpp/<design>.cpp` and `<dir>/triton/<design>.py`
+  (the kernel's source).
+- `evaluation/sensitivity/tests`: only `test_z3_opt_solver.py` runs here;
+  the other two need `matplotlib` and `cvc5`, which this environment lacks.
+- The test is `TestRefinementReachesAFixpoint` on `_zero_then_sum`; today it
+  gives precision 160, magnitude 128.
+- Snapshot: `evaluation/results/digit-bound-fixpoint/phase1/models/`,
+  identical to the models measured before the plan.
+
+
+- `solver.py`: `SolverStats.checks` (counted in `_ComponentSolver._check`)
+  and `SolverStats.variables` (counted where a backend first encodes a
+  variable, e.g. `Z3Solver._to_z3`).  `evaluation/sensitivity/` backends
+  updated to match.
+- `compile_times.py`: columns `stores`, `variables`, `checks`, `degraded`;
+  `--dump DIR` writes each generated model.
+- `test_digit_bound.py`: the witness, `TestRefinementReachesAFixpoint`,
+  asserting `round(y)`'s magnitude `<= 15` and precision `<= 40`;
+  `xfail(strict=True)` until Phase 9.
+- Record the baseline row and snapshot.
+
+Separate because every later phase is measured and diffed against it.
+
+Tests: `DB_TESTS` and `.venv/bin/python -m pytest evaluation/sensitivity/tests`.
+
+### Phase 2 - Triton: `Specialize` without digit bounds
+
+- `backend/triton/compiler.py:138`: `Specialize.apply(module, size_key=True,
+  use_digit_bounds=False)`, with a one-line comment saying why.
+
+`Specialize` reads its analysis only at calls (`fa.by_call`: the callee's
+spec key and `bound_params`), so its digit bounds are demanded only at call
+edges the backend keeps.  Triton keeps none: `normalize_module` inlines every
+callee, and the emitter runs the pipeline, digit bounds included, on the one
+kernel.  C++ keeps every call edge (it never inlines), so it keeps them.
+
+Separate because it stands alone and removes most of the repeated pipeline
+runs before the refactor below is measured.  Measured before the plan
+(outside the repository): Triton pipelines 1,623 -> 56, walks 6,133 -> 56,
+checks 184,396 -> 49,840, solver 95.0 s -> 25.4 s; all 56 kernels identical.
+
+Tests:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/backend/triton \
+        tests/unit/transform/test_specialize.py
+
+Regenerate every model and diff against Phase 1's snapshot: identical.
+Record a measurement row.
+
+### Phase 3 - No solver queries during the walk
+
+- `infer.py`: `_merge_arms` records `(m, ift, iff, facts)` instead of calling
+  `_floor`; `_DigitBoundInferInstance.analyze` states `m >= lo` for each after
+  `_replay_all`.  A floor computed over the whole system is at least the
+  mid-walk one, so this can only tighten.
+- Assert in `DigitBoundStore` (debug) that no query runs before the walk
+  ends.
+
+Separate because epochs (Phase 7) assume a walk that only states
+constraints.
+
+Tests: `DB_TESTS`.
+
+### Phase 4 - Audit; seed sites
+
+- Classify every `self.view.*` read in `infer.py` as bound, fact or
+  identity; record the table here.  A read fitting none is a finding, raised
+  before continuing.
+- `infer.py`: a `_SeedSite` record (term, of, side, guards); `_seed` appends
+  one and states it from the round-1 view.  `DigitBoundAnalysis.refine(view)
+  -> bool` restates seed sites as described above.
+- No caller calls `refine` yet; output identical.
+
+Separate so the seed mechanism lands before the walk's reads move onto it.
+
+Tests: `DB_TESTS`, plus a unit test that `refine` on the round-1 view appends
+nothing and on a tighter view appends exactly the tighter bounds.
+
+### Phase 5 - View-independent walk
+
+- Bound reads: value terms minted by type; `int_range` and constant
+  `int_value` become seeds.
+- Fact reads: each emits the always-sound constraint and the guarded one;
+  a `_FactSite` per literal; `refine` asserts them.  Literals the store can
+  define arithmetically are defined there.
+- `FixedView` protocol (identity reads); `_DigitBoundInferInstance` takes it.
+  `FormatView` extends it.
+- `FormatInfer.analyze` calls `refine(first)` after the walk, so the system
+  matches today's.
+
+Separate from Phase 4 because it changes what the walk emits (more terms,
+guarded constraints); its cost shows in this phase's measurement row.
+
+Tests: `DB_TESTS`, plus a unit test that the walk's constraints are identical
+under two different round-1 views agreeing on identity reads.  Record a
+measurement row.
+
+### Phase 6 - Precision seeds
+
+- `FormatView.prec(of)` and `FormatAnalysis.prec`: a format's digit count,
+  where finite.
+- Seed sites of side precision: `msb - lsb + 1 <= p`.
+
+Tests: `DB_TESTS`; snapshot may tighten.
+
+### Phase 7 - Epochs; stale answers kept
+
+- `DigitBoundStore`: an epoch counter, advanced when the store switches
+  between stating and querying.  `_answers` and `_decisions` entries carry
+  their epoch; `_add` no longer clears them.  An entry from the current epoch
+  is returned; a stale maximum is kept for Phase 8; a stale `False` decision is
+  returned as is.  Assertions enforce the alternation.
+- `SolverStats.confirmed`: stale answers confirmed unchanged by a single
+  check (filled from Phase 8), the cost the reopen condition below measures.
+- No solver protocol change.
+
+Separate because it changes the store's invalidation contract, on which
+Phases 8-9 rely, without changing any answer.
+
+Tests: `DB_TESTS`, plus a unit test that a query between two `_add`s outside
+a solve raises; record a measurement row.
+
+### Phase 8 - Warm-started bisection
+
+- `Solver.maximize(objectives, assuming, above=None)`: `above[i]` a proven
+  upper bound or `None`.  `_bisect` with a bound: `reaches(bound)` sat ->
+  `bound`; else bisect in `[model value, bound)`.
+- `DigitBoundStore.maximums` passes the stale answer, else the seeds'
+  constant where the seeds' guards are among the query's literals.
+- `evaluation/sensitivity/` backends accept and may ignore `above`.
+
+Tests: `DB_TESTS`, `.venv/bin/python -m pytest evaluation/sensitivity/tests`,
+plus `TestBisection` cases: an exact `above` costs at most two checks, and a
+loose one gives the same answer as none.  Record a measurement row.
+
+### Phase 9 - The loop
+
+- `_FormatInferInstance(ceiling=...)`: each `_set_def_bound` and each
+  expression visit meets its bound with the ceiling's.  A `FormatBound` meet:
+  scalars through `_narrowed`; tuples and lists elementwise; a `SetFormat`
+  filtered by membership in the other.
+- `FormatInfer.analyze` runs the loop above; the round count goes into
+  `DigitBoundAnalysis` and `compile_times.py`'s `rounds` column.
+- The witness's `xfail` is removed.
+
+Tests: `DB_TESTS`, plus consumers:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/transform/test_specialize.py \
+        tests/unit/transform/test_round_elim.py tests/unit/backend/cpp \
+        tests/unit/backend/triton
+
+Record a measurement row; snapshot may tighten.
+
+### Phase 10 - Delete what the principle makes unnecessary
+
+Each candidate is removed only if the snapshot is unchanged without it:
+
+- `_tighter`'s `fmt == REAL_FORMAT` replace branch: the ceiling meet covers
+  it.
+- `_tighter`'s operand precision clamp ("rounding in range never raises
+  precision"): a precision seed on the operand may already state it.
+- The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
+
+Tests: `DB_TESTS` and the Phase 9 consumer set.
+
+### After the last phase
+
+- Design docs: `docs/todos/digit-bound.md` (a section on the product: the
+  three classes of FI reads, seed and fact sites, rounds; section 5 on epochs,
+  stale answers and warm starts); the module docstrings of
+  `format_infer/analysis.py` ("Analysis pipeline") and `digit_bound/infer.py`;
+  `FormatInfer.analyze`'s docstring.
+- Full suites and lint, once:
+
+      .venv/bin/python -m pytest -n 8 tests/unit
+      .venv/bin/python -m tests.infra
+      .venv/bin/python -m tests.infra.backend.cpp
+      make lint
+
+## Open items
+
+None: every question raised in review is settled below.
+
+## Settled after review
+
+- **Round cap:** 8 (as `Specialize._MAX_ROUNDS`), no error on reaching it,
+  rounds reported.  Stopping is always sound.
+- **Reuse across pipeline runs** (`Specialize` rounds, C++ emit, Triton's
+  two runs): out of scope.
+- **Tighter DB rules** for the gaps the loop exposes (e.g. a zero operand
+  relating `r + z` to `z`): separate work; the loop stays for generality.
+- **The walk is independent of what the loop refines.**  Bounds and facts
+  are constraints appended each round; only identity reads come from FI
+  round 1.  Replaces freezing structural reads at round 1.
+- **Cache invalidation is by epoch, not by component.**  A stale answer
+  costs one confirming check even where no new constraint touched its
+  component; per-component versions would skip it, at the price of a second
+  union-find or a solver protocol change.  Reopen if Phase 9's measurements
+  show `confirmed` checks a significant share of solver time.
+- **No batched solve.**  Maximizing every point in one optimization returns
+  one solution, not each point's maximum; box optimization is N
+  optimizations (`Optimize`, 2-3x slower than bisection); points differ in
+  their literals; and an all-bounds closure exists only for difference
+  constraints, which `max`/`min`, guards and three-variable terms exceed.
+  Epochs and warm starts give the reuse batching was meant to.
+- **Pipeline-level reuse** (`pipeline-reuse.md`): Phase 2 is its one
+  change.  `Specialize` keeps digit bounds wherever the backend keeps call
+  edges (C++).  Caching callee walks is not planned: after Phase 2, a walk
+  of a callee happens only at a C++ call edge.

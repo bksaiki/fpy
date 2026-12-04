@@ -1028,3 +1028,31 @@ class TestAJoinHoldsAtAnotherIndex:
         bound = b.store.maximum(out.msb - xs.msb, lits)
         # at `[2**-149, 1, 1, 2**128 - 2**104]`, `out[0]` has msb 128 and `xs[0]` -149
         assert bound >= 128 + 149
+
+
+@fp.fpy(ctx=fp.REAL)
+def _zero_then_sum(x, z):
+    n = fp.logb(x) + 5
+    with fp.MPFixedContext(n, fp.RM.RTZ):
+        r = fp.round(x)     # the grid is above `x`'s reach: always zero
+    y = r + z               # so `y` is exactly `z`
+    m = fp.logb(z) - 8
+    with fp.MPFixedContext(m, fp.RM.RTZ):
+        w = fp.round(y)
+    return w
+
+
+class TestRefinementReachesAFixpoint:
+    """One exchange of facts is not a fixpoint: digit bounds prove `r` zero,
+    format inference then gives `y` the range of `z`, and that range is a
+    seed the digit-bound rule for `+` cannot derive."""
+
+    @pytest.mark.xfail(strict=True, reason='refinement stops after one exchange')
+    def test_a_later_rounding_takes_the_tighter_range(self):
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        db = FormatInfer.analyze(ast, use_digit_bounds=True).digit_bound
+        assert db is not None
+        e, _ = _term(db, 'fp.round(y)')
+        bounds = db.bounds(e)
+        assert bounds is not None
+        assert bounds.mag <= 15 and bounds.prec <= 40
