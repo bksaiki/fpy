@@ -17,6 +17,8 @@ from fpy2.analysis.digit_bound import (
     DigitBoundParams,
     DigitBoundStore,
     Term,
+    Z3Solver,
+    solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
 from fpy2.strategies import monomorphize
@@ -1056,3 +1058,36 @@ class TestRefinementReachesAFixpoint:
         bounds = db.bounds(e)
         assert bounds is not None
         assert bounds.mag <= 15 and bounds.prec <= 40
+
+
+class TestRefineRestatesFormatBounds:
+    """`refine` restates each format bound from a later view of the same
+    function, appending only those strictly tighter."""
+
+    @staticmethod
+    def _walk():
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        first = FormatInfer.analyze(ast)
+        with solver_factory(Z3Solver) as solvers:
+            db = DigitBoundInfer.analyze(ast, first)
+        return ast, first, db, solvers[0]
+
+    def test_the_view_it_was_walked_with_appends_nothing(self):
+        _, first, db, solver = self._walk()
+        stated = solver.stats.constraints
+        assert not db.refine(first)
+        assert solver.stats.constraints == stated
+
+    def test_a_tighter_view_gives_the_next_round(self):
+        """Round 2's formats, restated, give what a fresh walk from them
+        gives: `y` has `z`'s range."""
+        ast, _, db, solver = self._walk()
+        second = FormatInfer.analyze(ast, use_digit_bounds=True)
+        assert db.refine(second)
+        e, _ = _term(db, 'fp.round(y)')
+        bounds = db.bounds(e)
+        assert bounds is not None
+        assert bounds.mag <= 15 and bounds.prec <= 40
+        stated = solver.stats.constraints
+        assert not db.refine(second)
+        assert solver.stats.constraints == stated

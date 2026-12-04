@@ -20,6 +20,7 @@ import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from enum import Enum, auto
 from typing import Any, Protocol
 
 from ...ast.accessors import subblocks, subexprs
@@ -138,6 +139,45 @@ class _IndexSet:
     """How many of :attr:`subst`'s copies have their index spaces."""
 
 
+class _Reading(Enum):
+    """Which reading of a format bounds a term, from which side."""
+
+    LOGB_ABOVE = auto()
+    """The term is at most the greatest finite `logb`."""
+    LOGB_BELOW = auto()
+    """The term is at least the least finite `logb`."""
+    INT_RANGE = auto()
+    """The term is within the integer range."""
+
+    def read(self, view: 'FormatView', of: 'Expr | Definition') -> tuple[int | None, int | None]:
+        match self:
+            case _Reading.LOGB_ABOVE:
+                return None, view.logb_range(of)[1]
+            case _Reading.LOGB_BELOW:
+                return view.logb_range(of)[0], None
+            case _Reading.INT_RANGE:
+                return view.int_range(of) or (None, None)
+            case _:
+                raise RuntimeError(f'unreachable: {self}')
+
+
+@dataclass
+class _FormatBoundSite:
+    """Where a format bounds a term: restated from each view
+    :meth:`DigitBoundAnalysis.refine` is given."""
+
+    term: Term
+    of: 'Expr | Definition'
+    reading: _Reading
+    arms: tuple[int, ...]
+    """The literals of the `if` arms around *of*."""
+    low: tuple[int, ...]
+    """The literals a lower bound holds under, beside *arms*."""
+    lo: int | None = None
+    hi: int | None = None
+    """The tightest bounds stated so far."""
+
+
 @dataclass
 class Terms:
     """What a value names in the store.
@@ -209,6 +249,10 @@ class DigitBoundAnalysis:
     ret: Terms = field(default_factory=Terms)
     assume_at: Callable[[Expr], frozenset[int]] = lambda _e: frozenset()
     """The guard literals that hold wherever an expression is evaluated."""
+    refine: Callable[['FormatView'], bool] = lambda _v: False
+    """Restate every format bound from a view of the same function, its
+    callees' included, appending those strictly tighter than stated so far;
+    whether any was."""
 
     @property
     def store(self) -> DigitBoundStore:
@@ -439,7 +483,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
     """Whether a return producing no finite value was left out."""
     _index_binder: dict[Definition, Key]
     """The binder whose index each loop target is."""
-    _callees: list['_DigitBoundInferInstance']
+    _callees: dict[Call, '_DigitBoundInferInstance']
     """The walks of the calls this one made, whose copies it replays last."""
     _walk: int
     """This walk's identity in its keys."""
@@ -452,6 +496,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _established_at: dict[Expr, frozenset[tuple[int, int]]]
     _summaries: set[int] | None
     """:meth:`_summary_vars`, once the walk is over."""
+    _sites: list[_FormatBoundSite]
     _merges: list[tuple[Term, Term, Term, frozenset[int]]]
     """Each arm merge's value, its arms, and the facts the `else` arm holds
     under: bounded below by :meth:`_bound_merges_below` once every walk is
@@ -507,13 +552,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._dropped = False
         self._index_binder = {}
         self._walk = self.store.spaces.walk()
-        self._callees = []
+        self._callees = {}
         self._loops_of_stmt = {}
         self._loops_of_expr = {}
         self._scope_of = {s.site: s for s in self.ctx_use.scopes if isinstance(s.site, ContextStmt)}
         self._established = frozenset()
         self._established_at = {}
         self._summaries = None
+        self._sites = []
         self._merges = []
 
     def analyze(self) -> DigitBoundAnalysis:
@@ -546,14 +592,31 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self.out.ret_elements = self._return_elements()
             self._summaries = self._summary_vars()
             self.out.assume_at = self._assumed
+            self.out.refine = self._refine
         finally:
             self.store.walking -= 1
         return self.out
 
     def _all_merges(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
         yield from self._merges
-        for walk in self._callees:
+        for walk in self._callees.values():
             yield from walk._all_merges()
+
+    def _refine(self, view: 'FormatView') -> bool:
+        if not self._restate_all(view):
+            return False
+        self._replay_all()
+        return True
+
+    def _restate_all(self, view: 'FormatView') -> bool:
+        changed = False
+        for site in self._sites:
+            changed |= self._restate(site, view)
+        for e, walk in self._callees.items():
+            sub = view.view_of_call(e)
+            if sub is not None:
+                changed |= walk._restate_all(sub)
+        return changed
 
     def _bound_merges_below(self) -> None:
         """Bound each arm merge's value (:meth:`_merge_arms`) below by its arms'
@@ -680,28 +743,39 @@ class _DigitBoundInferInstance(DefaultVisitor):
         zero has no magnitude to bound.  Pinning it above the format's least
         non-zero value would make a zero's own reading contradictory.
         """
-        lo, hi = self.view.logb_range(of)
         terms.msb = self._var(f'msb{tag}')
         terms.lsb = self._var(f'lsb{tag}')
         self._lsb_vars.update(v.index for v, _ in terms.lsb.coeffs)
         self._mark_elt(of, terms.msb)
-        self._format_bound(terms.msb, of, None, hi)
-        self._format_bound(terms.lsb, of, lo, None)
+        self._format_bound(terms.msb, of, _Reading.LOGB_ABOVE)
+        self._format_bound(terms.lsb, of, _Reading.LOGB_BELOW)
         return terms.msb, terms.lsb
 
     def _format_bound(
-        self, t: Term, of: Expr | Definition, lo: int | None, hi: int | None,
+        self, t: Term, of: Expr | Definition, reading: _Reading,
         low: tuple[int, ...] = (),
     ) -> None:
         """Bound *t* by *of*'s format range, the one place a format bounds a
         term (digit-bound.md, "Pointwise facts"): its finite values -- above
         under `high` where *of* may not be finite, below under *low* -- and
-        only where the arms around *of* run."""
-        arms = self._arms_at(of)
-        if hi is not None:
-            self.store.le(t, hi, guard=(*self._high_if(of, t), *arms))
-        if lo is not None:
-            self.store.ge(t, lo, guard=(*low, *arms))
+        only where the arms around *of* run.  Recorded as a site, which
+        :meth:`_refine` restates."""
+        site = _FormatBoundSite(t, of, reading, self._arms_at(of), low)
+        self._sites.append(site)
+        self._restate(site, self.view)
+
+    def _restate(self, site: _FormatBoundSite, view: 'FormatView') -> bool:
+        """State *site*'s bounds as *view* reads them, where strictly tighter
+        than stated so far; whether either was."""
+        lo, hi = site.reading.read(view, site.of)
+        changed = False
+        if hi is not None and (site.hi is None or hi < site.hi):
+            self.store.le(site.term, hi, guard=(*self._high_if(site.of, site.term), *site.arms))
+            site.hi, changed = hi, True
+        if lo is not None and (site.lo is None or lo > site.lo):
+            self.store.ge(site.term, lo, guard=(*site.low, *site.arms))
+            site.lo, changed = lo, True
+        return changed
 
     def _high_if(self, of: Expr | Definition, t: Term) -> tuple[int, ...]:
         """*t*'s `high` literals, where *of* may be non-finite."""
@@ -1330,7 +1404,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 found = self._rounding(e)
                 if found is not None:
                     self._grid_ge(g, found[0] + 1)
-                    self._format_bound(g, e.arg, self.view.logb_range(e.arg)[0], None)
+                    self._format_bound(g, e.arg, _Reading.LOGB_BELOW)
             case Exp2() | Pow():
                 k = self._exp2_arg(e)
                 if k is not None:
@@ -1385,7 +1459,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 # non-zero, since `logb(0)` is `-inf`.  A `with` at a position
                 # built from it establishes so (`_visit_context`).
                 if t is not None:
-                    self._format_bound(t, of, self.view.logb_range(of)[0], None, low=store.not_neg_inf(t))
+                    self._format_bound(t, of, _Reading.LOGB_BELOW, low=store.not_neg_inf(t))
                 return t
             case Neg():
                 inner = self.value_of(e.arg)
@@ -2151,11 +2225,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _fresh_value(self, e: Expr) -> Term:
         """A value variable for *e*, bounded by the range its format gives."""
         v = self._var(f'V{len(self.out.by_expr)}')
-        rng = self.view.int_range(e)
-        if rng is not None:
+        if self.view.int_range(e) is not None:
             # `min(logb(0), 5)` is not finite
             low = self.store.not_neg_inf(v) if self.view.has_non_finite(e) else ()
-            self._format_bound(v, e, *rng, low=low)
+            self._format_bound(v, e, _Reading.INT_RANGE, low=low)
         return v
 
     def _exp2_arg(self, e: Expr) -> Term | None:
@@ -2397,7 +2470,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         for insts in self._index_sets.values():
             for inst in insts:
                 self._replay(inst)
-        for walk in self._callees:
+        for walk in self._callees.values():
             walk._replay_all()
 
     def _replay(self, inst: _IndexSet) -> None:
@@ -2791,7 +2864,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
             outer=lambda: self._assumed(e),
         )
         sub = walk.analyze()
-        self._callees.append(walk)
+        assert e not in self._callees, f'call walked twice: {e.format()}'
+        self._callees[e] = walk
         self.out.by_call[e] = sub
         if sub.ret.msb is not None or sub.ret.value is not None:
             # The result's terms are the callee's, so a bound this site knows
@@ -2802,7 +2876,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             # this site's bound may hold only on the path reaching the call.
             passed = {a.msb for a in args if a.msb is not None}
             if sub.ret.msb is not None and sub.ret.msb not in passed:
-                self._format_bound(sub.ret.msb, e, None, self.view.logb_range(e)[1])
+                self._format_bound(sub.ret.msb, e, _Reading.LOGB_ABOVE)
             self.out.by_expr[e] = Terms(sub.ret.msb, sub.ret.lsb, sub.ret.value)
             for k, key in enumerate(sub.ret_elements):
                 # the result is the returned list, element for element

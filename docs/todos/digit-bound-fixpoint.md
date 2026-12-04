@@ -315,6 +315,44 @@ Tests: `DB_TESTS`.
 
 ### Phase 4 - Audit; format-bound sites
 
+**Done.**  Where it diverged:
+- A site records a `_Reading` (`LOGB_ABOVE`, `LOGB_BELOW`, `INT_RANGE`), not
+  a value: `_format_bound(t, of, reading, low)` reads it from the walk's view,
+  and `refine` re-reads it from a later one.  Guards are the walk's: the arms
+  at creation, `_high_if` from the walk's view.
+- `refine` is a field of `DigitBoundAnalysis`, like `assume_at`: it needs
+  the walk to replay index-set copies (`_replay_all`) after appending.
+  `_callees` became a dict by call, so `refine` finds each callee's view.
+- Tests: `TestRefineRestatesFormatBounds`.  Restating round 2's view into
+  the walked system already gives the witness's round-3 bounds (magnitude 15,
+  precision 40), with no re-walk.
+- Models identical, every count unchanged.  Seconds rose about 60% on the
+  first run, under memory pressure; run back to back with Phase 3's code,
+  Phase 4's was the faster.
+
+The audit, every `self.view` read in `infer.py`:
+
+| read | where | decides | class |
+|---|---|---|---|
+| `logb_range` | `_fresh_interval`, `Round`/`Cast` grid, `Logb` value, call return | a bound on a term | **bound**: site |
+| `int_range` | `_fresh_value` | a value term's range | **bound**: site |
+| `int_range` is known | `_value_uncached` (3 cases) | whether a value term is minted | **bound**: mint by type (Phase 5) |
+| `int_value` | `_value_uncached`, `_def_value` | a constant instead of a value term | **bound**: `lo = hi = c` (Phase 5) |
+| `int_range` | `_exact_int` | the exact integer rule, or a fresh value | **fact** |
+| `has_non_finite` | `_high_if`, `_fresh_value` | a bound's guard | **fact** |
+| `has_digits`, `has_non_finite` | `_visit_branches` | which arms a phi joins | **fact** |
+| `int_value(a) != 0` | `_live_arms` | which arms an `IfExpr` joins | **fact** |
+| `has_finite` | `_visit_return` | whether a return joins | **fact** |
+| `int_value(v) == 0` | `_zero_paths` | which comparisons are zero tests | **identity** |
+| `int_value(p.first) == 2` | `_exp2_arg` | `2 ** k` stated exactly | **identity** |
+| `int_value` | `_part_key`, `_at_index` | index-set keys | **identity** |
+| `int_value == 0`, `== 1` | `_counts` | a loop counter, so index spaces | **identity** |
+| `view_of_call` | `_visit_call` | whether a callee is walked | **identity** |
+
+No read fits none.  Two differ from the design table: `int_value(e) == 0`
+in `_zero_paths` and `_counts` is identity (it shapes guards and index
+spaces), not fact; and `_exact_int`'s `int_range` is a fact the table missed.
+
 - Classify every `self.view.*` read in `infer.py` as bound, fact or
   identity; record the table here.  A read fitting none is a finding, raised
   before continuing.
@@ -415,6 +453,8 @@ Each candidate is removed only if the snapshot is unchanged without it:
   raises precision"): a precision format bound on the operand may already
   state it.
 - The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
+- `DigitBoundStore._prec`, which only shares one `maximums` call between
+  `prec` and `digit_bounds`: inline it into both.
 
 Tests: `DB_TESTS` and the Phase 9 consumer set.
 
