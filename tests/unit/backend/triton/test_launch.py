@@ -1210,11 +1210,42 @@ def _static_product_index(xss: list[list[fp.Real]], out: list[fp.Real], BLOCK: f
 
 
 def test_a_static_product_index_agrees() -> None:
-    """A `static_range` target, a Python number when traced, is cast by
-    `tl.cast`."""
+    """Unrolled when emitted: each copy reads `sc[t]` by name."""
     src = _compile(_static_product_index, _rows_of(128))
-    assert 'tl.cast(t, ' in src.source
+    assert 'sc_3' in src.source
     _agree(src, _static_product_index, _randn(128))
+
+
+@fp.fpy(ctx=fp.REAL)
+def _interleaved(xss: list[list[fp.Real]], out: list[fp.Real], BLOCK: fp.Real):
+    """A row's halves interleaved in blocks of 4, folded a block at a time in
+    an order the result shows, each block's fold kept at a fixed index."""
+    for r in range(len(out)):
+        xs = xss[r]
+        ys = fp.empty(16)
+        for i in range(2):
+            for j in range(4):
+                ys[8 * i + j] = xs[4 * i + j]
+                ys[8 * i + 4 + j] = xs[8 + 4 * i + j]
+        zs = fp.empty(4)
+        for t in range(4):
+            w = ys[4 * t:4 * t + 4]
+            s = fp.round(0)
+            for j in range(4):
+                with fp.FP32:
+                    s = s * 3 + w[j]
+            zs[t] = s
+        with fp.FP32:
+            out[r] = (zs[0] * 5 + zs[1]) * 5 + zs[2] * 2 - zs[3]
+    return out
+
+
+def test_an_interleaved_copy_is_read_from_its_source() -> None:
+    """Indexed only at fixed indices, `ys` and `zs` are a name per element,
+    and each block of `ys` a slice of `xs`: no select across a tile."""
+    src = _compile(_interleaved, _rows_of(16))
+    assert 'tl.zeros((BLOCK, 16)' not in src.source and 'zs_t3' in src.source
+    _agree(src, _interleaved, _randn(16))
 
 
 @fp.fpy(ctx=fp.REAL)

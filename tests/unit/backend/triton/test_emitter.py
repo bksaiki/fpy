@@ -807,9 +807,8 @@ def test_a_float_held_exponent_is_cast_for_ldexp():
 
 class TestLoopCarried:
     def test_a_range_keeps_its_start_and_step(self):
-        """`tl.static_range` counts from zero, so the target is where the
-        count lands: `range(1, 4, 2)` is 1 and 3, not 0 and 1.  Unrolled, as
-        it indexes a literal list."""
+        """Unrolled, as it indexes a literal list: `range(1, 4, 2)` is 1 and
+        3, not 0 and 1."""
         @fp.fpy(ctx=fp.FP32)
         def f(xs: list[fp.Real]):
             ys = [xs[0], xs[1], xs[2], xs[3]]
@@ -819,8 +818,7 @@ class TestLoopCarried:
             return acc
 
         out = _emit(f, [ListType(_R32, 8)])
-        assert 'in tl.static_range(2):' in out
-        assert re.search(r'i = 1 \+ __t\d+ \* 2', out)
+        assert 'acc = (acc + ys_1)\nacc = (acc + ys_3)' in out
 
     def test_a_carried_value_is_held_in_its_class(self):
         """Triton declares nothing, so a value narrower than the phi joining
@@ -1061,7 +1059,8 @@ def test_a_slice_at_a_loop_offset_is_a_tile():
             row[0] = d
         return out
 
-    assert '== (i // 4)' in _rows(f, 8, 1).source
+    src = _rows(f, 8, 1).source
+    assert '== 0)' in src and '== 1)' in src
 
 
 def test_a_slice_into_the_tail_is_refused():
