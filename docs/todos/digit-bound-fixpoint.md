@@ -202,7 +202,8 @@ history); every other count is exact.
 |---|---|---|---|---|---|---|---|---|---|---|
 | Phase 1 (baseline, `60e14ebd`) | cpp | 120.4 | 46.2 | 168 | 144,599 | 258,915 | 2,388 | 32,344 | 0 | 2 |
 | Phase 1 (baseline, `60e14ebd`) | triton | 260.1 | 95.4 | 1,623 | 241,521 | 383,053 | 8,132 | 184,765 | 0 | 2 |
-| Phase 2 (Triton `Specialize`) | | | | | | | | | | |
+| Phase 2 (Triton `Specialize`) | cpp | 125.9 | 48.8 | 168 | 144,599 | 258,915 | 2,388 | 32,510 | 0 | 2 |
+| Phase 2 (Triton `Specialize`) | triton | 162.7 | 27.2 | 56 | 52,699 | 93,628 | 846 | 49,740 | 0 | 2 |
 | Phase 5 (view-independent walk) | | | | | | | | | | |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
@@ -253,6 +254,11 @@ Separate because every later phase is measured and diffed against it.
 Tests: `DB_TESTS` and `.venv/bin/python -m pytest evaluation/sensitivity/tests`.
 
 ### Phase 2 - Triton: `Specialize` without digit bounds
+
+**Done.**  As planned.  All 112 models identical to Phase 1's; C++ counts
+unchanged (`checks` within run-to-run noise).  `tests/unit/backend/triton`
+skips the tests that launch kernels here (no `torch`), with and without the
+change.
 
 - `backend/triton/compiler.py:138`: `Specialize.apply(module, size_key=True,
   use_digit_bounds=False)`, with a one-line comment saying why.
