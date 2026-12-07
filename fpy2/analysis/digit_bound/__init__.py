@@ -16,6 +16,7 @@ from .infer import (
     DigitBoundAnalysis,
     DigitBoundInfer,
     DigitBoundParams,
+    FixedView,
     FormatView,
     Terms,
 )
@@ -30,6 +31,7 @@ __all__ = [
     'DigitBoundInfer',
     'DigitBoundParams',
     'DigitBoundStore',
+    'FixedView',
     'FormatView',
     'MeasuredSolver',
     'QueryRecord',

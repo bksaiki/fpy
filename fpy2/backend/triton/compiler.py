@@ -135,7 +135,9 @@ class TritonCompiler(Backend):
         module = module.map(
             lambda _m, fd: IterElim.apply(ZipElim.apply(FreeVarElim.apply(fd)))
         )
-        return Specialize.apply(module, size_key=True)
+        # no digit bounds: every call is inlined, and the emitter's own
+        # analysis states the relations they would carry across it
+        return Specialize.apply(module, size_key=True, use_digit_bounds=False)
 
     def _compile_one(self, spec: Module, name: str) -> KernelSource:
         """One specialized entry, steps 3 to 6 of the pipeline."""

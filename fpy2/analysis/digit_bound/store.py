@@ -8,7 +8,8 @@ out of the constraints and the store decidable.  What the variables mean is
 """
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 
 from .backends import default_solver
 from .solver import Constraint, Rel, Solver, Term, _Var
@@ -27,13 +28,21 @@ class DigitBoundStore:
     _solver: Solver
     _constraints: list[Constraint]
 
-    _answers: dict[tuple[Term, frozenset[int]], int | float]
-    """Each term's maximum under each assumption set, which :meth:`_add` and
-    :meth:`imply` invalidate."""
+    _answers: dict[tuple[Term, frozenset[int]], tuple[int | float, int]]
+    """Each term's maximum under each assumption set, as asked (before
+    closure), with the epoch it was answered in."""
 
-    _decisions: dict[tuple, bool]
-    """Each :meth:`reaches` question's answer, kept apart from
+    _decisions: dict[tuple, tuple[bool, int]]
+    """Each :meth:`reaches` question's answer and epoch, kept apart from
     :attr:`_answers`: a decision is not a maximum."""
+
+    _epoch: int
+    """Advanced at the first query after anything is stated.  An answer from
+    the current epoch is exact; an earlier one is stale but, since statements
+    only narrow, still an upper bound, and a stale refutation still one."""
+
+    _dirty: bool
+    """Whether anything was stated since the current epoch began."""
 
     _n_lits: int
     """How many guard literals exist."""
@@ -53,12 +62,20 @@ class DigitBoundStore:
     """Each implication's premises and conclusion, at one point; see
     :meth:`imply`."""
 
+    _rules: set[tuple[frozenset[int], int]]
+    """The implications stated, so one is stated once."""
+
     _premised: dict[int, list[int]]
     """Each literal's implications, by position: those it is a premise of."""
 
     _imp_naming: dict[int, list[int]]
     """Each variable's implications, by position: those naming a literal of
     its own."""
+
+    _holding: set[int]
+    """The literals that hold everywhere: those :meth:`establish` made hold,
+    and everything they imply.  A constraint stated after one holds drops it
+    from its guard."""
 
     _vars: list[_Var]
     """Every variable, by index."""
@@ -71,30 +88,40 @@ class DigitBoundStore:
     """Which index spaces each variable varies over, kept with the variables so
     every walk sharing them shares it."""
 
+    _walking: int
+    """How many walks are in progress (:meth:`stating`)."""
+
     def __init__(self, solver: Solver | None = None) -> None:
         self._solver = solver if solver is not None else default_solver()
         self._constraints = []
         self._answers = {}
         self._decisions = {}
+        self._epoch = 0
+        self._dirty = False
         self._n_lits = 0
         self._own = {}
         self._owner = {}
         self._lit_keys = {}
         self._implications = []
+        self._rules = set()
         self._premised = {}
         self._imp_naming = {}
+        self._holding = set()
         self._vars = []
         self._naming = {}
         self.spaces = IndexSpaces()
+        self._walking = 0
 
     def _add(self, c: Constraint) -> None:
+        guard = tuple(g for g in c.guard if g not in self._holding)
+        if guard != c.guard:
+            c = Constraint(c.op, c.lhs, c.rhs, guard)
         self._constraints.append(c)
         for t in (c.lhs, *c.rhs):
             for v, _ in t.coeffs:
                 self._naming.setdefault(v.index, []).append(len(self._constraints) - 1)
         self._solver.assume(c)
-        self._answers.clear()
-        self._decisions.clear()
+        self._dirty = True
 
     def var(self, name: str) -> Term:
         """A fresh variable, as a term."""
@@ -106,8 +133,9 @@ class DigitBoundStore:
         self,
         moved: set[Key],
         subst: dict[int, Term],
-        lits: dict[int, int],
+        literals: dict[int, int],
         done: set[int],
+        through_literal: set[int],
         tag: str,
     ) -> None:
         """Replay every constraint and implication reachable from *subst*'s
@@ -121,12 +149,18 @@ class DigitBoundStore:
         own copies is skipped: it already holds pointwise, and replaying it
         would copy the copy.  A literal is renamed with its variable -- copied
         where its literal is met first -- or, where it varies with a class in
-        *moved*, to a fresh one kept in *lits*.  Skipping only weakens.
+        *moved*, to a fresh one kept in *literals*.  Skipping only weakens.
+
+        A variable met only through a literal is copied, and its implications
+        replayed, but not its constraints: a literal is a free Boolean, which
+        nothing about the variable's value bears on.  *through_literal* holds
+        those, until a constraint names one.
 
         *done* holds what was replayed and grows; another call with the same
-        *subst* reaches what was stated since.
+        *subst* and *through_literal* reaches what was stated since.
         """
-        frontier = list(subst)
+        frontier = [v for v in subst if v not in through_literal]
+        implied_only = list(through_literal)
         own = {v.index for t in subst.values() for v, _ in t.coeffs}
         seen: dict[int, bool] = {}
 
@@ -136,32 +170,39 @@ class DigitBoundStore:
                 seen[v] = bool(self.spaces.signature(v) & moved)
             return seen[v]
 
-        def copy(v: _Var) -> None:
+        def copy(v: _Var, by_literal: bool = False) -> None:
             if v.index not in subst:
                 subst[v.index] = self.var(v.name + tag)
-                frontier.append(v.index)
                 own.update(x.index for x, _ in subst[v.index].coeffs)
+                if by_literal:
+                    through_literal.add(v.index)
+                    implied_only.append(v.index)
+                else:
+                    frontier.append(v.index)
+            elif not by_literal and v.index in through_literal:
+                through_literal.remove(v.index)
+                frontier.append(v.index)
 
-        def rename(lit: int) -> int:
-            owner = self._owner.get(lit)
+        def rename(literal: int) -> int:
+            owner = self._owner.get(literal)
             if owner is not None:
                 v, high = owner
                 if not moves(v):
-                    return lit
+                    return literal
                 # the variable moves, so the copy reaches it through its literal
-                copy(self._vars[v])
+                copy(self._vars[v], by_literal=True)
                 (new, _), = subst[v].coeffs
                 return self._own_literal(new.index, high)
-            keys = self._lit_keys.get(lit, frozenset())
+            keys = self._lit_keys.get(literal, frozenset())
             if not any(self.spaces.find(k) in moved for k in keys):
-                return lit
-            if lit not in lits:
-                lits[lit] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
-            return lits[lit]
+                return literal
+            if literal not in literals:
+                literals[literal] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
+            return literals[literal]
 
-        while frontier:
-            v0 = frontier.pop()
-            for i in tuple(self._naming.get(v0, ())):
+        while frontier or implied_only:
+            v0 = frontier.pop() if frontier else implied_only.pop()
+            for i in tuple(self._naming.get(v0, ()) if v0 not in through_literal else ()):
                 if i in done:
                     continue
                 done.add(i)
@@ -197,12 +238,12 @@ class DigitBoundStore:
 
     def _own_literal(self, v: int, high: bool) -> int:
         """Variable *v*'s `high` literal, or its "not `-inf`" one."""
-        lit = self._own.get((v, high))
-        if lit is None:
+        literal = self._own.get((v, high))
+        if literal is None:
             self._n_lits += 1
-            lit = self._own[v, high] = self._n_lits
-            self._owner[lit] = (v, high)
-        return lit
+            literal = self._own[v, high] = self._n_lits
+            self._owner[literal] = (v, high)
+        return literal
 
     def not_neg_inf(self, t: Term) -> tuple[int, ...]:
         """The literals saying *t* is not `-inf`, one per variable: its "not
@@ -230,23 +271,64 @@ class DigitBoundStore:
         if b in ps:
             return
         rule = (ps, b)
-        for k in self._premised.get(min(ps), ()) if ps else ():
-            if self._implications[k] == rule:
-                return
+        if rule in self._rules:
+            return
+        self._rules.add(rule)
         k = len(self._implications)
         self._implications.append(rule)
         for a in ps:
             self._premised.setdefault(a, []).append(k)
-        for lit in (*ps, b):
-            owner = self._owner.get(lit)
+        for literal in (*ps, b):
+            owner = self._owner.get(literal)
             if owner is not None:
                 self._imp_naming.setdefault(owner[0], []).append(k)
-        self._answers.clear()
-        self._decisions.clear()
+        if ps <= self._holding:
+            self._hold(b)
+        self._dirty = True
+
+    def establish(self, literal: int) -> bool:
+        """Make *literal* hold everywhere: a fact proved outside this store,
+        such as format inference's that a value is finite.  Whether it is
+        new."""
+        if literal in self._holding:
+            return False
+        self._hold(literal)
+        self._dirty = True
+        return True
+
+    @contextmanager
+    def stating(self) -> Iterator[None]:
+        """A walk: it states constraints and asks nothing."""
+        self._walking += 1
+        try:
+            yield
+        finally:
+            self._walking -= 1
+
+    def holds(self, literal: int) -> bool:
+        """Does *literal* hold everywhere?"""
+        return literal in self._holding
+
+    def _hold(self, literal: int) -> None:
+        """Add *literal* to :attr:`_holding`, with everything it implies."""
+        todo = [literal]
+        while todo:
+            a = todo.pop()
+            if a in self._holding:
+                continue
+            self._holding.add(a)
+            self._solver.establish(a)
+            for k in self._premised.get(a, ()):
+                premises, b = self._implications[k]
+                if b not in self._holding and premises <= self._holding:
+                    todo.append(b)
 
     def closed(self, assuming: frozenset[int]) -> frozenset[int]:
-        """*assuming* and everything it implies."""
-        out, todo = set(assuming), list(assuming)
+        """*assuming*, every literal that holds everywhere, and everything they
+        imply."""
+        out = set(self._holding)
+        todo = [literal for literal in assuming if literal not in out]
+        out.update(todo)
         while todo:
             for k in self._premised.get(todo.pop(), ()):
                 premises, b = self._implications[k]
@@ -310,20 +392,23 @@ class DigitBoundStore:
         A free term is unbounded above, which a set lookup settles where the
         solver would have to search.
         """
-        assuming = self.closed(assuming)
+        epoch = self._query_epoch()
         asked: list[Term] = []
+        above: list[int | None] = []
         for t in terms:
-            key = (t, assuming)
-            if key in self._answers or t in asked:
+            hit = self._answers.get((t, assuming))
+            if (hit is not None and hit[1] == epoch) or t in asked:
                 continue
             if self._free(t):
-                self._answers[key] = math.inf
+                self._answers[t, assuming] = (math.inf, epoch)
             else:
                 asked.append(t)
+                above.append(hit[0] if hit is not None and isinstance(hit[0], int) else None)
         if asked:
-            for t, answer in zip(asked, self._solver.maximize(asked, assuming)):
-                self._answers[(t, assuming)] = answer
-        return [self._answers[(t, assuming)] for t in terms]
+            answers = self._solver.maximize(asked, self.closed(assuming), above)
+            for t, answer in zip(asked, answers):
+                self._answers[t, assuming] = (answer, epoch)
+        return [self._answers[t, assuming][0] for t in terms]
 
     def reaches(
         self, bounds: Sequence[tuple[Term, int]],
@@ -340,13 +425,24 @@ class DigitBoundStore:
         """
         if not bounds:
             return False
-        assuming = self.closed(assuming)
+        epoch = self._query_epoch()
         key = (tuple(bounds), assuming)
-        answer = self._decisions.get(key)
-        if answer is None:
-            answer = any(self._at_least(t, k, assuming) for t, k in bounds)
-            self._decisions[key] = answer
+        hit = self._decisions.get(key)
+        if hit is not None and (hit[1] == epoch or not hit[0]):
+            return hit[0]
+        closed = self.closed(assuming)
+        answer = any(self._at_least(t, k, closed) for t, k in bounds)
+        self._decisions[key] = (answer, epoch)
         return answer
+
+    def _query_epoch(self) -> int:
+        """The epoch a query is answered in: a new one where anything was
+        stated since the last query."""
+        assert not self._walking, 'a query during a walk'
+        if self._dirty:
+            self._epoch += 1
+            self._dirty = False
+        return self._epoch
 
     def _free(self, term: Term) -> bool:
         """Whether *term* names a variable no constraint mentions, which runs
@@ -377,7 +473,7 @@ class DigitBoundStore:
         That is below what a :class:`Format` admits, so a caller
         materializing one has to handle it.
         """
-        return self._prec(value, grid, (), assuming)[0]
+        return max(self.maximum(value - _as_term(grid) + 1, assuming), 0)
 
     def digit_bounds(
         self, msb: Term, lsb: Term, assuming: frozenset[int] = frozenset(),
@@ -388,16 +484,9 @@ class DigitBoundStore:
         Asked as one query: a backend that optimizes answers all
         three in one search; the default bisects each in turn.
         """
-        prec, (neg_exp, mag) = self._prec(msb, lsb, (-lsb, msb), assuming)
-        return prec, -neg_exp, mag
-
-    def _prec(
-        self, value: Term, grid: Term | int, also: Sequence[Term],
-        assuming: frozenset[int],
-    ) -> tuple[int | float, list[int | float]]:
-        """:meth:`prec`, and the maximum of each of *also*, asked as one query."""
-        digits, *rest = self.maximums([value - _as_term(grid) + 1, *also], assuming)
-        return max(digits, 0), rest
+        # the finest digit position is the least `lsb`: minus the greatest `-lsb`
+        digits, neg_exp, mag = self.maximums([msb - lsb + 1, -lsb, msb], assuming)
+        return max(digits, 0), -neg_exp, mag
 
 
 def _as_term(x: Term | int) -> Term:

@@ -17,8 +17,11 @@ from fpy2.analysis.digit_bound import (
     DigitBoundParams,
     DigitBoundStore,
     Term,
+    Z3Solver,
+    solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
+from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
 from fpy2.transform import CompToLoop
 from fpy2.types import ListType, RealType
@@ -58,7 +61,10 @@ class _FakeSolver:
     def assume(self, constraint):
         self.assumed.append(constraint)
 
-    def maximize(self, objectives, assuming=frozenset()):
+    def establish(self, literal):
+        pass
+
+    def maximize(self, objectives, assuming=frozenset(), above=None):
         self.asked.append(list(objectives))
         return [self.answer] * len(objectives)
 
@@ -339,7 +345,7 @@ class TestAGuardedConstraint:
         s.le(elt, 3, guard=(g,))
         s.le(elt, 9)
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
         assert s.maximum(part, frozenset({g})) == 3
         assert s.maximum(part) == 9
@@ -357,7 +363,7 @@ class TestAGuardedConstraint:
         s.le(elt, 5, guard=(h,))
         s.le(elt, 9)
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
         assert s.maximum(part, frozenset({g, h})) == 9
         assert s.maximum(part, frozenset(s.high(part))) == 5
@@ -707,7 +713,7 @@ class TestReplayingAtAnIndexSet:
         s.le(top, 5)
 
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
 
         assert part != elt                       # a copy, not the same variable
@@ -1028,3 +1034,259 @@ class TestAJoinHoldsAtAnotherIndex:
         bound = b.store.maximum(out.msb - xs.msb, lits)
         # at `[2**-149, 1, 1, 2**128 - 2**104]`, `out[0]` has msb 128 and `xs[0]` -149
         assert bound >= 128 + 149
+
+
+@fp.fpy(ctx=fp.REAL)
+def _zero_then_sum(x, z):
+    n = fp.logb(x) + 5
+    with fp.MPFixedContext(n, fp.RM.RTZ):
+        r = fp.round(x)     # the grid is above `x`'s reach: always zero
+    y = r + z               # so `y` is exactly `z`
+    m = fp.logb(z) - 8
+    with fp.MPFixedContext(m, fp.RM.RTZ):
+        w = fp.round(y)
+    return w
+
+
+class TestRefinementReachesAFixpoint:
+    """One exchange of facts is not a fixpoint: digit bounds prove `r` zero,
+    format inference then gives `y` the range of `z`, and that range is a
+    format bound the rule for `+` cannot derive."""
+
+    def test_a_later_rounding_takes_the_tighter_range(self):
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        db = FormatInfer.analyze(ast, use_digit_bounds=True).digit_bound
+        assert db is not None
+        e, _ = _term(db, 'fp.round(y)')
+        bounds = db.bounds(e)
+        assert bounds is not None
+        assert bounds.mag <= 15 and bounds.prec <= 40
+
+
+class TestRefineRestatesFormatBounds:
+    """`refine` restates each format bound from a later view of the same
+    function, appending only those strictly tighter."""
+
+    @staticmethod
+    def _walk():
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        first = FormatInfer.analyze(ast)
+        with solver_factory(Z3Solver) as solvers:
+            db = DigitBoundInfer.analyze(ast, first)
+        return ast, first, db, solvers[0]
+
+    def test_the_view_it_was_walked_with_appends_nothing(self):
+        _, first, db, solver = self._walk()
+        stated = solver.stats.constraints
+        assert not db.refine(first)
+        assert solver.stats.constraints == stated
+
+    def test_a_tighter_view_gives_the_next_round(self):
+        """Round 2's formats, restated, give what a fresh walk from them
+        gives: `y` has `z`'s range."""
+        ast, _, db, solver = self._walk()
+        second = FormatInfer.analyze(ast, use_digit_bounds=True)
+        assert db.refine(second)
+        e, _ = _term(db, 'fp.round(y)')
+        bounds = db.bounds(e)
+        assert bounds is not None
+        assert bounds.mag <= 15 and bounds.prec <= 40
+        stated = solver.stats.constraints
+        assert not db.refine(second)
+        assert solver.stats.constraints == stated
+
+
+_SAT8 = fp.MPBFixedContext(-1, fp.RealFloat(c=127), overflow=fp.OverflowMode.SATURATE)
+"""Integers to 127, saturating: an integer result is exact only where its
+range shows it is in range."""
+
+
+@fp.fpy(ctx=fp.REAL)
+def _exact_by_range(x):
+    k = fp.logb(x)
+    with _SAT8:
+        n = k + 1
+    with fp.MPFixedContext(n, fp.RM.RTZ):
+        y = fp.round(x)
+    return y
+
+
+class _RefinedView:
+    """A view agreeing with *fixed* on which terms exist, and taking its
+    bounds and facts from *refined*; *int_ranges* replace *refined*'s
+    integer ranges at the expressions they name."""
+
+    def __init__(self, fixed, refined, int_ranges=None):
+        self._fixed = fixed
+        self._refined = refined
+        self._int_ranges = int_ranges or {}
+        self.type_info = fixed.type_info
+        self.ctx_use = fixed.ctx_use
+        self.array_size = fixed.array_size
+        self.scopes = fixed.scopes
+
+    def int_value(self, loc):
+        return self._fixed.int_value(loc)
+
+    def int_range(self, loc):
+        if self._fixed.int_range(loc) is None:
+            return None
+        return self._int_ranges.get(loc, self._refined.int_range(loc))
+
+    def view_of_call(self, e):
+        return None
+
+    def logb_range(self, loc):
+        return self._refined.logb_range(loc)
+
+    def has_finite(self, loc):
+        return self._refined.has_finite(loc)
+
+    def has_non_finite(self, loc):
+        return self._refined.has_non_finite(loc)
+
+    def has_digits(self, loc):
+        return self._refined.has_digits(loc)
+
+
+class TestTheWalkIsIndependentOfItsView:
+    """Two views agreeing on which terms exist give one walk: walking with
+    either and refining with the other gives the same bounds everywhere."""
+
+    @staticmethod
+    def _commutes(ast, first, refined):
+        a = DigitBoundInfer.analyze(ast, first)
+        a.refine(refined)
+        b = DigitBoundInfer.analyze(ast, refined)
+        b.refine(first)
+        assert a.by_expr.keys() == b.by_expr.keys()
+        for e in a.by_expr:
+            assert a.bounds(e) == b.bounds(e), e.format()
+
+    def test_a_later_round_s_formats(self):
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        first = FormatInfer.analyze(ast)
+        self._commutes(ast, first, _RefinedView(first, FormatInfer.analyze(ast, use_digit_bounds=True)))
+
+    def test_exactness_a_narrower_range_shows(self):
+        """`k + 1` under `_SAT8` is exact only once its range is in range."""
+        ast = monomorphize(_exact_by_range, args=[RealType(fp.FP32)]).ast
+        first = FormatInfer.analyze(ast)
+        add = next(e for e in first.by_expr if e.format() == '(k + 1)')
+        assert first.int_range(add) is not None
+        self._commutes(ast, first, _RefinedView(first, first, {add: (-8, 8)}))
+
+
+class TestEpochs:
+    """An answer is reused within the epoch it was asked in; a refutation
+    outlives later statements, which only narrow; a maximum does not."""
+
+    @staticmethod
+    def _store():
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x = s.var('x')
+        s.le(x, 10)
+        return s, x, solver
+
+    def test_within_an_epoch_an_answer_is_reused(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        checks = solver.stats.checks
+        assert s.maximum(x) == 10
+        assert solver.stats.checks == checks
+
+    def test_a_maximum_is_asked_again_after_a_statement(self):
+        s, x, _ = self._store()
+        assert s.maximum(x) == 10
+        s.le(x, 5)
+        assert s.maximum(x) == 5
+
+    def test_a_refutation_outlives_a_statement(self):
+        s, x, solver = self._store()
+        assert not s.reaches([(x, 11)])
+        s.le(x, 5)
+        checks = solver.stats.checks
+        assert not s.reaches([(x, 11)])
+        assert solver.stats.checks == checks
+        assert s.reaches([(x, 5)])
+
+
+class TestAWarmStart:
+    """A stale answer still bounds its term: an exact one is confirmed in
+    one more check; a loose one gives the answer no bound would."""
+
+    @staticmethod
+    def _store():
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x = s.var('x')
+        s.le(x, 10)
+        s.ge(x, 0)
+        return s, x, solver
+
+    def test_an_exact_one_costs_two_checks(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        s.ge(x, 1)
+        checks = solver.stats.checks
+        assert s.maximum(x) == 10
+        assert solver.stats.checks - checks <= 2
+        assert solver.stats.confirmed == 1
+
+    def test_a_loose_one_gives_the_same_answer(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        s.le(x, 7)
+        assert s.maximum(x) == 7
+        assert solver.stats.confirmed == 0
+
+
+@fp.fpy(ctx=fp.REAL)
+def _finite_on_one_arm(x, z, c):
+    with fp.FP32:
+        y = z * z
+    t = 0.0
+    if c > 0:
+        with fp.MPFixedContext(-8):
+            t = fp.round(y)
+    p = max(-fp.logb(y), -200)
+    with fp.MPFixedContext(p):
+        r = fp.round(x)
+    return r + t
+
+
+@fp.fpy(ctx=fp.REAL)
+def _never_finite(x):
+    if x > 0:
+        return fp.inf()
+    return fp.nan()
+
+
+@fp.fpy(ctx=fp.REAL)
+def _round_never_finite(x):
+    y = _never_finite(x)
+    with fp.FP64:
+        z = fp.round(y)
+    return z
+
+
+class TestAFactHoldsWhereItsValueRuns:
+    """Format inference's fact about a value holds where that value runs,
+    and nowhere else it might be read from."""
+
+    def test_finite_on_one_arm_says_nothing_off_it(self):
+        """`round(y)` under a fixed context is finite, but only on its arm:
+        off it, `y` may be infinite, and `-logb(y)` far below."""
+        ast = monomorphize(_finite_on_one_arm, args=[RealType(fp.FP32)] * 3).ast
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+        fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(x)')
+        r = _finite_on_one_arm(fp.FP32.round(2.0 ** -149), fp.FP32.round(2.0 ** 100), fp.FP32.round(-1.0))
+        assert fmt.representable_in(r)
+
+    def test_a_value_with_no_finite_case_keeps_its_infinities(self):
+        ast = monomorphize(_round_never_finite, args=[RealType(fp.FP32)]).ast
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+        fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(y)')
+        assert _round_never_finite(fp.FP32.round(1.0)).isinf
+        assert Special.POS_INF in fmt.values

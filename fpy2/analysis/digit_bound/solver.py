@@ -138,12 +138,20 @@ class Solver(Protocol):
         """State *constraint*.  Constraints only ever narrow."""
         ...
 
+    def establish(self, literal: int) -> None:
+        """*literal* holds everywhere: every constraint it guards holds, with
+        no query assuming it."""
+        ...
+
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
         """An upper bound on the greatest value each of *objectives* can take
         under what was assumed, and the literals *assuming* -- every caller
-        may use each answer as one.  One call is one query.
+        may use each answer as one.  One call is one query.  *above* gives,
+        per objective, a proven upper bound to start from, or `None`; a
+        backend may ignore it.
 
         The maxima are independent: each may be attained by a different
         solution, as the bounds of one format are.  A backend that can
@@ -198,6 +206,13 @@ class SolverStats:
     unknown."""
     constraints: int = 0
     """Calls to :meth:`Solver.assume`."""
+    checks: int = 0
+    """Satisfiability checks: a query is one or more."""
+    variables: int = 0
+    """Distinct variables the assumed constraints name."""
+    confirmed: int = 0
+    """Maxima settled by confirming the proven upper bound they started
+    from, in one check after the first."""
 
     def __add__(self, other: 'SolverStats') -> 'SolverStats':
         return SolverStats(*(a + b for a, b in zip(astuple(self), astuple(other))))
@@ -250,6 +265,18 @@ class _ComponentSolver[S]:
     """Each component's solver, by root.  Each is encoded once and then
     learns incrementally."""
 
+    _guards: dict[int, set[int]]
+    """The literals each component's constraints are guarded by, by root: a
+    query passes only these, since an assumption no constraint names cannot
+    change an answer."""
+
+    _held: set[int]
+    """The literals that hold everywhere (:meth:`establish`): stated once into
+    each solver whose constraints they guard, never passed by a query."""
+
+    _units: dict[int, set[int]]
+    """The held literals stated into each component's solver, by root."""
+
     _span: int
     """Total magnitude of the constants assumed so far."""
 
@@ -274,6 +301,9 @@ class _ComponentSolver[S]:
         self._components = Unionfind()
         self._group = {}
         self._built = {}
+        self._guards = {}
+        self._held = set()
+        self._units = {}
         self._span = 0
         self._scale = 1
         self._degraded = False
@@ -288,10 +318,14 @@ class _ComponentSolver[S]:
         """State *constraint* into the solver *into*."""
         raise NotImplementedError
 
+    def _encode_literal(self, into: S, literal: int) -> None:
+        """State that *literal* holds into the solver *into*."""
+        raise NotImplementedError
+
     def _check(
-        self, into: S, lits: tuple[int, ...], bound: tuple[Term, int] | None = None,
+        self, into: S, literals: tuple[int, ...], bound: tuple[Term, int] | None = None,
     ) -> Status:
-        """Is what *into* holds satisfiable where the literals *lits* hold,
+        """Is what *into* holds satisfiable where the literals *literals* hold,
         and, given *bound* ``(t, k)``, where ``t >= k``?"""
         raise NotImplementedError
 
@@ -315,11 +349,13 @@ class _ComponentSolver[S]:
             self._components.union(root, other)   # *root* stays the leader
             moved = self._group.pop(other, [])
             self._group.setdefault(root, []).extend(moved)
+            self._guards.setdefault(root, set()).update(self._guards.pop(other, ()))
             live = self._built.get(root)
             if live is not None:
                 for c in moved:
-                    self._encode(live, c)
+                    self._state(live, root, c)
             self._built.pop(other, None)
+            self._units.pop(other, None)
         return root
 
     @staticmethod
@@ -343,15 +379,39 @@ class _ComponentSolver[S]:
         # every constraint the store builds names at least one variable: each
         # of `le`/`ge`/`eq`/`le_max` takes a term the store minted
         assert named, f'constraint over no variable: {constraint}'
+        self.stats.variables += sum(v not in self._components for v in named)
         root = self._union(named)
         self._group.setdefault(root, []).append(constraint)
+        self._guards.setdefault(root, set()).update(constraint.guard)
         self.stats.constraints += 1
         # the backends are incremental: state it into the live solver rather
         # than discarding one that has already learned from its neighbours
         live = self._built.get(root)
         if live is not None:
-            self._encode(live, constraint)
+            self._state(live, root, constraint)
         self.stats.solver_time += time.perf_counter() - start
+
+    def establish(self, literal: int) -> None:
+        start = time.perf_counter()
+        self._held.add(literal)
+        for root, live in self._built.items():
+            if literal in self._guards.get(root, ()):
+                self._state_literal(live, root, literal)
+        self.stats.solver_time += time.perf_counter() - start
+
+    def _state(self, into: S, root: int, constraint: Constraint) -> None:
+        """Encode *constraint* into *into*, *root*'s solver, with each held
+        literal it is guarded by."""
+        self._encode(into, constraint)
+        for g in constraint.guard:
+            if g in self._held:
+                self._state_literal(into, root, g)
+
+    def _state_literal(self, into: S, root: int, literal: int) -> None:
+        units = self._units.setdefault(root, set())
+        if literal not in units:
+            units.add(literal)
+            self._encode_literal(into, literal)
 
     def _root(self, named: set[int]) -> int:
         """The one component holding the variables *named*, merged where
@@ -379,8 +439,9 @@ class _ComponentSolver[S]:
         if cached is not None:
             return cached
         s = self._new()
+        self._units[root] = set()
         for c in self._group.get(root, ()):
-            self._encode(s, c)
+            self._state(s, root, c)
         self._built[root] = s
         return s
 
@@ -388,14 +449,17 @@ class _ComponentSolver[S]:
 
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
-        lits = tuple(sorted(assuming))
         named = {v.index for t in objectives for v, _ in t.coeffs}
         with self._query(named):
             # each objective alone, against its own component: merging every
             # component a query happens to name would only grow later queries
-            return [self._bisect(self._solver_for_vars(self._term_vars(t)), t, lits)
-                    for t in objectives]
+            out = []
+            for t, bound in zip(objectives, above or [None] * len(objectives), strict=True):
+                vs = self._term_vars(t)
+                out.append(self._bisect(self._solver_for_vars(vs), t, self._assumed(vs, assuming), bound))
+            return out
 
     def reaches(
         self, objective: Term, k: int, assuming: frozenset[int] = frozenset(),
@@ -403,7 +467,16 @@ class _ComponentSolver[S]:
         named = self._term_vars(objective)
         with self._query(named):
             solver = self._solver_for_vars(named)
-            return self._reaches(solver, objective, k, tuple(sorted(assuming)))
+            return self._reaches(solver, objective, k, self._assumed(named, assuming))
+
+    def _guarding(self, named: set[int], assuming: frozenset[int]) -> frozenset[int]:
+        """The literals of *assuming* the component of *named* is guarded by."""
+        return assuming & self._guards.get(self._root(named), set())
+
+    def _assumed(self, named: set[int], assuming: frozenset[int]) -> tuple[int, ...]:
+        """:meth:`_guarding`, but for the literals held, which the component's
+        solver already states."""
+        return tuple(sorted(self._guarding(named, assuming) - self._held))
 
     @contextmanager
     def _query(self, named: set[int]) -> Iterator[None]:
@@ -430,24 +503,25 @@ class _ComponentSolver[S]:
     def _record(self, status: Status) -> Status:
         """Note a backend call's result: an undecided one degrades the query
         it serves."""
+        self.stats.checks += 1
         if status is Status.UNKNOWN:
             self._degraded = True
         return status
 
     def _status(
-        self, into: S, lits: tuple[int, ...], bound: tuple[Term, int] | None = None,
+        self, into: S, literals: tuple[int, ...], bound: tuple[Term, int] | None = None,
     ) -> Status:
-        return self._record(self._check(into, lits, bound))
+        return self._record(self._check(into, literals, bound))
 
     def _reaches(
-        self, solver: S, objective: Term, k: int, lits: tuple[int, ...],
+        self, solver: S, objective: Term, k: int, literals: tuple[int, ...],
     ) -> bool:
         """Can the objective reach *k*?
 
         An undecided check reads as ``True``, which widens the bracket and
         so the answer -- the direction a backend that cannot answer must
         fail in."""
-        return self._status(solver, lits, (objective, k)) is not Status.UNSAT
+        return self._status(solver, literals, (objective, k)) is not Status.UNSAT
 
     def _ceiling(self, objective: Term) -> int:
         """How far a bound on *objective* can reach: the constants either
@@ -458,7 +532,7 @@ class _ComponentSolver[S]:
         return (self._span + abs(objective.const)) * scale
 
     def _bisect(
-        self, solver: S, objective: Term, lits: tuple[int, ...],
+        self, solver: S, objective: Term, literals: tuple[int, ...], above: int | None = None,
     ) -> int | float:
         """The maximum by refutation: ``max >= k`` is one satisfiability
         question, and monotone in *k*, so a bracket and a bisection inside it
@@ -468,11 +542,14 @@ class _ComponentSolver[S]:
         one it genuinely attains, so the bracket starts from a real lower
         bound; doubling to widen keeps the search logarithmic.
 
+        With *above*, a proven upper bound, the bracket's top is known, and one
+        check that it is reached settles the maximum.
+
         Sound because ``unsat`` is never spurious: every ``k`` it rules out is
         a genuine upper bound, so the answer is never below the true maximum.
         """
 
-        status = self._status(solver, lits)
+        status = self._status(solver, literals)
         if status is Status.UNSAT:
             return -math.inf
         if status is not Status.SAT:
@@ -485,18 +562,24 @@ class _ComponentSolver[S]:
         found = self._value(solver, objective)
         lo = found if found is not None else 0
 
-        # widen upward by doubling the gap until the objective cannot reach
-        step, hi = 1, lo + 1
-        while self._reaches(solver, objective, hi, lits):
-            lo, step = hi, step * 2
-            hi = lo + step
-            if lo > ceiling:
-                return math.inf
+        if above is not None and above >= lo:
+            if self._reaches(solver, objective, above, literals):
+                self.stats.confirmed += 1
+                return above
+            hi = above
+        else:
+            # widen upward by doubling the gap until the objective cannot reach
+            step, hi = 1, lo + 1
+            while self._reaches(solver, objective, hi, literals):
+                lo, step = hi, step * 2
+                hi = lo + step
+                if lo > ceiling:
+                    return math.inf
 
         # invariant: reaches(lo), not reaches(hi); the maximum is in [lo, hi)
         while hi - lo > 1:
             mid = lo + (hi - lo) // 2
-            if self._reaches(solver, objective, mid, lits):
+            if self._reaches(solver, objective, mid, literals):
                 lo = mid
             else:
                 hi = mid

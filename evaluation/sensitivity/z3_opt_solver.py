@@ -30,12 +30,15 @@ class Z3OptSolver(Z3Solver):
 
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
         named = {v.index for t in objectives for v, _ in t.coeffs}
         with self._query(named):
             # one search answers the whole query, so one optimizer holds
             # every objective's component
-            return self._maxima(self._optimizer(named), objectives, tuple(sorted(assuming)))
+            # held literals included: its optimizers do not state them
+            literals = tuple(sorted(self._guarding(named, assuming)))
+            return self._maxima(self._optimizer(named), objectives, literals)
 
     def _optimizer(self, named: set[int]) -> z3.Optimize:
         root = self._root(named)
@@ -55,12 +58,12 @@ class Z3OptSolver(Z3Solver):
         return opt
 
     def _maxima(
-        self, opt: z3.Optimize, objectives: Sequence[Term], lits: tuple[int, ...],
+        self, opt: z3.Optimize, objectives: Sequence[Term], literals: tuple[int, ...],
     ) -> list[int | float]:
         opt.push()
         try:
             handles = [opt.maximize(self._to_z3(t)) for t in objectives]
-            status = self._record(self._status_of(opt.check(*[self._lit(g) for g in lits])))
+            status = self._record(self._status_of(opt.check(*[self._literal(g) for g in literals])))
             if status is Status.UNSAT:
                 return [-math.inf] * len(objectives)
             if status is not Status.SAT:

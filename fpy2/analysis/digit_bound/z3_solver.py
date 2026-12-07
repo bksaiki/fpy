@@ -26,14 +26,14 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
     """Each term's z3 form, built once: the same terms recur across one
     store's constraints."""
 
-    _lits: dict[int, z3.BoolRef]
+    _literals: dict[int, z3.BoolRef]
     """Each guard literal's z3 form."""
 
     def __init__(self, timeout_ms: int = 10_000, keep_trace: bool = False) -> None:
         super().__init__(timeout_ms, keep_trace)
         self._env = {}
         self._encoded = {}
-        self._lits = {}
+        self._literals = {}
 
     def _to_z3(self, term: Term) -> z3.ArithRef:
         cached = self._encoded.get(term)
@@ -48,11 +48,11 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
         self._encoded[term] = acc
         return acc
 
-    def _lit(self, i: int) -> z3.BoolRef:
-        lit = self._lits.get(i)
-        if lit is None:
-            lit = self._lits[i] = z3.Bool(f'g#{i}')
-        return lit
+    def _literal(self, i: int) -> z3.BoolRef:
+        literal = self._literals.get(i)
+        if literal is None:
+            literal = self._literals[i] = z3.Bool(f'g#{i}')
+        return literal
 
     def _new(self) -> z3.Solver:
         s = z3.Solver()
@@ -72,8 +72,11 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
             case _:
                 raise RuntimeError(f'unreachable: {constraint.op}')
         if constraint.guard:
-            rel = z3.Implies(z3.And([self._lit(g) for g in constraint.guard]), rel)
+            rel = z3.Implies(z3.And([self._literal(g) for g in constraint.guard]), rel)
         into.add(rel)
+
+    def _encode_literal(self, into: z3.Solver, literal: int) -> None:
+        into.add(self._literal(literal))
 
     @staticmethod
     def _status_of(result: z3.CheckSatResult) -> Status:
@@ -84,10 +87,10 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
         return Status.UNKNOWN
 
     def _check(
-        self, into: z3.Solver, lits: tuple[int, ...],
+        self, into: z3.Solver, literals: tuple[int, ...],
         bound: tuple[Term, int] | None = None,
     ) -> Status:
-        assumptions = [self._lit(g) for g in lits]
+        assumptions = [self._literal(g) for g in literals]
         if bound is not None:
             t, k = bound
             assumptions.insert(0, self._to_z3(t) >= k)

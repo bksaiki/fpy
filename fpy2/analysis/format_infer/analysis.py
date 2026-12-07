@@ -17,6 +17,10 @@ Analysis pipeline
    context; for variables it is propagated from the expression they are bound
    to; at control-flow merge points (``if``/``while``/``for`` phi nodes) formats
    are joined.
+3. **Digit-bound inference** (with ``use_digit_bounds``) — relational
+   exponent bounds (:mod:`fpy2.analysis.digit_bound`); format inference
+   reruns, meeting each round with the last and with the digit bounds, until
+   neither tightens (``docs/todos/digit-bound.md``, section 7).
 
 Format lattice
 --------------
@@ -853,6 +857,28 @@ def _narrowed(fmt: FormatBound, af: AbstractFormat, cons: AbstractFormat) -> For
         return met.format()
     except (ValueError, OverflowError):
         return fmt
+
+
+def _meet(a: FormatBound, b: FormatBound) -> FormatBound:
+    """*a* met with *b*, both bounding the same value: no wider than *a*, and
+    *a* itself where no format states the meet."""
+    match a, b:
+        case ListFormat(), ListFormat():
+            return ListFormat(_meet(a.elt, b.elt))
+        case TupleFormat(), TupleFormat() if len(a.elts) == len(b.elts):
+            return TupleFormat(tuple(_meet(x, y) for x, y in zip(a.elts, b.elts, strict=True)))
+        case SetFormat(), SetFormat():
+            return SetFormat(a.values & b.values)
+        case SetFormat(), Format():
+            return SetFormat(frozenset(v for v in a.values if _all_representable_in(frozenset((v,)), b)))
+        case Format(), SetFormat():
+            return SetFormat(frozenset(v for v in b.values if _all_representable_in(frozenset((v,)), a)))
+        case Format(), Format():
+            af, bf = to_abstract(a), to_abstract(b)
+            return a if af is None or bf is None else _narrowed(a, af, bf)
+        case _:
+            # no number, a kind not yet resolved, or shapes that differ
+            return a
 
 
 def _may_overflow(ctx: Context | PartialContext | None, exact: AbstractFormat) -> bool:
@@ -1830,22 +1856,22 @@ class FormatAnalysis:
     # Declared as a protocol there, satisfied structurally here, so neither
     # module imports the other's analysis.
 
-    def logb_range(self, of: Expr | Definition) -> tuple[int | None, int | None]:
-        """``logb``'s least and greatest value over *of*'s format."""
-        return _logb_range(self._bound(of))
+    def logb_range(self, loc: Expr | Definition) -> tuple[int | None, int | None]:
+        """``logb``'s least and greatest value over *loc*'s format."""
+        return _logb_range(self._bound(loc))
 
-    def has_finite(self, of: Expr | Definition) -> bool:
-        """Does *of*'s format hold any finite value?"""
-        return _has_finite(self._bound(of))
+    def has_finite(self, loc: Expr | Definition) -> bool:
+        """Does *loc*'s format hold any finite value?"""
+        return _has_finite(self._bound(loc))
 
-    def has_digits(self, of: Expr | Definition) -> bool:
-        """Does *of*'s format hold a finite non-zero value?"""
-        return _has_digits(self._bound(of))
+    def has_digits(self, loc: Expr | Definition) -> bool:
+        """Does *loc*'s format hold a finite non-zero value?"""
+        return _has_digits(self._bound(loc))
 
-    def has_non_finite(self, of: Expr | Definition) -> bool:
-        """Can *of*, or an element of it, be an infinity or NaN?  Yes, where
+    def has_non_finite(self, loc: Expr | Definition) -> bool:
+        """Can *loc*, or an element of it, be an infinity or NaN?  Yes, where
         its format does not say."""
-        fmt = self._bound(of)
+        fmt = self._bound(loc)
         while isinstance(fmt, ListFormat):
             fmt = fmt.elt
         if isinstance(fmt, SetFormat):
@@ -1853,16 +1879,16 @@ class FormatAnalysis:
         af = to_abstract(fmt)
         return af is None or af.has_pos_inf or af.has_neg_inf or af.has_nan
 
-    def int_range(self, of: Expr | Definition) -> tuple[int, int] | None:
-        """*of*'s least and greatest values, when its format holds only
+    def int_range(self, loc: Expr | Definition) -> tuple[int, int] | None:
+        """*loc*'s least and greatest values, when its format holds only
         integers."""
-        fmt = self._bound(of)
+        fmt = self._bound(loc)
         af = to_abstract(fmt)
         return None if af is None else _int_bounds(af)
 
-    def int_value(self, of: Expr | Definition) -> int | None:
-        """*of*'s value, when its format is exactly one integer."""
-        fmt = self._bound(of)
+    def int_value(self, loc: Expr | Definition) -> int | None:
+        """*loc*'s value, when its format is exactly one integer."""
+        fmt = self._bound(loc)
         if not isinstance(fmt, SetFormat) or len(fmt.values) != 1:
             return None
         (v,) = fmt.values
@@ -1872,8 +1898,8 @@ class FormatAnalysis:
         """The sub-analysis for *e*'s callee at this call site."""
         return self.by_call.get(e)
 
-    def _bound(self, of: Expr | Definition) -> FormatBound:
-        return self.by_expr.get(of) if isinstance(of, Expr) else self.by_def.get(of)
+    def _bound(self, loc: Expr | Definition) -> FormatBound:
+        return self.by_expr.get(loc) if isinstance(loc, Expr) else self.by_def.get(loc)
 
 
 #####################################################################
@@ -1925,6 +1951,7 @@ class _FormatInferInstance(Visitor):
         range_set_threshold: int,
         set_format_threshold: int,
         digit_bound: DigitBoundAnalysis | None = None,
+        ceiling: FormatAnalysis | None = None,
     ) -> None:
         self.func = func
         self.type_info = pre.type_info
@@ -1948,8 +1975,10 @@ class _FormatInferInstance(Visitor):
         # the interpreter, so it happens once per scope.
         self._def_values = {}
         self._scope_ctx_cache = {}
-        # Digit-bound inference's answers, when a prior pass supplied them.
+        # Digit-bound inference's answers, when a round supplies them.
         self._digit_bound = digit_bound
+        # The previous round's analysis, every bound here met with its own.
+        self._ceiling = ceiling
         # Signature the caller pinned; `None` analyzes standalone.
         self._fn_fmt = fn_fmt
         # Join of every return's format; `None` until the first.
@@ -1978,7 +2007,10 @@ class _FormatInferInstance(Visitor):
         return self.type_info.def_use
 
     def _set_def_bound(self, d: Definition, fmt: FormatBound) -> None:
-        self.by_def[d] = self._with_region_inserts(self.alias.region_of(d), fmt, d)
+        fmt = self._with_region_inserts(self.alias.region_of(d), fmt, d)
+        if self._ceiling is not None and d in self._ceiling.by_def:
+            fmt = _meet(fmt, self._ceiling.by_def[d])
+        self.by_def[d] = fmt
 
     def _store_paths(self, region: Region, written: Region, depth: int) -> list[_Path]:
         """Paths in a value of *region* to where a store *depth* levels into
@@ -2506,7 +2538,7 @@ class _FormatInferInstance(Visitor):
 
     # -- consuming digit-bound inference --------------------------------------
 
-    def _tighter(
+    def _meet_digit_bounds(
         self, e: ContextUseSite, fmt: FormatBound, arg_fmt: FormatBound = None,
     ) -> FormatBound:
         """*fmt* met with what digit-bound inference says: both are sound, so
@@ -2528,6 +2560,8 @@ class _FormatInferInstance(Visitor):
         ctx = self._resolve_scope_ctx(e)
         if arg_af is not None and (not _may_overflow(ctx, arg_af) or _wraps_signed(ctx)):
             prec = min(prec, arg_af.prec)
+        if math.isinf(bounds.mag) and bounds.mag < 0:
+            return fmt      # no finite non-zero value: nothing here to meet
         if prec <= 0:
             # The quantum is at least as coarse as the value's own reach, so
             # every value rounds to *a* zero -- but rounding a negative one
@@ -2563,11 +2597,6 @@ class _FormatInferInstance(Visitor):
             has_nan=specials.has_nan,
             has_neg_zero=specials.has_neg_zero,
         )
-        if fmt == REAL_FORMAT:
-            try:
-                return alt.format()
-            except (ValueError, OverflowError):
-                return fmt  # no `Format` materializes it
         if cur is None or isinstance(fmt, SetFormat):
             return fmt      # a set of values is exact already
         # either may be tighter in any parameter, so meet them
@@ -2580,6 +2609,8 @@ class _FormatInferInstance(Visitor):
     def _visit_expr(self, e: Expr, ctx: None) -> FormatBound:  # type: ignore[override]
         """Dispatch, record in ``by_expr``, and return the inferred format."""
         fmt: FormatBound = super()._visit_expr(e, ctx)
+        if self._ceiling is not None and e in self._ceiling.by_expr:
+            fmt = _meet(fmt, self._ceiling.by_expr[e])
         self.by_expr[e] = fmt
         return fmt
 
@@ -2673,7 +2704,7 @@ class _FormatInferInstance(Visitor):
                 # `_sum_bound` simulates pairwise adds over the element
                 # *format*, which drops the shared grid the summands were
                 # rounded onto.  The store still has it.
-                return self._tighter(e, self._sum_bound(e, arg_fmt))
+                return self._meet_digit_bounds(e, self._sum_bound(e, arg_fmt))
             case AMin() | AMax():
                 # ``min(xs)`` / ``max(xs)`` selects one element of ``xs``
                 # exactly — no rounding.  Result format is the list's
@@ -2689,7 +2720,7 @@ class _FormatInferInstance(Visitor):
                 # resolves: a fixed-point context is unbounded above, so what
                 # limits the result is the operand's own reach relative to the
                 # position.
-                return self._tighter(
+                return self._meet_digit_bounds(
                     e, fitted if fitted is not None else self._op_bound(e), arg_fmt,
                 )
             case Abs():
@@ -2829,7 +2860,7 @@ class _FormatInferInstance(Visitor):
                     e, exact_binop(lhs, rhs, op, cap=self._set_format_threshold),
                 )
                 if fitted is not None:
-                    return self._tighter(e, fitted)
+                    return self._meet_digit_bounds(e, fitted)
             case Mul():
                 fitted = self._bound_if_fits(
                     e, exact_binop(lhs, rhs, operator.mul, cap=self._set_format_threshold),
@@ -3017,6 +3048,7 @@ class _FormatInferInstance(Visitor):
             range_set_threshold=self._range_set_threshold,
             set_format_threshold=self._set_format_threshold,
             digit_bound=self._callee_digit_bound(e),
+            ceiling=self._ceiling.by_call.get(e) if self._ceiling is not None else None,
         ).analyze()
 
     # Comparison: produces a bool, so no numeric format
@@ -3435,6 +3467,10 @@ class FormatInfer:
             print(d.name, '->', fmt)
     """
 
+    REFINE_ROUND_LIMIT = 8
+    """Rounds with digit bounds :meth:`analyze` runs at most.  Each is sound,
+    so stopping early only costs precision."""
+
     DEFAULT_LOOP_ITER_LIMIT = 10
     """
     Default number of body+join iterations a loop fixpoint runs before
@@ -3546,8 +3582,9 @@ class FormatInfer:
                 growth of repeated set operations.
             use_digit_bounds:
                 Run digit-bound inference alongside, and tighten each format
-                with what it proves.  *digit_bound_params* is ignored without
-                it.
+                with what it proves, round after round until neither learns
+                anything more (at most :attr:`REFINE_ROUND_LIMIT`).
+                *digit_bound_params* is ignored without it.
             digit_bound_params:
                 A caller's constraint store and the terms it bound *func*'s
                 parameters to; see :class:`DigitBoundParams`.
@@ -3587,7 +3624,9 @@ class FormatInfer:
             array_size=array_size,
         )
 
-        def pass_(digit_bound: DigitBoundAnalysis | None) -> FormatAnalysis:
+        def pass_(
+            digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
+        ) -> FormatAnalysis:
             return _FormatInferInstance(
                 func,
                 pre=pre,
@@ -3597,14 +3636,18 @@ class FormatInfer:
                 range_set_threshold=range_set_threshold,
                 set_format_threshold=set_format_threshold,
                 digit_bound=digit_bound,
+                ceiling=ceiling,
             ).analyze()
 
-        # A reduced product: the second pass seeds digit-bound inference
-        # from the ranges the first derived and consumes the precisions it
-        # derives.  The first is sound alone, and supplies exactly the seeds
-        # digit-bound inference never tightens, so the split costs nothing.
+        # each round meets the last one's formats and the digit bounds, then
+        # hands its own back (`refine`)
         first = pass_(None)
         if not use_digit_bounds:
             return first
-        return pass_(DigitBoundInfer.analyze(
-            func, first, digit_bound_params, value_classes))
+        db = DigitBoundInfer.analyze(func, first, digit_bound_params, value_classes)
+        cur = pass_(db, first)
+        for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
+            if not db.refine(cur):
+                break
+            cur = pass_(db, cur)
+        return cur
