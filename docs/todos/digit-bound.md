@@ -1,7 +1,8 @@
 # Digit-bound inference
 
 Relational bounds on the precision of a value rounded at a run-time position
-(`fpy2/analysis/digit_bound/`), read by format inference as a reduced product.
+(`fpy2/analysis/digit_bound/`), read by format inference as a reduced product
+iterated to a fixpoint (section 7).
 This document is the contract: each rule states its **obligation**, what must
 hold of every execution for the constraint it adds to be valid.  A rule the
 code applies with no obligation here is a bug in this document.
@@ -124,11 +125,12 @@ unit (float: `X + 1` while `n - 1 <= 2^(p - 2)`, `max(X + 2, expmin + 1 +
 ceil(log2 n))` with subnormals, else none).  `lsb(y) >= min(lsb(xs))`, and the
 context's floor where `n >= 2`.
 
-**Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`, `val`'s range
--- bound the *finite* values the format admits, where the site runs: an upper
-bound under the term's `high` where the format admits a non-finite value, a
-lower one under its `low` where it may be `-inf`, and both under the literals
-of the arms around the site.  One function states every format bound.
+**Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`,
+`val`'s range -- bound the *finite* values the format admits, where the site
+runs: an upper bound under the term's `high`, a value's lower one under its
+`low`, both implied by `finite(v)` where format inference proves `v` finite,
+and both under the literals of the arms around the site.  One function states
+every format bound, and each later round restates it (section 7).
 
 Obligation: each row is a theorem of the operation for every exact or virtual
 assignment; the guards cover exactly where it is not.
@@ -211,8 +213,9 @@ share a copy.  Obligation: the copy's point is the index read (section 6).
   comprehension whose element has one zero path), the merge states the
   non-zero arm's bound below; the else arm proves a single-atom test's value
   non-zero.  An arm reached only where some `d` is not finite is dropped under
-  `high(d)`.  An arm with no finite non-zero value (`x * 0`) has no digits and
-  is dropped, under `high(phi)` where it may not be finite.
+  `high(d)`.  Where format inference proves an arm has no finite non-zero
+  value (`nodigits(A)`, `zero(A)` for an `if` expression), the other arm alone
+  bounds the phi, under `high(phi)` unless `finite(A)` too.
 - **A `for` loop** is one generic iteration.  A carried scalar's phi joins the
   pre-loop value with the body's at a copy over the loop, the iteration
   before; past the loop it is the pre-loop value or a copy at the last
@@ -226,7 +229,10 @@ The callee is instantiated at the call site: its variables vary with the
 site's binders plus its own; its parameters share the arguments' terms and
 element spaces.  A call's result is the value of the return that ran: each
 return's terms copied at a witness over the callee's binders, joined.  A return
-that cannot produce a finite value is dropped under the result's `high`.  A
+that format inference proves produces no finite value (`nofinite(r)`) is
+skipped under the result's `high`: each return stands in by a term no further
+out than its own, and short of the result's under `nofinite(r)`, so one `max`
+over the stand-ins skips every such return.  A
 callee analyzed once for several sites holds at another only where that
 site's arguments satisfy what it assumed.
 
@@ -237,7 +243,14 @@ site's arguments satisfy what it assumed.
 `A(y)`: `low(msb y)` and `high(msb y)` (the instance is finite and non-zero),
 what each `with` around `y` establishes, the literals of the arms around it,
 the definitions value-class inference proves finite there, what its call
-sites assume, and what follows by the implications.
+sites assume, every literal established (section 7), and what follows by the
+implications.
+
+An answer is cached with its **epoch**, which begins at the first query after
+anything is stated.  Within one it is exact.  After, since statements only
+narrow, a maximum is still an upper bound -- the next search starts from it,
+and one check confirms it where it still holds -- and a refutation is still
+one.
 
 **Theorem.**  For any execution on inputs in their declared formats and any
 instance `y[i]` of a rounding with a finite non-zero value, if format
@@ -249,7 +262,9 @@ A summary is one set of variables, its **representative**; a copy (an element
 read, a witness) is another, renaming the variables -- and literals -- whose
 signature meets a moved class, with every constraint over them replayed.
 A literal of a variable that moves renames with it; the variable is copied
-where the literal is met first.
+where the literal is met first, with its implications but not its
+constraints: a literal is a free Boolean, which nothing about the variable's
+value bears on.
 
 **Lemma (copies).**  For any execution in the concretization and each copy at
 the point its key denotes, the exact or virtual assignment there satisfies
@@ -258,6 +273,32 @@ assignment.  A copy renames exactly the variables varying with the moved
 classes; two copies sharing a key share a point; by the invariant, moving a
 class moves one index.  Renaming fewer is unsound; renaming more is safe only
 for a copy no other read shares.
+
+## 7. The product with format inference
+
+Format inference reads the store's bounds, and the store reads format
+inference's formats, in three ways:
+
+| read | role | how it enters |
+|---|---|---|
+| `logb`'s and the integer range | a bound on a term | a **format-bound site**, restated each round |
+| finite, no digits, no finite value, zero, an integer exact under its context | which constraints apply | a **fact literal**, guarding the stronger constraint beside the always-sound one |
+| constants, whether an integer range is known, which arms share index spaces, which calls are walked | which terms and spaces exist | read once, from format inference's first round, which the store does not influence |
+
+So the walk emits one system whatever format inference later proves.  A fact
+literal is **established** where a format proves it: it holds everywhere, the
+solver states it as a fact, and a constraint stated after drops it from its
+guard.
+
+**Rounds.**  The walk runs once, after format inference's first pass.  Each
+later pass meets every bound with the previous pass's and with the store's,
+then `refine` restates every site from its formats: a format bound strictly
+tighter than the last stated, a fact newly proved.  The passes stop when
+`refine` adds nothing, or after `FormatInfer.REFINE_ROUND_LIMIT`.
+
+Obligation: each pass's formats contain every value, so each restated bound
+and fact is true; the meet keeps the passes descending, so every pass is a
+sound place to stop.
 
 ## Status
 

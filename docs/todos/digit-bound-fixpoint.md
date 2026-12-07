@@ -688,6 +688,27 @@ Tests: `DB_TESTS` and the Phase 9 consumer set.
 
 ### After the last phase
 
+**Final measurement, done.**  Exported trees, back to back, on power; models
+of all three identical (112 each).
+
+| commit | backend | gen s | solver s | stores | constraints | queries | checks |
+|---|---|---|---|---|---|---|---|
+| `ee6be277` (Phase 1) | cpp | 173.6 | 69.2 | 168 | 258,915 | 2,388 | 32,422 |
+| `ee6be277` (Phase 1) | triton | 388.7 | 141.7 | 1,623 | 383,053 | 8,132 | 184,427 |
+| `18c4be13` (Phase 2) | cpp | 162.0 | 62.5 | 168 | 258,915 | 2,388 | 32,444 |
+| `18c4be13` (Phase 2) | triton | 215.1 | 36.3 | 56 | 93,628 | 846 | 49,694 |
+| `412c84e4` (final) | cpp | 230.6 | 97.2 | 168 | 350,537 | 4,468 | 44,954 |
+| `412c84e4` (final) | triton | 231.5 | 41.8 | 56 | 125,416 | 1,591 | 54,225 |
+
+Phase 1 and 2 run the same C++ code and differ by 7%: the noise.  The
+refactor itself (Phase 2 to final): C++ generation +42%, solver +56%;
+Triton +8%, +15%.  With Phase 2, Triton generation is 40% under the
+baseline, C++ 33% over.  The C++ cost: the second round (154 of 180 runs),
+5b's guarded joins (+24% constraints) and their replay.  Measured levers:
+per-component change tracking (about 5% of C++ generation) and z3's
+low-level API (deferred; building solvers is about 17% of a design).
+
+
 - Final measurement: Phase 1's commit (`ee6be277`, the baseline), Phase 2's
   (Triton's `Specialize` change alone) and the last, each from an exported
   tree, run back to back on power with `compile_times.py -j 4`; models of

@@ -17,6 +17,12 @@ Analysis pipeline
    context; for variables it is propagated from the expression they are bound
    to; at control-flow merge points (``if``/``while``/``for`` phi nodes) formats
    are joined.
+3. **Digit-bound inference** (with ``use_digit_bounds``) — relational bounds
+   on exponents (:mod:`fpy2.analysis.digit_bound`), with which format
+   inference forms a reduced product iterated to a fixpoint: each later pass
+   meets its formats with the previous pass's and with the digit bounds, and
+   hands them back, until neither learns more
+   (``docs/todos/digit-bound.md``, section 7).
 
 Format lattice
 --------------
