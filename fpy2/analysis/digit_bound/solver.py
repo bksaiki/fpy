@@ -323,9 +323,9 @@ class _ComponentSolver[S]:
         raise NotImplementedError
 
     def _check(
-        self, into: S, lits: tuple[int, ...], bound: tuple[Term, int] | None = None,
+        self, into: S, literals: tuple[int, ...], bound: tuple[Term, int] | None = None,
     ) -> Status:
-        """Is what *into* holds satisfiable where the literals *lits* hold,
+        """Is what *into* holds satisfiable where the literals *literals* hold,
         and, given *bound* ``(t, k)``, where ``t >= k``?"""
         raise NotImplementedError
 
@@ -505,19 +505,19 @@ class _ComponentSolver[S]:
         return status
 
     def _status(
-        self, into: S, lits: tuple[int, ...], bound: tuple[Term, int] | None = None,
+        self, into: S, literals: tuple[int, ...], bound: tuple[Term, int] | None = None,
     ) -> Status:
-        return self._record(self._check(into, lits, bound))
+        return self._record(self._check(into, literals, bound))
 
     def _reaches(
-        self, solver: S, objective: Term, k: int, lits: tuple[int, ...],
+        self, solver: S, objective: Term, k: int, literals: tuple[int, ...],
     ) -> bool:
         """Can the objective reach *k*?
 
         An undecided check reads as ``True``, which widens the bracket and
         so the answer -- the direction a backend that cannot answer must
         fail in."""
-        return self._status(solver, lits, (objective, k)) is not Status.UNSAT
+        return self._status(solver, literals, (objective, k)) is not Status.UNSAT
 
     def _ceiling(self, objective: Term) -> int:
         """How far a bound on *objective* can reach: the constants either
@@ -528,7 +528,7 @@ class _ComponentSolver[S]:
         return (self._span + abs(objective.const)) * scale
 
     def _bisect(
-        self, solver: S, objective: Term, lits: tuple[int, ...], above: int | None = None,
+        self, solver: S, objective: Term, literals: tuple[int, ...], above: int | None = None,
     ) -> int | float:
         """The maximum by refutation: ``max >= k`` is one satisfiability
         question, and monotone in *k*, so a bracket and a bisection inside it
@@ -546,7 +546,7 @@ class _ComponentSolver[S]:
         a genuine upper bound, so the answer is never below the true maximum.
         """
 
-        status = self._status(solver, lits)
+        status = self._status(solver, literals)
         if status is Status.UNSAT:
             return -math.inf
         if status is not Status.SAT:
@@ -560,14 +560,14 @@ class _ComponentSolver[S]:
         lo = found if found is not None else 0
 
         if above is not None and above >= lo:
-            if self._reaches(solver, objective, above, lits):
+            if self._reaches(solver, objective, above, literals):
                 self.stats.confirmed += 1
                 return above
             hi = above
         else:
             # widen upward by doubling the gap until the objective cannot reach
             step, hi = 1, lo + 1
-            while self._reaches(solver, objective, hi, lits):
+            while self._reaches(solver, objective, hi, literals):
                 lo, step = hi, step * 2
                 hi = lo + step
                 if lo > ceiling:
@@ -576,7 +576,7 @@ class _ComponentSolver[S]:
         # invariant: reaches(lo), not reaches(hi); the maximum is in [lo, hi)
         while hi - lo > 1:
             mid = lo + (hi - lo) // 2
-            if self._reaches(solver, objective, mid, lits):
+            if self._reaches(solver, objective, mid, literals):
                 lo = mid
             else:
                 hi = mid

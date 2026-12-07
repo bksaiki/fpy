@@ -1852,22 +1852,22 @@ class FormatAnalysis:
     # Declared as a protocol there, satisfied structurally here, so neither
     # module imports the other's analysis.
 
-    def logb_range(self, of: Expr | Definition) -> tuple[int | None, int | None]:
-        """``logb``'s least and greatest value over *of*'s format."""
-        return _logb_range(self._bound(of))
+    def logb_range(self, loc: Expr | Definition) -> tuple[int | None, int | None]:
+        """``logb``'s least and greatest value over *loc*'s format."""
+        return _logb_range(self._bound(loc))
 
-    def has_finite(self, of: Expr | Definition) -> bool:
-        """Does *of*'s format hold any finite value?"""
-        return _has_finite(self._bound(of))
+    def has_finite(self, loc: Expr | Definition) -> bool:
+        """Does *loc*'s format hold any finite value?"""
+        return _has_finite(self._bound(loc))
 
-    def has_digits(self, of: Expr | Definition) -> bool:
-        """Does *of*'s format hold a finite non-zero value?"""
-        return _has_digits(self._bound(of))
+    def has_digits(self, loc: Expr | Definition) -> bool:
+        """Does *loc*'s format hold a finite non-zero value?"""
+        return _has_digits(self._bound(loc))
 
-    def has_non_finite(self, of: Expr | Definition) -> bool:
-        """Can *of*, or an element of it, be an infinity or NaN?  Yes, where
+    def has_non_finite(self, loc: Expr | Definition) -> bool:
+        """Can *loc*, or an element of it, be an infinity or NaN?  Yes, where
         its format does not say."""
-        fmt = self._bound(of)
+        fmt = self._bound(loc)
         while isinstance(fmt, ListFormat):
             fmt = fmt.elt
         if isinstance(fmt, SetFormat):
@@ -1875,16 +1875,16 @@ class FormatAnalysis:
         af = to_abstract(fmt)
         return af is None or af.has_pos_inf or af.has_neg_inf or af.has_nan
 
-    def int_range(self, of: Expr | Definition) -> tuple[int, int] | None:
-        """*of*'s least and greatest values, when its format holds only
+    def int_range(self, loc: Expr | Definition) -> tuple[int, int] | None:
+        """*loc*'s least and greatest values, when its format holds only
         integers."""
-        fmt = self._bound(of)
+        fmt = self._bound(loc)
         af = to_abstract(fmt)
         return None if af is None else _int_bounds(af)
 
-    def int_value(self, of: Expr | Definition) -> int | None:
-        """*of*'s value, when its format is exactly one integer."""
-        fmt = self._bound(of)
+    def int_value(self, loc: Expr | Definition) -> int | None:
+        """*loc*'s value, when its format is exactly one integer."""
+        fmt = self._bound(loc)
         if not isinstance(fmt, SetFormat) or len(fmt.values) != 1:
             return None
         (v,) = fmt.values
@@ -1894,8 +1894,8 @@ class FormatAnalysis:
         """The sub-analysis for *e*'s callee at this call site."""
         return self.by_call.get(e)
 
-    def _bound(self, of: Expr | Definition) -> FormatBound:
-        return self.by_expr.get(of) if isinstance(of, Expr) else self.by_def.get(of)
+    def _bound(self, loc: Expr | Definition) -> FormatBound:
+        return self.by_expr.get(loc) if isinstance(loc, Expr) else self.by_def.get(loc)
 
 
 #####################################################################
@@ -2591,11 +2591,6 @@ class _FormatInferInstance(Visitor):
             has_nan=specials.has_nan,
             has_neg_zero=specials.has_neg_zero,
         )
-        if fmt == REAL_FORMAT:
-            try:
-                return alt.format()
-            except (ValueError, OverflowError):
-                return fmt  # no `Format` materializes it
         if cur is None or isinstance(fmt, SetFormat):
             return fmt      # a set of values is exact already
         # either may be tighter in any parameter, so meet them

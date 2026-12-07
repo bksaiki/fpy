@@ -35,7 +35,7 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver]):
     _encoded: dict[Term, cvc5.Term]
     """Each term's cvc5 form, built once."""
 
-    _lits: dict[int, cvc5.Term]
+    _literals: dict[int, cvc5.Term]
     """Each guard literal's cvc5 form."""
 
     def __init__(self, timeout_ms: int = 10_000, keep_trace: bool = False):
@@ -43,7 +43,7 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver]):
         self._tm = cvc5.TermManager()
         self._env = {}
         self._encoded = {}
-        self._lits = {}
+        self._literals = {}
 
     def _int(self, k: int) -> cvc5.Term:
         # `mkInteger` takes a C int; its string form takes any integer
@@ -70,11 +70,11 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver]):
         out = self._encoded[term] = self._app(Kind.ADD, parts)
         return out
 
-    def _lit(self, i: int) -> cvc5.Term:
-        lit = self._lits.get(i)
-        if lit is None:
-            lit = self._lits[i] = self._tm.mkConst(self._tm.getBooleanSort(), f'g#{i}')
-        return lit
+    def _literal(self, i: int) -> cvc5.Term:
+        literal = self._literals.get(i)
+        if literal is None:
+            literal = self._literals[i] = self._tm.mkConst(self._tm.getBooleanSort(), f'g#{i}')
+        return literal
 
     def _new(self) -> cvc5.Solver:
         s = cvc5.Solver(self._tm)
@@ -96,18 +96,18 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver]):
             case Rel.LE_MAX:
                 rel = self._app(Kind.OR, [tm.mkTerm(Kind.LEQ, lhs, r) for r in rhs])
         if constraint.guard:
-            guard = self._app(Kind.AND, [self._lit(g) for g in constraint.guard])
+            guard = self._app(Kind.AND, [self._literal(g) for g in constraint.guard])
             rel = tm.mkTerm(Kind.IMPLIES, guard, rel)
         into.assertFormula(rel)
 
     def _encode_literal(self, into: cvc5.Solver, literal: int) -> None:
-        into.assertFormula(self._lit(literal))
+        into.assertFormula(self._literal(literal))
 
     def _check(
-        self, into: cvc5.Solver, lits: tuple[int, ...],
+        self, into: cvc5.Solver, literals: tuple[int, ...],
         bound: tuple[Term, int] | None = None,
     ) -> Status:
-        assumptions = [self._lit(g) for g in lits]
+        assumptions = [self._literal(g) for g in literals]
         if bound is not None:
             t, k = bound
             assumptions.insert(0, self._tm.mkTerm(Kind.GEQ, self._to_cvc5(t), self._int(k)))

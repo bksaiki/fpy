@@ -236,6 +236,8 @@ is Phase 5d's code rerun beside Phase 7, the later phases' time baseline.
 | Phase 8 (warm start) | triton | 190.6 | 29.7 | 56 | 65,832 | 122,186 | 846 | 49,736 | 0 | 2 |
 | Phase 9 (loop) | cpp | 182.4 | 76.6 | 168 | 179,133 | 350,537 | 4,468 | 44,892 | 0 | see Phase 9 |
 | Phase 9 (loop) | triton | 194.4 | 33.9 | 56 | 65,832 | 125,416 | 1,591 | 54,191 | 0 | see Phase 9 |
+| Phase 10 (cleanup) | cpp | 222.7 | 94.9 | 168 | 179,133 | 350,537 | 4,468 | 44,889 | 0 | as Phase 9 |
+| Phase 10 (cleanup) | triton | 248.1 | 45.4 | 56 | 65,832 | 125,416 | 1,591 | 54,173 | 0 | as Phase 9 |
 
 ## Phases
 
@@ -614,6 +616,21 @@ loose one gives the same answer as none.  Record a measurement row.
   re-asked objectives, about 6,100 of 6,200 came back unchanged
   (`confirmed`), at two checks each: nearly all the added checks.  This is
   the epoch item's reopen condition (see "Settled after review").
+- Rounds (passes with digit bounds, by a probe): C++ 24 runs 1, 154 runs 2,
+  2 runs 3; Triton 6 / 51 / 1.
+- Profile of `amd.cdna3.fp8` against Phase 1's commit, on power: +18% in
+  all; solving nearly flat (twice the queries, each check cheaper after
+  5d); the growth is replay in the walk (+0.9 s, 5a-5c's constraints) and
+  the second round (+1.3 s: a pass, its queries, `refine`).
+
+#### Phase 9b - `refine` skips what the store proves (tried, dropped)
+
+A second round looked like the store's own conclusions coming back.  A
+prototype (outside the repository) appended a format bound only where the
+store reaches past it: it skipped 2,189 bounds, but every run that took two
+passes still took two -- each first `refine` appended at least one bound the
+store did not prove -- and the decisions cost 2,560 more queries.  The second
+round is the fixpoint's real cost, not redundant work.
 
 - `_FormatInferInstance(ceiling=...)`: each `_set_def_bound` and each
   expression visit meets its bound with the ceiling's.  A `FormatBound` meet:
@@ -631,6 +648,22 @@ Tests: `DB_TESTS`, plus consumers:
 Record a measurement row; snapshot may tighten.
 
 ### Phase 10 - Delete what the principle makes unnecessary
+
+**Done.**  Where it diverged:
+- `_meet_digit_bounds`'s `REAL_FORMAT` branch was redundant on its own:
+  `_narrowed` meets the top format with the digit bounds' format exactly as
+  it did.
+- `_prec` inlined; `_type_of` narrows by the key's type.
+- The renames go by identifier token (strings and comments untouched),
+  `*name*` references in docstrings with them; the z3 and cvc5 backends'
+  `_lit` / `_lits` became `_literal` / `_literals` too.
+  `partial_eval.py`'s own `_lit` is another class's, left as it is.
+- Building z3 terms through z3's low-level API is deferred: a performance
+  rewrite, not something the principle made unnecessary.  After Phase 9,
+  building component solvers is about 17% of a profiled `amd.cdna3.fp8`.
+- Models and every count identical to Phase 9's.  Seconds ran 22-28%
+  higher with no change in work, on power: run-to-run noise beyond the 10%
+  measured earlier, which the final back-to-back measurement controls for.
 
 Each candidate is removed only if the snapshot is unchanged without it:
 
@@ -692,7 +725,12 @@ None.
   costs one confirming check even where no new constraint touched its
   component; per-component versions would skip it, at the price of a second
   union-find or a solver protocol change.  Reopen if Phase 9's measurements
-  show `confirmed` checks a significant share of solver time.
+  show `confirmed` checks a significant share of solver time.  Measured after
+  Phase 9 (a probe): of the points asked again in a later round, 49% (C++)
+  and 46% (Triton) sit in a component nothing touched since, at two checks
+  each -- 13% of C++'s checks and 3% of Triton's, about 5% of C++
+  generation.  Kept by epoch; revisit if the final measurement shows Phase
+  9's cost matters.
 - **No batched solve.**  Maximizing every point in one optimization returns
   one solution, not each point's maximum; box optimization is N
   optimizations (`Optimize`, 2-3x slower than bisection); points differ in

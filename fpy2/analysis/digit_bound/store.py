@@ -133,7 +133,7 @@ class DigitBoundStore:
         self,
         moved: set[Key],
         subst: dict[int, Term],
-        lits: dict[int, int],
+        literals: dict[int, int],
         done: set[int],
         through_literal: set[int],
         tag: str,
@@ -149,7 +149,7 @@ class DigitBoundStore:
         own copies is skipped: it already holds pointwise, and replaying it
         would copy the copy.  A literal is renamed with its variable -- copied
         where its literal is met first -- or, where it varies with a class in
-        *moved*, to a fresh one kept in *lits*.  Skipping only weakens.
+        *moved*, to a fresh one kept in *literals*.  Skipping only weakens.
 
         A variable met only through a literal is copied, and its implications
         replayed, but not its constraints: a literal is a free Boolean, which
@@ -183,22 +183,22 @@ class DigitBoundStore:
                 through_literal.remove(v.index)
                 frontier.append(v.index)
 
-        def rename(lit: int) -> int:
-            owner = self._owner.get(lit)
+        def rename(literal: int) -> int:
+            owner = self._owner.get(literal)
             if owner is not None:
                 v, high = owner
                 if not moves(v):
-                    return lit
+                    return literal
                 # the variable moves, so the copy reaches it through its literal
                 copy(self._vars[v], by_literal=True)
                 (new, _), = subst[v].coeffs
                 return self._own_literal(new.index, high)
-            keys = self._lit_keys.get(lit, frozenset())
+            keys = self._lit_keys.get(literal, frozenset())
             if not any(self.spaces.find(k) in moved for k in keys):
-                return lit
-            if lit not in lits:
-                lits[lit] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
-            return lits[lit]
+                return literal
+            if literal not in literals:
+                literals[literal] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
+            return literals[literal]
 
         while frontier or implied_only:
             v0 = frontier.pop() if frontier else implied_only.pop()
@@ -238,12 +238,12 @@ class DigitBoundStore:
 
     def _own_literal(self, v: int, high: bool) -> int:
         """Variable *v*'s `high` literal, or its "not `-inf`" one."""
-        lit = self._own.get((v, high))
-        if lit is None:
+        literal = self._own.get((v, high))
+        if literal is None:
             self._n_lits += 1
-            lit = self._own[v, high] = self._n_lits
-            self._owner[lit] = (v, high)
-        return lit
+            literal = self._own[v, high] = self._n_lits
+            self._owner[literal] = (v, high)
+        return literal
 
     def not_neg_inf(self, t: Term) -> tuple[int, ...]:
         """The literals saying *t* is not `-inf`, one per variable: its "not
@@ -278,8 +278,8 @@ class DigitBoundStore:
         self._implications.append(rule)
         for a in ps:
             self._premised.setdefault(a, []).append(k)
-        for lit in (*ps, b):
-            owner = self._owner.get(lit)
+        for literal in (*ps, b):
+            owner = self._owner.get(literal)
             if owner is not None:
                 self._imp_naming.setdefault(owner[0], []).append(k)
         if ps <= self._holding:
@@ -467,7 +467,7 @@ class DigitBoundStore:
         That is below what a :class:`Format` admits, so a caller
         materializing one has to handle it.
         """
-        return self._prec(value, grid, (), assuming)[0]
+        return max(self.maximum(value - _as_term(grid) + 1, assuming), 0)
 
     def digit_bounds(
         self, msb: Term, lsb: Term, assuming: frozenset[int] = frozenset(),
@@ -478,16 +478,9 @@ class DigitBoundStore:
         Asked as one query: a backend that optimizes answers all
         three in one search; the default bisects each in turn.
         """
-        prec, (neg_exp, mag) = self._prec(msb, lsb, (-lsb, msb), assuming)
-        return prec, -neg_exp, mag
-
-    def _prec(
-        self, value: Term, grid: Term | int, also: Sequence[Term],
-        assuming: frozenset[int],
-    ) -> tuple[int | float, list[int | float]]:
-        """:meth:`prec`, and the maximum of each of *also*, asked as one query."""
-        digits, *rest = self.maximums([value - _as_term(grid) + 1, *also], assuming)
-        return max(digits, 0), rest
+        # the finest digit position is the least `lsb`: minus the greatest `-lsb`
+        digits, neg_exp, mag = self.maximums([msb - lsb + 1, -lsb, msb], assuming)
+        return max(digits, 0), -neg_exp, mag
 
 
 def _as_term(x: Term | int) -> Term:

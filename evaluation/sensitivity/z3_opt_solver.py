@@ -37,8 +37,8 @@ class Z3OptSolver(Z3Solver):
             # one search answers the whole query, so one optimizer holds
             # every objective's component
             # its optimizers do not state held literals, so it passes them
-            lits = tuple(sorted(assuming & self._guards.get(self._root(named), set())))
-            return self._maxima(self._optimizer(named), objectives, lits)
+            literals = tuple(sorted(assuming & self._guards.get(self._root(named), set())))
+            return self._maxima(self._optimizer(named), objectives, literals)
 
     def _optimizer(self, named: set[int]) -> z3.Optimize:
         root = self._root(named)
@@ -58,12 +58,12 @@ class Z3OptSolver(Z3Solver):
         return opt
 
     def _maxima(
-        self, opt: z3.Optimize, objectives: Sequence[Term], lits: tuple[int, ...],
+        self, opt: z3.Optimize, objectives: Sequence[Term], literals: tuple[int, ...],
     ) -> list[int | float]:
         opt.push()
         try:
             handles = [opt.maximize(self._to_z3(t)) for t in objectives]
-            status = self._record(self._status_of(opt.check(*[self._lit(g) for g in lits])))
+            status = self._record(self._status_of(opt.check(*[self._literal(g) for g in literals])))
             if status is Status.UNSAT:
                 return [-math.inf] * len(objectives)
             if status is not Status.SAT:
