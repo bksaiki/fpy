@@ -1242,32 +1242,88 @@ class TestEpochs:
 
 class TestAWarmStart:
     """A stale answer still bounds its term: an exact one is confirmed in
-    one more check; a loose one gives the answer no bound would."""
+    one check; a loose one gives the answer no bound would."""
 
     @staticmethod
     def _store():
+        # `x <= 5`, which propagation alone puts at 10
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x, y = s.var('x'), s.var('y')
+        s.le(x + y, 10)
+        s.le(x, y)
+        s.ge(x, 0)
+        s.ge(y, 0)
+        return s, x, y, solver
+
+    def test_an_exact_one_costs_one_check(self):
+        s, x, _, solver = self._store()
+        assert s.maximum(x) == 5
+        s.ge(x, 1)
+        checks = solver.stats.checks
+        assert s.maximum(x) == 5
+        assert solver.stats.checks - checks == 1
+        assert solver.stats.confirmed == 1
+
+    def test_a_loose_one_gives_the_same_answer(self):
+        s, x, y, solver = self._store()
+        assert s.maximum(x) == 5
+        s.le(x + y, 6)
+        assert s.maximum(x) == 3
+        assert solver.stats.confirmed == 0
+
+
+class TestPropagatedBounds:
+    """A search starts from the bound propagation gives its objective."""
+
+    def test_an_exact_bound_costs_one_check(self):
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x, y = s.var('x'), s.var('y')
+        s.le(x, 10)
+        s.le(y, x - 2)
+        assert s.maximum(y) == 8
+        assert solver.stats.checks == 1
+        assert solver.stats.confirmed == 1
+
+    def test_a_refutation_past_the_bound_costs_none(self):
         solver = Z3Solver()
         s = DigitBoundStore(solver)
         x = s.var('x')
         s.le(x, 10)
+        assert not s.reaches([(x, 11)])
+        assert solver.stats.checks == 0
+
+    def test_a_guarded_constraint_binds_where_its_literal_holds(self):
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x, y = s.var('x'), s.var('y')
+        s.le(x, 10)
+        s.le(y, x)
+        g = s.literal()
+        s.le(x, 3, guard=(g,))
+        assert s.maximum(y) == 10
+        assert s.maximum(y, frozenset({g})) == 3
+        s.establish(g)
+        assert s.maximum(y) == 3
+        assert solver.stats.confirmed == 3
+
+    def test_an_unbounded_objective_costs_two_checks(self):
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x, y = s.var('x'), s.var('y')
         s.ge(x, 0)
-        return s, x, solver
+        s.le(y, 2 ** 400)   # a far ceiling
+        assert s.maximum(x) == math.inf
+        assert solver.stats.checks == 2
 
-    def test_an_exact_one_costs_two_checks(self):
-        s, x, solver = self._store()
-        assert s.maximum(x) == 10
-        s.ge(x, 1)
-        checks = solver.stats.checks
-        assert s.maximum(x) == 10
-        assert solver.stats.checks - checks <= 2
-        assert solver.stats.confirmed == 1
-
-    def test_a_loose_one_gives_the_same_answer(self):
-        s, x, solver = self._store()
-        assert s.maximum(x) == 10
-        s.le(x, 7)
-        assert s.maximum(x) == 7
-        assert solver.stats.confirmed == 0
+    def test_an_unsatisfiable_cycle_stops(self):
+        s = DigitBoundStore(Z3Solver())
+        x, y = s.var('x'), s.var('y')
+        s.le(x, 100)
+        s.le(y, x - 1)
+        s.le(x, y - 1)
+        assert s.maximum(x) == -math.inf
 
 
 @fp.fpy(ctx=fp.REAL)

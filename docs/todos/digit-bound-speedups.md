@@ -1,7 +1,6 @@
 # Digit-bound inference: speedups
 
-Implementation plan.  Phases 1 and 2 are settled; Phase 3 measures and decides
-what follows.  One phase per commit.
+Implementation plan.  Phases 1-4 are done.  One phase per commit.
 
 Format inference and digit-bound inference form a reduced product iterated to
 a fixpoint (`digit-bound.md`, section 7).  The plan that built it, with every
@@ -184,15 +183,87 @@ Measure; record a row below.
 
 ### Phase 3 - Measure and decide
 
-Back to back: `e179b2a5`, Phase 1, Phase 2.  Profile one C++ design.  Then
-decide each remaining candidate by the open item below -- a new phase here,
-or a line under "Not planned":
+Done: measured below; profiled; found a proxy for solver-bound programs.
 
-- **z3's low-level API for building terms** (`Z3Solver._to_z3`, `_encode`):
-  building component solvers was about 17% of a design.
-- **Per-component change tracking**: of the points a later round asks
-  again, 49% (C++) and 46% (Triton) sat in a component nothing touched since
-  -- 13% of C++'s checks, about 5% of its generation.
+**Where C++ generation goes** (all designs, Phase 2, each pass's own time):
+solver queries 24%, partial evaluation ~24% (its interpreter compiles a
+Python function per folded constant), reaching definitions 11%, digit-bound
+constraint generation 6%.  Triton: partial evaluation 19%, solver 17%,
+`TypeInfer` 13% (69,781 runs).  Only the solver belongs to this plan (see
+"Not planned").
+
+**Solver-bound programs.**  Closed-source examples on v0.3.1 (`ee6be277` plus
+cleanup) spend 90% of generation in the solver; no design here comes close.
+The proxy: `amd.cdna2.bf16_1k`'s tree sum unrolls with `L`, so scaling it
+(`replace(CATALOG[...], L=n, k=n)`, built by `generator.build`) grows one
+component, and solver time grows about quadratically:
+
+| L | gen s | solver s | share | constraints | checks | ms per check |
+|---|---|---|---|---|---|---|
+| 4 | 2.2 | 0.9 | 41% | 1,874 | 352 | 2.5 |
+| 16 | 20.6 | 11.4 | 55% | 7,130 | 1,364 | 8.3 |
+| 32 | 75.4 | 46.8 | 62% | 14,138 | 2,708 | 17 |
+| 64 | 314.1 | 212.4 | 68% | 28,154 | 5,398 | 39 |
+
+At L=16 one component holds 6,358 of the constraints and nearly every
+check.  An objective costs 9.1 checks on average: from the first model's
+value (about 0) the search doubles up to past the answer, then bisects back
+(277 takes 18).  A SAT check's model sits at the asked bound (64 of 838 are
+above it), so jumping ahead from models gains little.  Checks are 7.0 of the 11.4
+solver seconds; the rest (encoding, reading models) is not yet broken down.
+
+**Probe C: bounds propagation.**  Interval propagation over the constraints a
+query sees (guards held or assumed; `LE_MAX` bounds its left side by the
+largest right side) gives a sound upper bound for every variable at once.
+Against the solver's maxima, on the constraints stated when each query ran:
+
+| design | objectives | exact | above (by) | checks per objective |
+|---|---|---|---|---|
+| cdna2, L=16 | 150 | 134 | 16 (253) | 9.1 |
+| `amd.cdna3.fp8` | 258 | 234 | 24 (140-681) | 3.4 |
+| `amd.cdna2.f16` | 48 | 39 | 9 (58-253) | 5.5 |
+| `nv.blackwell.nvfp4` | 74 | 68 | 6 (1-255) | 3.1 |
+
+None below.  Converges in 2-7 rounds.  An exact bound settles its objective
+in one check (`_bisect`'s `above` path); at L=16 that is about 300 checks
+instead of 1,364.  The probe's propagation, in plain Python over every
+constraint per assumption set, took 1.5 s there: the real one must be
+per component and incremental.
+
+### Phase 4 - Propagated bounds start the search
+
+Done.  `_Bounds` (`solver.py`) keeps interval bounds per variable over the
+constraints whose literals are all held; the rest wait on one literal not
+held, and `establish` adds them.  The store only appends and facts are only
+established, so the bounds only tighten: each addition propagates from the
+current bounds.  A query with assumed literals layers their constraints over
+the bounds (`_Bounds.under`, cached per literal set until the next
+statement).  `maximize` passes the lower of the propagated bound and a stale
+maximum as `above`, which `_bisect` now checks first: an exact one costs one
+check.  `reaches` refutes past the propagated bound without a check.
+
+- **Sound**: every propagation step is a deduction from constraints that
+  hold, so stopping anywhere leaves sound bounds; `_REVISIONS` stops a cycle
+  no solution satisfies, which tightens forever.
+- **The ceiling, checked once.**  Where propagation gives no finite bound,
+  `_bisect` asks whether the objective passes `_ceiling` before doubling.
+  The ceiling sums every constant in the store (about 2^420 on Triton
+  designs), so an unbounded objective doubled for ~420 checks; it now takes
+  one.  Answers unchanged: past the ceiling was already `inf`.
+- **Models identical** on the suite.
+- **Model reads.**  `_bisect` reads the first model's value (`into.model()`,
+  ~20 ms on the proxy's component; `eval` is negligible).  A confirmed bound
+  reads none: at L=16, 150 reads (2.9 s) -> 16 (0.3 s).
+- Propagation is about 22% of solver time on `amd.cdna3.fp8` (C++).  An
+  objective whose bound is loose (8-10% of them) still bisects from it:
+  `amd.cdna3.fp8` 22 objectives, 217 checks.
+
+Proxy (`amd.cdna2.bf16_1k` scaled):
+
+| L | checks | solver s | gen s |
+|---|---|---|---|
+| 16 | 1,364 -> 294 | 10.0 -> 2.8 | 18.8 -> 11.8 |
+| 32 | 2,708 -> 582 | 44.2 -> 9.9 | 71.5 -> 37.7 |
 
 ### Measurements
 
@@ -205,10 +276,20 @@ or a line under "Not planned":
 | Phase 2 | cpp | 102.5 | 26.9 | 56 | 121,707 | 1,592 | 14,815 |
 | Phase 2 | triton | 175.2 | 31.7 | 56 | 117,126 | 1,591 | 54,325 |
 
+A later session, on battery (same commit, 152 s against 102.5 s):
+
+| after | backend | gen s | solver s | stores | constraints | queries | checks |
+|---|---|---|---|---|---|---|---|
+| Phase 2 | cpp | 152.2 | 41.2 | 56 | 121,707 | 1,592 | 14,755 |
+| Phase 2 | triton | 239.7 | 44.4 | 56 | 117,126 | 1,591 | 54,325 |
+| Phase 4 | cpp | 147.0 | 32.9 | 56 | 121,707 | 1,592 | 7,165 |
+| Phase 4 | triton | 234.2 | 30.0 | 56 | 117,126 | 1,591 | 7,744 |
+
 ### After the last phase
 
 - Design docs: `digit-bound.md` -- section 4's format bounds and section 7
-  (a fact's constraints are stated once it is established).
+  (a fact's constraints are stated once it is established); the solver's
+  search (Phase 4: propagated bounds start it, the ceiling is checked once).
 - Full suites and lint, once:
 
       .venv/bin/python -m pytest -n 8 tests/unit
@@ -218,6 +299,22 @@ or a line under "Not planned":
 
 ## Open items
 
+### The closed-source report
+
+On v0.3.1: 831 s of compilation, 433.8 s in z3's `check()` (37,000 calls,
+11.7 ms each, for 9,858 maximizations) and 333.7 s reading models (one per
+maximization, ~34 ms).  Phase 4 targets both.  Asked for: the same counts
+on this branch, with `confirmed`.
+
+### Starting a search without a model
+
+Where an objective's propagated bound is loose or missing, `_bisect` still
+reads a model for a value it attains.  Every solution puts the objective at
+or above its propagated lower bound, so once the system is satisfiable that
+bound starts the bracket too, without a model; a model is needed only where
+it is `-inf`.  The cost: a wider bracket, a few more checks against one
+model read.  Decide after the report above.
+
 ### When is a remaining candidate worth a phase?
 
 Phase 3's decision rule.  Below the 10% run-to-run noise a gain cannot be
@@ -226,6 +323,19 @@ probe shows at least 10% of C++ or Triton generation; otherwise it goes under
 "Not planned" with its number.
 
 ## Not planned
+
+- **Partial evaluation, `TypeInfer`, reaching definitions: the next
+  branch.**  Not digit-bound work.  Partial evaluation folds each constant by
+  compiling and running a Python function (108k evaluations, 18.5 s of C++
+  generation, of 21 distinct folds on two designs) and reruns on unchanged
+  functions (3,381 runs, 2,201 functions; `ContextUse.analyze` 2,039 of
+  them, from `DeadCodeEliminate`'s loop, `ArraySizeInfer._is_exact`,
+  `RescaleFixed`).  Fold by the interpreter's operator tables instead, and
+  pass the analyses through.
+- **z3's low-level API for building terms**: about 4-5% of a design, below
+  the 10% rule.
+- **Per-component change tracking**: about 5% of C++ generation, below the
+  10% rule; Phase 4's confirmations make a re-asked point one check anyway.
 
 - **`refine` skipping bounds the store already proves.**  It skipped 2,189
   bounds, but every run that took two passes still did -- each first

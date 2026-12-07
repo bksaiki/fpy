@@ -178,7 +178,7 @@ class TestStatistics:
         x = s.var('x')
         s.le(x, 3)
         checks = _checks(solver)
-        assert not s.reaches([(x, 4)])
+        assert s.reaches([(x, 3)])
         assert solver.stats.queries == 1
         assert len(checks) == 1
 
