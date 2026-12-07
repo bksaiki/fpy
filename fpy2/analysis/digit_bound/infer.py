@@ -135,6 +135,9 @@ class _IndexSet:
     """The literals renamed onto it that no variable owns."""
     done: set[int] = field(default_factory=set)
     """The constraints replayed onto it."""
+    through_literal: set[int] = field(default_factory=set)
+    """The variables copied onto it only through a literal (see
+    :meth:`DigitBoundStore.instance`)."""
     minted: int = 0
     """How many of :attr:`subst`'s copies have their index spaces."""
 
@@ -149,16 +152,41 @@ class _Reading(Enum):
     INT_RANGE = auto()
     """The term is within the integer range."""
 
-    def read(self, view: 'FormatView', of: 'Expr | Definition') -> tuple[int | None, int | None]:
+    def read(self, view: 'FormatView', loc: 'Expr | Definition') -> tuple[int | None, int | None]:
         match self:
             case _Reading.LOGB_ABOVE:
-                return None, view.logb_range(of)[1]
+                return None, view.logb_range(loc)[1]
             case _Reading.LOGB_BELOW:
-                return view.logb_range(of)[0], None
+                return view.logb_range(loc)[0], None
             case _Reading.INT_RANGE:
-                return view.int_range(of) or (None, None)
+                return view.int_range(loc) or (None, None)
             case _:
                 raise RuntimeError(f'unreachable: {self}')
+
+
+class _Fact(Enum):
+    """A fact about a format, which a literal stands for."""
+
+    FINITE = auto()
+    """Every value is finite."""
+
+    def holds(self, view: 'FormatView', loc: 'Expr | Definition') -> bool:
+        match self:
+            case _Fact.FINITE:
+                return not view.has_non_finite(loc)
+            case _:
+                raise RuntimeError(f'unreachable: {self}')
+
+
+@dataclass(frozen=True)
+class _FactSite:
+    """A literal standing for a fact about *loc*'s format: established once a
+    view :meth:`DigitBoundAnalysis.refine` is given proves it.  It has no
+    binder keys, since the fact holds at every index."""
+
+    literal: int
+    loc: 'Expr | Definition'
+    fact: _Fact
 
 
 @dataclass
@@ -167,10 +195,10 @@ class _FormatBoundSite:
     :meth:`DigitBoundAnalysis.refine` is given."""
 
     term: Term
-    of: 'Expr | Definition'
+    loc: 'Expr | Definition'
     reading: _Reading
     arms: tuple[int, ...]
-    """The literals of the `if` arms around *of*."""
+    """The literals of the `if` arms around *loc*."""
     low: tuple[int, ...]
     """The literals a lower bound holds under, beside *arms*."""
     lo: int | None = None
@@ -497,6 +525,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _summaries: set[int] | None
     """:meth:`_summary_vars`, once the walk is over."""
     _sites: list[_FormatBoundSite]
+    _facts: dict[tuple[_Fact, 'Expr | Definition'], _FactSite]
     _merges: list[tuple[Term, Term, Term, frozenset[int]]]
     """Each arm merge's value, its arms, and the facts the `else` arm holds
     under: bounded below by :meth:`_bound_merges_below` once every walk is
@@ -560,6 +589,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._established_at = {}
         self._summaries = None
         self._sites = []
+        self._facts = {}
         self._merges = []
 
     def analyze(self) -> DigitBoundAnalysis:
@@ -612,6 +642,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
         changed = False
         for site in self._sites:
             changed |= self._restate(site, view)
+        for fact in self._facts.values():
+            changed |= self._establish(fact, view)
         for e, walk in self._callees.items():
             sub = view.view_of_call(e)
             if sub is not None:
@@ -767,19 +799,40 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _restate(self, site: _FormatBoundSite, view: 'FormatView') -> bool:
         """State *site*'s bounds as *view* reads them, where strictly tighter
         than stated so far; whether either was."""
-        lo, hi = site.reading.read(view, site.of)
+        lo, hi = site.reading.read(view, site.loc)
         changed = False
         if hi is not None and (site.hi is None or hi < site.hi):
-            self.store.le(site.term, hi, guard=(*self._high_if(site.of, site.term), *site.arms))
+            self.store.le(site.term, hi, guard=(*self._high_where_finite(site.loc, site.term), *site.arms))
             site.hi, changed = hi, True
         if lo is not None and (site.lo is None or lo > site.lo):
             self.store.ge(site.term, lo, guard=(*site.low, *site.arms))
             site.lo, changed = lo, True
         return changed
 
-    def _high_if(self, of: Expr | Definition, t: Term) -> tuple[int, ...]:
-        """*t*'s `high` literals, where *of* may be non-finite."""
-        return self.store.high(t) if self.view.has_non_finite(of) else ()
+    def _high_where_finite(self, loc: Expr | Definition, t: Term) -> tuple[int, ...]:
+        """*t*'s `high` literals, which hold wherever *loc* is finite."""
+        return self._where_finite(loc, self.store.high(t))
+
+    def _where_finite(self, loc: Expr | Definition, literals: tuple[int, ...]) -> tuple[int, ...]:
+        """*literals*, implied by the fact that *loc* is finite."""
+        fact = self._fact(_Fact.FINITE, loc)
+        for literal in literals:
+            self.store.imply(fact, literal)
+        return literals
+
+    def _fact(self, fact: _Fact, loc: Expr | Definition) -> int:
+        """The literal for *fact* about *loc*, established where the walk's view
+        proves it."""
+        site = self._facts.get((fact, loc))
+        if site is None:
+            site = self._facts[fact, loc] = _FactSite(self.store.literal(), loc, fact)
+            self._establish(site, self.view)
+        return site.literal
+
+    def _establish(self, site: _FactSite, view: 'FormatView') -> bool:
+        """Establish *site*'s literal where *view* proves its fact; whether it
+        is new."""
+        return site.fact.holds(view, site.loc) and self.store.establish(site.literal)
 
     def _arms_at(self, of: Expr | Definition) -> tuple[int, ...]:
         """The literals of the `if` arms around *of*."""
@@ -1348,7 +1401,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         `+inf` and so is the rule's bound; else *e*'s `high`."""
         if self._total_operands(e) is not None and self._never_overflows(e):
             return ()
-        return self._high_if(e, logb)
+        return self._high_where_finite(e, logb)
 
     def _never_overflows(self, e: Expr) -> bool:
         """Does *e*'s context leave a finite result finite?"""
@@ -2227,7 +2280,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         v = self._var(f'V{len(self.out.by_expr)}')
         if self.view.int_range(e) is not None:
             # `min(logb(0), 5)` is not finite
-            low = self.store.not_neg_inf(v) if self.view.has_non_finite(e) else ()
+            low = self._where_finite(e, self.store.not_neg_inf(v))
             self._format_bound(v, e, _Reading.INT_RANGE, low=low)
         return v
 
@@ -2477,7 +2530,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         """Every fact stated since *inst* was last replayed, renamed onto it."""
         spaces = self.store.spaces
         classes = {spaces.find(k) for k in inst.elements}
-        self.store.instance(classes, inst.subst, inst.lits, inst.done, inst.tag)
+        self.store.instance(classes, inst.subst, inst.lits, inst.done, inst.through_literal, inst.tag)
         for old, new in list(inst.subst.items())[inst.minted:]:
             for v, _ in new.coeffs:
                 spaces.copy(v.index, old, classes)

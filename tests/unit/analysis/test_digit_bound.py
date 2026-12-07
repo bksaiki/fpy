@@ -341,7 +341,7 @@ class TestAGuardedConstraint:
         s.le(elt, 3, guard=(g,))
         s.le(elt, 9)
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
         assert s.maximum(part, frozenset({g})) == 3
         assert s.maximum(part) == 9
@@ -359,7 +359,7 @@ class TestAGuardedConstraint:
         s.le(elt, 5, guard=(h,))
         s.le(elt, 9)
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
         assert s.maximum(part, frozenset({g, h})) == 9
         assert s.maximum(part, frozenset(s.high(part))) == 5
@@ -709,7 +709,7 @@ class TestReplayingAtAnIndexSet:
         s.le(top, 5)
 
         subst: dict[int, Term] = {v.index: s.var('elt@0') for v, _ in elt.coeffs}
-        s.instance({s.spaces.find(b)}, subst, {}, set(), '@0')
+        s.instance({s.spaces.find(b)}, subst, {}, set(), set(), '@0')
         part = elt.rename(subst)
 
         assert part != elt                       # a copy, not the same variable

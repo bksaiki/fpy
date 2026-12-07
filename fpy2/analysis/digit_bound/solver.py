@@ -254,6 +254,11 @@ class _ComponentSolver[S]:
     """Each component's solver, by root.  Each is encoded once and then
     learns incrementally."""
 
+    _guards: dict[int, set[int]]
+    """The literals each component's constraints are guarded by, by root: a
+    query passes only these, since an assumption no constraint names cannot
+    change an answer."""
+
     _span: int
     """Total magnitude of the constants assumed so far."""
 
@@ -278,6 +283,7 @@ class _ComponentSolver[S]:
         self._components = Unionfind()
         self._group = {}
         self._built = {}
+        self._guards = {}
         self._span = 0
         self._scale = 1
         self._degraded = False
@@ -319,6 +325,7 @@ class _ComponentSolver[S]:
             self._components.union(root, other)   # *root* stays the leader
             moved = self._group.pop(other, [])
             self._group.setdefault(root, []).extend(moved)
+            self._guards.setdefault(root, set()).update(self._guards.pop(other, ()))
             live = self._built.get(root)
             if live is not None:
                 for c in moved:
@@ -350,6 +357,7 @@ class _ComponentSolver[S]:
         self.stats.variables += sum(v not in self._components for v in named)
         root = self._union(named)
         self._group.setdefault(root, []).append(constraint)
+        self._guards.setdefault(root, set()).update(constraint.guard)
         self.stats.constraints += 1
         # the backends are incremental: state it into the live solver rather
         # than discarding one that has already learned from its neighbours
@@ -394,13 +402,15 @@ class _ComponentSolver[S]:
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
     ) -> list[int | float]:
-        lits = tuple(sorted(assuming))
         named = {v.index for t in objectives for v, _ in t.coeffs}
         with self._query(named):
             # each objective alone, against its own component: merging every
             # component a query happens to name would only grow later queries
-            return [self._bisect(self._solver_for_vars(self._term_vars(t)), t, lits)
-                    for t in objectives]
+            out = []
+            for t in objectives:
+                vs = self._term_vars(t)
+                out.append(self._bisect(self._solver_for_vars(vs), t, self._assumed(vs, assuming)))
+            return out
 
     def reaches(
         self, objective: Term, k: int, assuming: frozenset[int] = frozenset(),
@@ -408,7 +418,11 @@ class _ComponentSolver[S]:
         named = self._term_vars(objective)
         with self._query(named):
             solver = self._solver_for_vars(named)
-            return self._reaches(solver, objective, k, tuple(sorted(assuming)))
+            return self._reaches(solver, objective, k, self._assumed(named, assuming))
+
+    def _assumed(self, named: set[int], assuming: frozenset[int]) -> tuple[int, ...]:
+        """The literals of *assuming* the component of *named* is guarded by."""
+        return tuple(sorted(assuming & self._guards.get(self._root(named), set())))
 
     @contextmanager
     def _query(self, named: set[int]) -> Iterator[None]:

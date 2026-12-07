@@ -9,6 +9,7 @@ out of the constraints and the store decidable.  What the variables mean is
 
 import math
 from collections.abc import Iterable, Sequence
+from collections.abc import Set as AbstractSet
 
 from .backends import default_solver
 from .solver import Constraint, Rel, Solver, Term, _Var
@@ -60,6 +61,11 @@ class DigitBoundStore:
     """Each variable's implications, by position: those naming a literal of
     its own."""
 
+    _holding: set[int]
+    """The literals that hold everywhere: those :meth:`establish` made hold,
+    and everything they imply.  A constraint stated after one holds drops it
+    from its guard."""
+
     _vars: list[_Var]
     """Every variable, by index."""
 
@@ -86,12 +92,16 @@ class DigitBoundStore:
         self._implications = []
         self._premised = {}
         self._imp_naming = {}
+        self._holding = set()
         self._vars = []
         self._naming = {}
         self.spaces = IndexSpaces()
         self.walking = 0
 
     def _add(self, c: Constraint) -> None:
+        guard = tuple(g for g in c.guard if g not in self._holding)
+        if guard != c.guard:
+            c = Constraint(c.op, c.lhs, c.rhs, guard)
         self._constraints.append(c)
         for t in (c.lhs, *c.rhs):
             for v, _ in t.coeffs:
@@ -112,6 +122,7 @@ class DigitBoundStore:
         subst: dict[int, Term],
         lits: dict[int, int],
         done: set[int],
+        through_literal: set[int],
         tag: str,
     ) -> None:
         """Replay every constraint and implication reachable from *subst*'s
@@ -127,10 +138,16 @@ class DigitBoundStore:
         where its literal is met first -- or, where it varies with a class in
         *moved*, to a fresh one kept in *lits*.  Skipping only weakens.
 
+        A variable met only through a literal is copied, and its implications
+        replayed, but not its constraints: a literal is a free Boolean, which
+        nothing about the variable's value bears on.  *through_literal* holds
+        those, until a constraint names one.
+
         *done* holds what was replayed and grows; another call with the same
-        *subst* reaches what was stated since.
+        *subst* and *through_literal* reaches what was stated since.
         """
-        frontier = list(subst)
+        frontier = [v for v in subst if v not in through_literal]
+        implied_only = list(through_literal)
         own = {v.index for t in subst.values() for v, _ in t.coeffs}
         seen: dict[int, bool] = {}
 
@@ -140,11 +157,18 @@ class DigitBoundStore:
                 seen[v] = bool(self.spaces.signature(v) & moved)
             return seen[v]
 
-        def copy(v: _Var) -> None:
+        def copy(v: _Var, by_literal: bool = False) -> None:
             if v.index not in subst:
                 subst[v.index] = self.var(v.name + tag)
-                frontier.append(v.index)
                 own.update(x.index for x, _ in subst[v.index].coeffs)
+                if by_literal:
+                    through_literal.add(v.index)
+                    implied_only.append(v.index)
+                else:
+                    frontier.append(v.index)
+            elif not by_literal and v.index in through_literal:
+                through_literal.remove(v.index)
+                frontier.append(v.index)
 
         def rename(lit: int) -> int:
             owner = self._owner.get(lit)
@@ -153,7 +177,7 @@ class DigitBoundStore:
                 if not moves(v):
                     return lit
                 # the variable moves, so the copy reaches it through its literal
-                copy(self._vars[v])
+                copy(self._vars[v], by_literal=True)
                 (new, _), = subst[v].coeffs
                 return self._own_literal(new.index, high)
             keys = self._lit_keys.get(lit, frozenset())
@@ -163,9 +187,9 @@ class DigitBoundStore:
                 lits[lit] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
             return lits[lit]
 
-        while frontier:
-            v0 = frontier.pop()
-            for i in tuple(self._naming.get(v0, ())):
+        while frontier or implied_only:
+            v0 = frontier.pop() if frontier else implied_only.pop()
+            for i in tuple(self._naming.get(v0, ()) if v0 not in through_literal else ()):
                 if i in done:
                     continue
                 done.add(i)
@@ -245,12 +269,46 @@ class DigitBoundStore:
             owner = self._owner.get(lit)
             if owner is not None:
                 self._imp_naming.setdefault(owner[0], []).append(k)
+        if ps <= self._holding:
+            self._hold(b)
         self._answers.clear()
         self._decisions.clear()
 
+    def establish(self, literal: int) -> bool:
+        """Make *literal* hold everywhere: a fact proved outside this store,
+        such as format inference's that a value is finite.  Whether it is
+        new."""
+        if literal in self._holding:
+            return False
+        self._hold(literal)
+        self._answers.clear()
+        self._decisions.clear()
+        return True
+
+    def _hold(self, literal: int) -> None:
+        """Add *literal* to :attr:`_holding`, with everything it implies."""
+        todo = [literal]
+        while todo:
+            a = todo.pop()
+            if a in self._holding:
+                continue
+            self._holding.add(a)
+            for k in self._premised.get(a, ()):
+                premises, b = self._implications[k]
+                if b not in self._holding and premises <= self._holding:
+                    todo.append(b)
+
     def closed(self, assuming: frozenset[int]) -> frozenset[int]:
-        """*assuming* and everything it implies."""
-        out, todo = set(assuming), list(assuming)
+        """*assuming*, every literal that holds everywhere, and everything they
+        imply."""
+        return self._close(assuming, self._holding)
+
+    def _close(self, literals: Iterable[int], base: AbstractSet[int]) -> frozenset[int]:
+        """*literals* and *base*, closed under the implications; *base* already
+        is."""
+        out = set(base)
+        todo = [literal for literal in literals if literal not in out]
+        out.update(todo)
         while todo:
             for k in self._premised.get(todo.pop(), ()):
                 premises, b = self._implications[k]

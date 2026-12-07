@@ -209,7 +209,10 @@ other count is exact.
 | Phase 2 (Triton `Specialize`) | triton | 162.7 | 27.2 | 56 | 52,699 | 93,628 | 846 | 49,740 | 0 | 2 |
 | Phase 3 (no queries in the walk) | cpp | 129.7 | 50.6 | 168 | 144,599 | 258,915 | 2,388 | 32,198 | 0 | 2 |
 | Phase 3 (no queries in the walk) | triton | 189.8 | 31.9 | 56 | 52,699 | 93,628 | 846 | 49,774 | 0 | 2 |
-| Phase 5 (view-independent walk) | | | | | | | | | | |
+| Phase 5a (fact literals) | cpp | 217.8 | 79.1 | 168 | 158,190 | 274,576 | 2,388 | 32,168 | 0 | 2 |
+| Phase 5a (fact literals) | triton | 281.0 | 42.9 | 56 | 57,945 | 99,578 | 846 | 49,682 | 0 | 2 |
+| Phase 5b (guarded joins) | | | | | | | | | | |
+| Phase 5c (view-independent walk) | | | | | | | | | | |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
 | Phase 9 (loop) | | | | | | | | | | |
@@ -370,22 +373,76 @@ nothing and on a tighter view appends exactly the tighter bounds.
 
 ### Phase 5 - View-independent walk
 
-- Bound reads: value terms minted by type; `int_range` and constant
-  `int_value` become format bounds.
-- Fact reads: each emits the always-sound constraint and the guarded one;
-  a `_FactSite` per literal; `refine` asserts them.  Literals the store can
-  define arithmetically are defined there.
+Split in three commits, 5a-5c.  Settled before starting:
+- **A fact literal is asserted in the store**, not the solver: an asserted
+  set that `closed()` adds to every query's assumptions.  No solver protocol
+  change.  Phase 7 keys its cache by the caller's assumptions, before
+  closure, since asserting a literal changes the closed set.
+- **A fact literal has no binder keys** (format inference's fact holds at
+  every index), and implies the existing literals it entails (`high(t)`,
+  `not_neg_inf(v)`) through `store.imply`.  Index-set copies rename those but
+  keep the fact literal, so a copy is bounded as the original is.
+- **Constants split by source.**  Literals, captured constants and partial
+  evaluation's values are identity inputs and stay constant terms; only a
+  singleton format inference derives (`r` in `{0}`) is a format bound.
+
+Fact reads and their encoding:
+
+| fact read | always stated | guarded by the fact |
+|---|---|---|
+| `has_non_finite` in `_high_if`, `_fresh_value` | the bound under `high(t)` / `not_neg_inf(v)` | `finite(of)` implies those literals |
+| `has_digits`, `has_non_finite` in `_visit_branches` | the bracket over every arm | `nodigits(A)` -> the bracket over the other |
+| `int_value(a) != 0` in `_live_arms` | the merge of both arms | `zero(A)` -> the other arm |
+| `has_finite` in `_visit_return` | the join of every return | `nonfinite(r)` -> the join without `r` |
+| `int_range` in `_exact_int` | a fresh value variable | `exact(e)` -> it equals the exact term |
+
+#### Phase 5a - Fact literals, asserted
+
+**Done.**  Where it diverged:
+- The first run doubled variables and constraints and took 4.5x the solver
+  time.  Three fixes, each kept:
+  - `DigitBoundStore.instance` copied a variable met through a guard literal
+    with all its constraints.  A literal is a free Boolean, so such a copy now
+    replays only its implications (`_IndexSet.through_literal` remembers it
+    across replays).
+  - `_ComponentSolver._assumed`: a check passes only the literals its
+    component's guards name, not the whole closure (z3-opt too).
+  - The store keeps the literals that hold everywhere (`_holding`, grown by
+    `_hold`), and `_add` drops them from a guard.  `_asserted` is gone.
+- What remains: established facts now activate every constraint they guard,
+  where before a constraint stated before its fact was active only if a
+  query's own literals implied its guard.  More is active, so C++ solver time
+  is about 1.3x Phase 4's; Triton's is within noise.  Models identical.
+- `_active` mints an `X` variable wherever a finiteness guard exists, which
+  is now everywhere: about 9% more variables.
+
+- `DigitBoundStore`: an asserted set, `establish(lit) -> bool`, and
+  `closed()` closing over it.
+- `infer.py`: `_Fact` (as `_Reading`) and `_FactSite`; `finite(of)` for the
+  two `has_non_finite` reads that choose a guard; `refine` asserts a fact
+  site's literal where the view proves it.
+
+Tests: `DB_TESTS`.  Snapshot identical; record a measurement row (queries
+now carry the asserted literals).
+
+#### Phase 5b - Dropped arms and returns as guarded joins
+
+The `_visit_branches`, `_live_arms` and `_visit_return` rows above.
+
+Tests: `DB_TESTS`.  Snapshot identical; record a measurement row.
+
+#### Phase 5c - Value terms; `FixedView`
+
+- `_exact_int`'s row above; value terms minted by type; a derived singleton
+  is a format bound.
 - `FixedView` protocol (identity reads); `_DigitBoundInferInstance` takes it.
   `FormatView` extends it.
 - `FormatInfer.analyze` calls `refine(first)` after the walk, so the system
   matches today's.
 
-Separate from Phase 4 because it changes what the walk emits (more terms,
-guarded constraints); its cost shows in this phase's measurement row.
-
 Tests: `DB_TESTS`, plus a unit test that the walk's constraints are identical
-under two different round-1 views agreeing on identity reads.  Record a
-measurement row.
+under two different round-1 views agreeing on identity reads.  Snapshot
+identical; record a measurement row.
 
 ### Phase 6 - Precision format bounds
 
@@ -455,6 +512,12 @@ Each candidate is removed only if the snapshot is unchanged without it:
 - The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
 - `DigitBoundStore._prec`, which only shares one `maximums` call between
   `prec` and `digit_bounds`: inline it into both.
+- Names in code this plan did not write, to match the code it did: a
+  parameter `of` (an expression or definition a fact is about) becomes `loc`,
+  and `lit` / `lits` become `literal` / `literals`.  `of` is in
+  `digit_bound/infer.py` (`FormatView` and the walk's helpers) and
+  `FormatAnalysis`'s view methods; `lit` in `store.py`, `solver.py`,
+  `z3_solver.py` and `infer.py`, and the `evaluation/sensitivity/` backends.
 
 Tests: `DB_TESTS` and the Phase 9 consumer set.
 
@@ -474,7 +537,14 @@ Tests: `DB_TESTS` and the Phase 9 consumer set.
 
 ## Open items
 
-None: every question raised in review is settled below.
+### Should established facts stay in every query's assumptions?
+
+Phase 5a's remaining cost (above).  (a) Keep them: a fact that holds
+activates what it guards.  (b) Establish each fact before the walk states
+anything it guards (at term minting), so `_add` drops more guards; same
+constraints active, less passed per check.  (c) Keep established literals out
+of query closures, and re-state the constraints a newly established literal
+guards without it.  Provisional: (a), trying (b) if cheap.
 
 ## Settled after review
 
