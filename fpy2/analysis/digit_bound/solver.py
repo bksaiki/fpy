@@ -244,6 +244,14 @@ type _Linear = tuple[tuple[tuple[int, int], ...], int]
 """``sum(coeff * var) + const <= 0``, over variable indices."""
 
 
+def _vars(constraint: Constraint) -> set[int]:
+    """The indices of the variables *constraint* names."""
+    out: set[int] = set()
+    for t in (constraint.lhs, *constraint.rhs):
+        out.update(v.index for v, _ in t.coeffs)
+    return out
+
+
 def _linear(lhs: Term, rhs: Term | int) -> _Linear:
     """``lhs <= rhs`` as a :data:`_Linear`."""
     t = lhs - rhs
@@ -302,7 +310,7 @@ class _Bounds:
 
     def add(self, constraints: Sequence[Constraint]) -> None:
         for c in constraints:
-            for v in _ComponentSolver._vars(c):
+            for v in _vars(c):
                 self._uses.setdefault(v, []).append(c)
         queue = list(constraints)
         queued = {id(c) for c in queue}
@@ -501,13 +509,6 @@ class _ComponentSolver[S]:
         return root
 
     @staticmethod
-    def _vars(constraint: Constraint) -> set[int]:
-        out: set[int] = set()
-        for t in (constraint.lhs, *constraint.rhs):
-            out.update(v.index for v, _ in t.coeffs)
-        return out
-
-    @staticmethod
     def _term_vars(term: Term) -> set[int]:
         return {v.index for v, _ in term.coeffs}
 
@@ -517,7 +518,7 @@ class _ComponentSolver[S]:
             self._span += abs(t.const)
             for _, k in t.coeffs:
                 self._scale = max(self._scale, abs(k))
-        named = self._vars(constraint)
+        named = _vars(constraint)
         # every constraint the store builds names at least one variable: each
         # of `le`/`ge`/`eq`/`le_max` takes a term the store minted
         assert named, f'constraint over no variable: {constraint}'

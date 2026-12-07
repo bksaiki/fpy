@@ -21,6 +21,7 @@ from fpy2.analysis.digit_bound import (
     solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
+from fpy2.analysis.define_use import AssignDef
 from fpy2.ast.fpyast import Expr
 from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
@@ -1120,17 +1121,45 @@ def _position_from_elements(xs):
     return sum(ys)
 
 
+@fp.fpy(ctx=fp.REAL)
+def _phi_of_two(x, z, c):
+    if c > 0:
+        y = x
+    else:
+        y = z
+    return y
+
+
+@fp.fpy(ctx=fp.REAL)
+def _two_returns(x, z, c):
+    if c > 0:
+        return x
+    else:
+        return z
+
+
+@fp.fpy(ctx=fp.REAL)
+def _overflowing_product(x, z):
+    with fp.FP16:
+        y = x * z
+    return y
+
+
 class _RefinedView:
     """A view agreeing with *fixed* on which terms exist, and taking its
     bounds and facts from *refined*; *int_ranges* replace *refined*'s
-    integer ranges at the expressions they name, and *finite* claims the
-    values it holds finite."""
+    integer ranges at the expressions they name, *finite* claims the values
+    it holds finite, *no_digits* those with no finite non-zero value, and
+    *no_finite* those with no finite value."""
 
-    def __init__(self, fixed, refined, int_ranges=None, finite=frozenset()):
+    def __init__(self, fixed, refined, int_ranges=None, finite=frozenset(),
+                 no_digits=frozenset(), no_finite=frozenset()):
         self._fixed = fixed
         self._refined = refined
         self._int_ranges = int_ranges or {}
         self._finite = finite
+        self._no_digits = no_digits
+        self._no_finite = no_finite
         self.type_info = fixed.type_info
         self.ctx_use = fixed.ctx_use
         self.array_size = fixed.array_size
@@ -1151,13 +1180,13 @@ class _RefinedView:
         return self._refined.logb_range(loc)
 
     def has_finite(self, loc):
-        return self._refined.has_finite(loc)
+        return loc not in self._no_finite and self._refined.has_finite(loc)
 
     def has_non_finite(self, loc):
         return loc not in self._finite and self._refined.has_non_finite(loc)
 
     def has_digits(self, loc):
-        return self._refined.has_digits(loc)
+        return loc not in self._no_digits and self._refined.has_digits(loc)
 
 
 class TestTheWalkIsIndependentOfItsView:
@@ -1195,6 +1224,54 @@ class TestTheWalkIsIndependentOfItsView:
         for e, t in late.by_expr.items():
             if t.msb is not None:
                 assert late.store.maximum(t.msb) == early.store.maximum(early.by_expr[e].msb), e.format()
+
+    @staticmethod
+    def _late_as_early(ast, first, proving):
+        """A fact *proving* proves only in `refine` states what waited on it:
+        every magnitude and grid, and the return's, asked assuming nothing and
+        where the magnitude is finite, as when the walk proved it."""
+        late = DigitBoundInfer.analyze(ast, first)
+        late.refine(proving)
+        early = DigitBoundInfer.analyze(ast, proving)
+        pairs = [(late.ret, early.ret)]
+        pairs += [(t, early.by_expr[e]) for e, t in late.by_expr.items()]
+        pairs += [(t, early.by_def[d]) for d, t in late.by_def.items() if d in early.by_def]
+        for a, b in pairs:
+            if a.msb is None:
+                continue
+            for x, y in ((frozenset(), frozenset()),
+                         (frozenset(late.store.high(a.msb)), frozenset(early.store.high(b.msb)))):
+                assert late.store.maximum(a.msb, x) == early.store.maximum(b.msb, y)
+                if a.lsb is not None:
+                    assert late.store.maximum(-a.lsb, x) == early.store.maximum(-b.lsb, y)
+
+    @staticmethod
+    def _named(first, name):
+        return {loc for loc in (*first.by_expr, *first.by_def)
+                if (loc.format() if isinstance(loc, Expr) else str(loc.name)) == name}
+
+    def test_an_arm_with_no_digits_a_later_round_proves(self):
+        args = [RealType(fp.FP16), RealType(fp.FP32), RealType(fp.FP32)]
+        ast = monomorphize(_phi_of_two, args=args).ast
+        first = FormatInfer.analyze(ast)
+        # the `else` arm's `y`
+        gone = {d for d in self._named(first, 'y')
+                if isinstance(d, AssignDef) and d.site.expr.format() == 'z'}
+        assert gone
+        self._late_as_early(ast, first, _RefinedView(first, first, no_digits=gone, finite=gone))
+
+    def test_a_return_with_no_finite_value_a_later_round_proves(self):
+        args = [RealType(fp.FP16), RealType(fp.FP32), RealType(fp.FP32)]
+        ast = monomorphize(_two_returns, args=args).ast
+        first = FormatInfer.analyze(ast)
+        self._late_as_early(ast, first, _RefinedView(first, first, no_finite=self._named(first, 'z')))
+
+    def test_a_finite_result_a_later_round_proves(self):
+        ast = monomorphize(_overflowing_product, args=[RealType(fp.FP32), RealType(fp.FP32)]).ast
+        first = FormatInfer.analyze(ast)
+        product = self._named(first, '(x * z)')
+        assert product
+        self._late_as_early(ast, first, _RefinedView(first, first, finite=product))
 
     def test_exactness_a_narrower_range_shows(self):
         """`k + 1` under `_SAT8` is exact only once its range is in range."""

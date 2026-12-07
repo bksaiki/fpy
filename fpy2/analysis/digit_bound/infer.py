@@ -232,7 +232,7 @@ class _FormatBoundSite:
     """The literals of the `if` arms around *loc*."""
     low: tuple[int, ...]
     """The literals a lower bound holds under, beside *arms*."""
-    low_unless_finite: bool
+    low_where_finite: bool
     """Whether the lower bound also holds wherever *loc* is finite, *low*
     aside."""
     lo: int | None = None
@@ -705,7 +705,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         changed = False
         for site in self._sites:
             changed |= self._restate(site, view)
-        for fact in self._facts.values():
+        for fact in list(self._facts.values()):
             changed |= self._establish(fact, view)
         for e, walk in self._callees.items():
             sub = view.view_of_call(e)
@@ -847,14 +847,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
 
     def _format_bound(
         self, t: Term, loc: Expr | Definition, kind: _BoundKind,
-        low: tuple[int, ...] = (), low_unless_finite: bool = False,
+        low: tuple[int, ...] = (), low_where_finite: bool = False,
     ) -> None:
         """Bound *t* by *loc*'s format range, the one place a format bounds a
         term (digit-bound.md, "Pointwise facts"): its finite values -- above
         under `high` or *loc*'s finiteness, below under *low* -- and only where
         the arms around *loc* run.  Recorded as a site, which :meth:`_refine`
         restates."""
-        site = _FormatBoundSite(t, loc, kind, self._arms_at(loc), low, low_unless_finite)
+        site = _FormatBoundSite(t, loc, kind, self._arms_at(loc), low, low_where_finite)
         self._sites.append(site)
         self._restate(site, self.view)
 
@@ -868,7 +868,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                                lambda guard: self.store.le(site.term, hi, guard=(*guard, *site.arms)))
             site.hi, changed = hi, True
         if lo is not None and (site.lo is None or lo > site.lo):
-            if site.low_unless_finite:
+            if site.low_where_finite:
                 self._where_finite(site.loc, site.low,
                                    lambda guard: self.store.ge(site.term, lo, guard=(*guard, *site.arms)))
             else:
@@ -896,7 +896,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
     ) -> None:
         """Make *state*, given the facts' literals as its guard, once every fact
         holds: now where they do, else when :meth:`_establish` proves the last.
-        It runs in the walk's scope of now."""
+        It runs in the walk's current scope."""
         sites = [self._fact_site(fact, loc) for fact, loc in facts]
         scope = self._binders, self._loops, self._arms, self._gather, self._trip
 
@@ -2425,7 +2425,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         """A value variable for *e*, bounded by the range its format gives."""
         v = self._var(f'V{len(self.out.by_expr)}')
         # `min(logb(0), 5)` is not finite
-        self._format_bound(v, e, _BoundKind.INT_RANGE, low=self.store.not_neg_inf(v), low_unless_finite=True)
+        self._format_bound(v, e, _BoundKind.INT_RANGE, low=self.store.not_neg_inf(v), low_where_finite=True)
         return v
 
     def _exp2_arg(self, e: Expr) -> Term | None:
