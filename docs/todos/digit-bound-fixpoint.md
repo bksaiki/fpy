@@ -94,9 +94,9 @@ falls in one of three classes:
 
 | class | reads | treatment |
 |---|---|---|
-| **bound** | `logb_range`, `int_range`, `int_value` as a value, precision | a **format-bound site**: a bound on a term, restated each round.  A value term is minted wherever the type is integer, not where `int_range` is known; a constant is a format bound `lo = hi = c` on it. |
-| **fact** | `has_digits`, `has_finite`, `has_non_finite`, `int_value(e) == 0` / `!= 0` / `== 1` tests | a **fact literal**: the walk emits the always-sound constraint, plus the stronger one guarded by the literal.  `refine` asserts the literals FI proves. |
-| **identity** | `int_value` choosing a range key (`_range_key`, `_part_key`, `_elt_key_of`), `2 ** k` encoded exactly, `view_of_call` | which terms and spaces exist.  Read from FI round 1, which DB does not influence, so it is an input, not a guess. |
+| **bound** | `logb_range`, `int_range`, precision | a **format-bound site**: a bound on a term, restated each round. |
+| **fact** | `has_digits`, `has_finite`, `has_non_finite`, an `IfExpr` arm `== 0`, `_exact_int`'s range | a **fact literal**: the walk emits the always-sound constraint, plus the stronger one guarded by the literal.  `refine` establishes the literals FI proves. |
+| **identity** | `int_value` (constants, range keys, `2 ** k`, zero tests, loop counters), `int_range` *being known* (whether a value term exists), `_live_arms` (index-space sharing), `view_of_call` | which terms and spaces exist.  Read from FI round 1, which DB does not influence, so it is an input, not a guess. |
 
 Example, an `if` merge (`infer.py:1674-1683`) of `v = r` / `v = z`:
 
@@ -105,18 +105,22 @@ msb(v) <= max(msb(r), msb(z))          # always
 nodigits_r  ->  msb(v) <= msb(z)       # inert until `refine` asserts nodigits_r
 ```
 
-Where the store can define a literal arithmetically (`nodigits_r` where
-`msb(r) < lsb(r)`), it does, and DB proves the fact itself.
+A fact literal is a Boolean the store establishes (holds everywhere); it is
+never defined arithmetically.
 
-The walk is typed to enforce this: it takes a `FixedView` (identity reads
-only); `refine` takes the full `FormatView`.
+The walk's structural code reads only a `FixedView` (identity reads).  The
+round-1 `FormatView` is read only where a site is created, to state its first
+bounds and facts, exactly as `refine` restates them.  Stating them then, not
+after the walk, lets the store drop established literals from the guards of
+the constraints that follow (Phase 5a).
 
-A format-bound site records the term, what bounds it, the side (msb upper, lsb
-lower, value, precision) and its guards (`_high_if`, `_arms_at`).  A fact
-site records its literal and what it states.  `refine(view) -> bool` appends
-only format bounds strictly tighter than the site's last and literals not yet
-asserted, recursing into callees through `by_call` and `view_of_call`; it
-returns whether it appended anything.
+A format-bound site records the term, what bounds it (`_BoundKind`), the arms
+around it and its lower guard; its upper guard is `_high_where_finite`.  A
+fact site records its literal, its location and its `_Fact`.
+`refine(view) -> bool` appends only format bounds strictly tighter than the
+site's last and literals not yet established, recursing into callees
+through `by_call` and `view_of_call`; it returns whether it appended
+anything.
 
 New format bound: **precision**, `msb - lsb + 1 <= p` where the format has `p`
 digits, under the same guards.
@@ -124,7 +128,7 @@ digits, under the same guards.
 ## Solving
 
 - **Epochs.**  The store alternates strictly: the walk and each `refine`
-  only state constraints; each `solve` only queries.  An epoch is one stretch
+  only state constraints; each FI pass only queries.  An epoch is one stretch
   of either, numbered by a counter in the store, and every cached answer
   carries the epoch it was computed in.  Within a query epoch the store does
   not change, so a cached answer is exact.  The store asserts the alternation:
@@ -133,9 +137,13 @@ digits, under the same guards.
   warm-starts the re-solve; a stale `False` from `reaches` is still `False`.  A
   degraded answer (a timeout's `inf` or `True`) is never reused as a
   refutation.
-- **Stable keys.**  Answers are keyed by `(term, assumptions)`.  Fact
-  literals enter as constraints, not as query assumptions, so a round's new
-  facts do not change a site's key.
+- **Stable keys.**  Answers are keyed by `(term, assumptions)`, where the
+  assumptions are the caller's, before closure: established literals enter
+  every closure, so a closed set changes whenever one is established.
+- **What a check assumes.**  A constraint stated after a literal holds drops
+  it from its guard (`DigitBoundStore._add`, `_holding`), and a check passes
+  only the literals its component's guards name
+  (`_ComponentSolver._assumed`).
 - **Warm-started bisection.**  `maximize` takes a proven upper bound per
   objective: the stale answer, else the format bounds' constants (a term's
   bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of
@@ -153,8 +161,8 @@ digits, under the same guards.
 
 ```
 first = FI(None)
-db    = walk(func, fixed=first)                # identity from round 1; no solver queries
-db.refine(first)
+db    = walk(func, first)          # identity from round 1; round-1 bounds and
+                                   # facts stated as sites are made; no queries
 prev  = first
 repeat up to cap:
     cur = FI(db, ceiling=prev)                 # query epoch: lazy, warm-started;
@@ -189,7 +197,11 @@ Recorded by `evaluation/compilation/compile_times.py`, per design and backend
 
 Command (generation only; no C++ or Triton compilation):
 
-    .venv/bin/python evaluation/compilation/compile_times.py -j 8 --dump <dir>
+    .venv/bin/python evaluation/compilation/compile_times.py -j 4 \
+        --results evaluation/results/digit-bound-fixpoint/<phase> \
+        --dump evaluation/results/digit-bound-fixpoint/<phase>/models
+
+`-j 4`, not more: the machine has 7 GB.
 
 ### Measurements
 
@@ -213,7 +225,8 @@ other count is exact.
 | Phase 5a (fact literals) | triton | 281.0 | 42.9 | 56 | 57,945 | 99,578 | 846 | 49,682 | 0 | 2 |
 | Phase 5b (guarded joins) | cpp | 233.7 | 92.4 | 168 | 179,133 | 339,487 | 2,388 | 32,068 | 0 | 2 |
 | Phase 5b (guarded joins) | triton | 280.5 | 47.3 | 56 | 65,832 | 122,186 | 846 | 49,700 | 0 | 2 |
-| Phase 5c (view-independent walk) | | | | | | | | | | |
+| Phase 5c (view-independent walk) | cpp | 235.2 | 92.9 | 168 | 179,133 | 339,487 | 2,388 | 32,146 | 0 | 2 |
+| Phase 5c (view-independent walk) | triton | 249.1 | 42.4 | 56 | 65,832 | 122,186 | 846 | 49,654 | 0 | 2 |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
 | Phase 9 (loop) | | | | | | | | | | |
@@ -320,9 +333,10 @@ Tests: `DB_TESTS`.
 ### Phase 4 - Audit; format-bound sites
 
 **Done.**  Where it diverged:
-- A site records a `_Reading` (`LOGB_ABOVE`, `LOGB_BELOW`, `INT_RANGE`), not
-  a value: `_format_bound(t, of, reading, low)` reads it from the walk's view,
-  and `refine` re-reads it from a later one.  Guards are the walk's: the arms
+- A site records a `_Reading` (`LOGB_ABOVE`, `LOGB_BELOW`, `INT_RANGE`;
+  renamed in 5c to `_BoundKind`: `LOGB_UPPER`, `LOGB_LOWER`), not a value:
+  `_format_bound(t, of, reading, low)` reads it from the walk's view, and
+  `refine` re-reads it from a later one.  Guards are the walk's: the arms
   at creation, `_high_if` from the walk's view.
 - `refine` is a field of `DigitBoundAnalysis`, like `assume_at`: it needs
   the walk to replay index-set copies (`_replay_all`) after appending.
@@ -340,10 +354,10 @@ The audit, every `self.view` read in `infer.py`:
 |---|---|---|---|
 | `logb_range` | `_fresh_interval`, `Round`/`Cast` grid, `Logb` value, call return | a bound on a term | **bound**: site |
 | `int_range` | `_fresh_value` | a value term's range | **bound**: site |
-| `int_range` is known | `_value_uncached` (3 cases) | whether a value term is minted | **bound**: mint by type (Phase 5) |
-| `int_value` | `_value_uncached`, `_def_value` | a constant instead of a value term | **bound**: `lo = hi = c` (Phase 5) |
+| `int_range` is known | `_value_uncached` (3 cases) | whether a value term is minted | **identity** (revised in 5c, from "mint by type") |
+| `int_value` | `_value_uncached`, `_def_value` | a constant instead of a value term | **identity** (revised in 5c, from `lo = hi = c`) |
 | `int_range` | `_exact_int` | the exact integer rule, or a fresh value | **fact** |
-| `has_non_finite` | `_high_if`, `_fresh_value` | a bound's guard | **fact** |
+| `has_non_finite` | `_high_if` (now `_high_where_finite`), `_fresh_value` | a bound's guard | **fact** |
 | `has_digits`, `has_non_finite` | `_visit_branches` | which arms a phi joins | **fact** |
 | `int_value(a) != 0` | `_live_arms` | which arms an `IfExpr` joins | **fact** |
 | `has_finite` | `_visit_return` | whether a return joins | **fact** |
@@ -375,26 +389,28 @@ nothing and on a tighter view appends exactly the tighter bounds.
 ### Phase 5 - View-independent walk
 
 Split in three commits, 5a-5c.  Settled before starting:
-- **A fact literal is asserted in the store**, not the solver: an asserted
-  set that `closed()` adds to every query's assumptions.  No solver protocol
-  change.  Phase 7 keys its cache by the caller's assumptions, before
-  closure, since asserting a literal changes the closed set.
+- **A fact literal is established in the store**, not the solver: the
+  literals that hold (`_holding`) join every query's closure.  No solver
+  protocol change.  Phase 7 keys its cache by the caller's assumptions,
+  before closure, since establishing a literal changes the closed set.
 - **A fact literal has no binder keys** (format inference's fact holds at
   every index), and implies the existing literals it entails (`high(t)`,
   `not_neg_inf(v)`) through `store.imply`.  Index-set copies rename those but
   keep the fact literal, so a copy is bounded as the original is.
-- **Constants split by source.**  Literals, captured constants and partial
-  evaluation's values are identity inputs and stay constant terms; only a
-  singleton format inference derives (`r` in `{0}`) is a format bound.
+- **Constants are round 1's.**  A constant term comes from FI round 1's
+  `int_value`, an identity read; a singleton a later round derives
+  (`r` in `{0}`) reaches the store as a format bound on a value term, where
+  one exists.  (This replaces "constants split by source": round 1 is
+  already a fixed input, whatever it folded.)
 
 Fact reads and their encoding:
 
 | fact read | always stated | guarded by the fact |
 |---|---|---|
-| `has_non_finite` in `_high_if`, `_fresh_value` | the bound under `high(t)` / `not_neg_inf(v)` | `finite(of)` implies those literals |
+| `has_non_finite` in `_high_where_finite`, `_fresh_value` | the bound under `high(t)` / `not_neg_inf(v)` | `finite(loc)` implies those literals |
 | `has_digits`, `has_non_finite` in `_visit_branches` | the bracket over every arm | `nodigits(A)` -> the bracket over the other |
 | `int_value(a) != 0` in `_live_arms` | the merge of both arms | `zero(A)` -> the other arm |
-| `has_finite` in `_visit_return` | the join of every return | `nonfinite(r)` -> the join without `r` |
+| `has_finite` in `_visit_return` | the join of every return | `nofinite(r)` -> the join without `r` (stand-ins) |
 | `int_range` in `_exact_int` | a fresh value variable | `exact(e)` -> it equals the exact term |
 
 #### Phase 5a - Fact literals, asserted
@@ -419,7 +435,7 @@ Fact reads and their encoding:
 
 - `DigitBoundStore`: an asserted set, `establish(lit) -> bool`, and
   `closed()` closing over it.
-- `infer.py`: `_Fact` (as `_Reading`) and `_FactSite`; `finite(of)` for the
+- `infer.py`: `_Fact` (as `_BoundKind`) and `_FactSite`; `finite(of)` for the
   two `has_non_finite` reads that choose a guard; `refine` asserts a fact
   site's literal where the view proves it.
 
@@ -451,16 +467,40 @@ Tests: `DB_TESTS`.  Snapshot identical; record a measurement row.
 
 #### Phase 5c - Value terms; `FixedView`
 
-- `_exact_int`'s row above; value terms minted by type; a derived singleton
-  is a format bound.
-- `FixedView` protocol (identity reads); `_DigitBoundInferInstance` takes it.
-  `FormatView` extends it.
-- `FormatInfer.analyze` calls `refine(first)` after the walk, so the system
-  matches today's.
+**Done.**  Where it diverged:
+- `view_of_call` is still read through `self.view`: whether a callee is
+  walked is identity, but the callee's walk needs its full view.
+- `_exact_int` returns `None` where the range decides; `_range_exact` and
+  `_resolved_ctx` are module-level, so `_Fact.EXACT_INT` reads any view; the
+  exact rules moved into `_exact_value`.
+- Renamed `_Reading` -> `_BoundKind` (`LOGB_UPPER`, `LOGB_LOWER`,
+  `INT_RANGE`; `read` -> `bounds`).
+- Tests: `TestTheWalkIsIndependentOfItsView`, with `_RefinedView` (one
+  analysis's identity reads, another's bounds and facts).  Its exactness case
+  (`_exact_by_range`, an add under a saturating 8-bit fixed context) fails on
+  5b's walk and passes here.
+- Models identical; every count equal to 5b's: on this suite no integer
+  result's exactness depends on its range, and every fresh value already had
+  one.
 
-Tests: `DB_TESTS`, plus a unit test that the walk's constraints are identical
-under two different round-1 views agreeing on identity reads.  Snapshot
-identical; record a measurement row.
+- `_exact_int`: where exactness depends on the integer range (bounded
+  fixed-point and float contexts), the value is a fresh variable with
+  `exact(e) -> v = exact term`, stated as two guarded inequalities.  Where
+  the context alone decides, as today.
+- Whether a value term exists stays round 1's (`int_range` known): identity.
+  `_fresh_value` always records its `INT_RANGE` site, so a later round can
+  bound the term.
+- `FixedView` protocol: `int_value`, `int_range` known, `view_of_call`, and
+  the structural analyses (`type_info`, `ctx_use`, `array_size`, `scopes`).
+  `FormatView` extends it.  The walk's structural code reads `self.fixed`;
+  `self.view` is read only by `_restate` and `_establish`.
+- No `refine(first)` after the walk: the walk states round-1 bounds and
+  facts as it makes their sites (see "The walk").
+
+Tests: `DB_TESTS`, plus a symmetric test: walking with view A and refining
+with B gives the same bounds everywhere as walking with B and refining with
+A, for two views agreeing on identity reads.  Snapshot identical; record a
+measurement row.
 
 ### Phase 6 - Precision format bounds
 
@@ -476,7 +516,8 @@ Tests: `DB_TESTS`; snapshot may tighten.
   between stating and querying.  `_answers` and `_decisions` entries carry
   their epoch; `_add` no longer clears them.  An entry from the current epoch
   is returned; a stale maximum is kept for Phase 8; a stale `False` decision is
-  returned as is.  Assertions enforce the alternation.
+  returned as is.  Assertions enforce the alternation; `establish` states.
+- Cache keys use the caller's assumptions, before closure (see "Solving").
 - `SolverStats.confirmed`: stale answers confirmed unchanged by a single
   check (filled from Phase 8), the cost the reopen condition below measures.
 - No solver protocol change.
@@ -564,7 +605,10 @@ activates what it guards.  (b) Establish each fact before the walk states
 anything it guards (at term minting), so `_add` drops more guards; same
 constraints active, less passed per check.  (c) Keep established literals out
 of query closures, and re-state the constraints a newly established literal
-guards without it.  Provisional: (a), trying (b) if cheap.
+guards without it.  Provisional: (a), with facts established as their sites
+are made (Phase 5c), which is (b) wherever a site precedes what it guards;
+reopen if Phase 9's measurements show the assumptions a significant share of
+solver time.
 
 ## Settled after review
 

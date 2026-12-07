@@ -142,23 +142,23 @@ class _IndexSet:
     """How many of :attr:`subst`'s copies have their index spaces."""
 
 
-class _Reading(Enum):
-    """Which reading of a format bounds a term, from which side."""
+class _BoundKind(Enum):
+    """Which range of a format bounds a term, and from which side."""
 
-    LOGB_ABOVE = auto()
+    LOGB_UPPER = auto()
     """The term is at most the greatest finite `logb`."""
-    LOGB_BELOW = auto()
+    LOGB_LOWER = auto()
     """The term is at least the least finite `logb`."""
     INT_RANGE = auto()
     """The term is within the integer range."""
 
-    def read(self, view: 'FormatView', loc: 'Expr | Definition') -> tuple[int | None, int | None]:
+    def bounds(self, view: 'FormatView', loc: 'Expr | Definition') -> tuple[int | None, int | None]:
         match self:
-            case _Reading.LOGB_ABOVE:
+            case _BoundKind.LOGB_UPPER:
                 return None, view.logb_range(loc)[1]
-            case _Reading.LOGB_BELOW:
+            case _BoundKind.LOGB_LOWER:
                 return view.logb_range(loc)[0], None
-            case _Reading.INT_RANGE:
+            case _BoundKind.INT_RANGE:
                 return view.int_range(loc) or (None, None)
             case _:
                 raise RuntimeError(f'unreachable: {self}')
@@ -175,6 +175,9 @@ class _Fact(Enum):
     """No value is finite and non-zero."""
     NO_FINITE = auto()
     """No value is finite."""
+    EXACT_INT = auto()
+    """The integer result is represented exactly by its context, as its
+    integer range shows (:func:`_range_exact`)."""
 
     def holds(self, view: 'FormatView', loc: 'Expr | Definition') -> bool:
         match self:
@@ -186,6 +189,9 @@ class _Fact(Enum):
                 return not view.has_digits(loc)
             case _Fact.NO_FINITE:
                 return not view.has_finite(loc)
+            case _Fact.EXACT_INT:
+                assert isinstance(loc, Expr)
+                return _range_exact(_resolved_ctx(view, loc), view.int_range(loc))
             case _:
                 raise RuntimeError(f'unreachable: {self}')
 
@@ -208,7 +214,7 @@ class _FormatBoundSite:
 
     term: Term
     loc: 'Expr | Definition'
-    reading: _Reading
+    kind: _BoundKind
     arms: tuple[int, ...]
     """The literals of the `if` arms around *loc*."""
     low: tuple[int, ...]
@@ -324,24 +330,43 @@ class DigitBoundAnalysis:
         return Bounds(min(prec, mag - exp + 1), exp, mag)
 
 
-class FormatView(Protocol):
-    """What digit-bound inference reads from the format domain, and all it reads.
-
-    Three readings of an inferred format, plus the structural analyses that
-    pass already computed.  :class:`fpy2.analysis.FormatAnalysis` satisfies it
-    structurally, so neither module imports the other.
+class FixedView(Protocol):
+    """What the walk reads from the format domain to decide which terms and
+    index spaces exist: format inference's first round, which digit-bound
+    inference does not influence.  :class:`fpy2.analysis.FormatAnalysis`
+    satisfies it structurally, so neither module imports the other.
     """
 
     type_info: TypeAnalysis
     ctx_use: ContextUseAnalysis
     array_size: ArraySizeAnalysis
 
+    scopes: dict[ContextScope, Context | PartialContext]
+    """Each context scope's resolved context, concrete or partial."""
+
+    def int_value(self, of: Expr | Definition) -> int | None:
+        """The value, when it is exactly one integer."""
+        ...
+
+    def int_range(self, of: Expr | Definition) -> tuple[int, int] | None:
+        """The least and greatest values, when only integers are held.  The
+        walk reads only whether it is known; the range itself is a format
+        bound."""
+        ...
+
+    def view_of_call(self, e: Call) -> 'FixedView | None':
+        """The view for *e*'s callee, or ``None`` when it was not analyzed."""
+        ...
+
+
+class FormatView(FixedView, Protocol):
+    """What digit-bound inference reads from the format domain, and all it
+    reads: :class:`FixedView`, and the readings that bound a term or state a
+    fact, which a later round may tighten."""
+
     def logb_range(self, of: Expr | Definition) -> tuple[int | None, int | None]:
         """``logb``'s least and greatest value, where each is finite."""
         ...
-
-    scopes: dict[ContextScope, Context | PartialContext]
-    """Each context scope's resolved context, concrete or partial."""
 
     def has_finite(self, of: Expr | Definition) -> bool:
         """Does *of*'s format hold any finite value?"""
@@ -353,14 +378,6 @@ class FormatView(Protocol):
 
     def has_digits(self, of: Expr | Definition) -> bool:
         """Does *of*'s format hold a finite non-zero value?"""
-        ...
-
-    def int_range(self, of: Expr | Definition) -> tuple[int, int] | None:
-        """The least and greatest values, when only integers are held."""
-        ...
-
-    def int_value(self, of: Expr | Definition) -> int | None:
-        """The value, when it is exactly one integer."""
         ...
 
     def view_of_call(self, e: Call) -> 'FormatView | None':
@@ -445,6 +462,28 @@ def _size(bound: ArraySizeBound) -> int | None:
     return concrete_size(bound.size) if isinstance(bound, ListSize) else None
 
 
+def _resolved_ctx(view: FixedView, e: Expr) -> object:
+    """The context *e* is evaluated under, resolved, or `None`."""
+    if e not in view.ctx_use.use_to_scope:
+        return None
+    scope = view.ctx_use.find_scope_from_use(e)
+    return view.scopes.get(scope, scope.ctx)
+
+
+def _range_exact(ctx: object, rng: tuple[int, int] | None) -> bool:
+    """Does *ctx* represent an integer result in *rng* exactly?  A rounded
+    result outside what the context represents was rounded from outside it
+    too, so its range answers for the exact one."""
+    if rng is None:
+        return False
+    mag = max(abs(rng[0]), abs(rng[1]))
+    if isinstance(ctx, MPBFixedContext):
+        return ctx.nmin < 0 and ctx.overflow is not OverflowMode.WRAP and mag < ctx.maxval()
+    if isinstance(ctx, _FLOAT_CTXS) and isinstance(ctx.pmax, int):
+        return mag < 2 ** ctx.pmax and (not isinstance(ctx, SizedContext) or mag < ctx.maxval())
+    return False
+
+
 class _DigitBoundInferInstance(DefaultVisitor):
     """One function, instantiated at one call site's terms.
 
@@ -456,7 +495,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
     """
 
     func: FuncDef
+    fixed: FixedView
+    """The identity reads: which terms and index spaces exist."""
     view: FormatView
+    """The walk's view, read only to state a site's first bounds and facts."""
     store: DigitBoundStore
     type_info: TypeAnalysis
     def_use: DefineUseAnalysis
@@ -553,6 +595,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self.func = func
         self.params = params
         self.outer = outer if outer is not None else lambda: params.assume
+        self.fixed = view
         self.view = view
         self.store = params.store
         self.type_info = view.type_info
@@ -789,12 +832,12 @@ class _DigitBoundInferInstance(DefaultVisitor):
         terms.lsb = self._var(f'lsb{tag}')
         self._lsb_vars.update(v.index for v, _ in terms.lsb.coeffs)
         self._mark_elt(of, terms.msb)
-        self._format_bound(terms.msb, of, _Reading.LOGB_ABOVE)
-        self._format_bound(terms.lsb, of, _Reading.LOGB_BELOW)
+        self._format_bound(terms.msb, of, _BoundKind.LOGB_UPPER)
+        self._format_bound(terms.lsb, of, _BoundKind.LOGB_LOWER)
         return terms.msb, terms.lsb
 
     def _format_bound(
-        self, t: Term, of: Expr | Definition, reading: _Reading,
+        self, t: Term, of: Expr | Definition, kind: _BoundKind,
         low: tuple[int, ...] = (),
     ) -> None:
         """Bound *t* by *of*'s format range, the one place a format bounds a
@@ -802,14 +845,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
         under `high` where *of* may not be finite, below under *low* -- and
         only where the arms around *of* run.  Recorded as a site, which
         :meth:`_refine` restates."""
-        site = _FormatBoundSite(t, of, reading, self._arms_at(of), low)
+        site = _FormatBoundSite(t, of, kind, self._arms_at(of), low)
         self._sites.append(site)
         self._restate(site, self.view)
 
     def _restate(self, site: _FormatBoundSite, view: 'FormatView') -> bool:
         """State *site*'s bounds as *view* reads them, where strictly tighter
         than stated so far; whether either was."""
-        lo, hi = site.reading.read(view, site.loc)
+        lo, hi = site.kind.bounds(view, site.loc)
         changed = False
         if hi is not None and (site.hi is None or hi < site.hi):
             self.store.le(site.term, hi, guard=(*self._high_where_finite(site.loc, site.term), *site.arms))
@@ -1220,10 +1263,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self._grid_ge(grid, Term((), ctx.nmin + 1))
         return self._var(f'X{tag}'), self._var(f'Y{tag}')
 
-    def _exact_int(self, e: Expr) -> bool:
-        """Does *e*'s context represent its integer result exactly?  A
-        rounded result outside what the context represents was rounded from
-        outside it too, so its range answers for the exact one."""
+    def _exact_int(self, e: Expr) -> bool | None:
+        """Does *e*'s context represent its integer result exactly?  `None`
+        where its integer range decides (:func:`_range_exact`)."""
         if e not in self.ctx_use.use_to_scope:
             return True
         ctx = self._active_ctx(e)
@@ -1231,22 +1273,13 @@ class _DigitBoundInferInstance(DefaultVisitor):
             return True
         if isinstance(ctx, MPFixedContext):
             return ctx.nmin < 0
-        rng = self.view.int_range(e)
-        if rng is None:
-            return False
-        mag = max(abs(rng[0]), abs(rng[1]))
-        if isinstance(ctx, MPBFixedContext):
-            return ctx.nmin < 0 and ctx.overflow is not OverflowMode.WRAP and mag < ctx.maxval()
-        if isinstance(ctx, _FLOAT_CTXS) and isinstance(ctx.pmax, int):
-            return mag < 2 ** ctx.pmax and (not isinstance(ctx, SizedContext) or mag < ctx.maxval())
+        if isinstance(ctx, (MPBFixedContext, *_FLOAT_CTXS)):
+            return None
         return False
 
     def _active_ctx(self, e: Expr) -> object:
         """The context *e* is evaluated under, resolved, or `None`."""
-        if e not in self.ctx_use.use_to_scope:
-            return None
-        scope = self.ctx_use.find_scope_from_use(e)
-        return self.scopes.get(scope, scope.ctx)
+        return _resolved_ctx(self.fixed, e)
 
     def _operands(self, e: Expr) -> tuple[Expr, ...]:
         """The operands *e*'s own bound is taken over, for the rules that
@@ -1482,7 +1515,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 found = self._rounding(e)
                 if found is not None:
                     self._grid_ge(g, found[0] + 1)
-                    self._format_bound(g, e.arg, _Reading.LOGB_BELOW)
+                    self._format_bound(g, e.arg, _BoundKind.LOGB_LOWER)
             case Exp2() | Pow():
                 k = self._exp2_arg(e)
                 if k is not None:
@@ -1515,7 +1548,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         store = self.store
         # A literal, a captured constant, and anything partial evaluation
         # folded all arrive the same way: as one integer.
-        const = self.view.int_value(e)
+        const = self.fixed.int_value(e)
         if const is not None:
             return Term((), const)
         match e:
@@ -1523,30 +1556,19 @@ class _DigitBoundInferInstance(DefaultVisitor):
             # variables may have no recorded term of their own.
             case Integer():
                 return Term((), int(e.as_rational()))
-            case Logb() | Neg() | Add() | Sub() if not self._exact_int(e):
-                # rounded: no longer the exact integer the rules below give
-                return self._fresh_value(e) if self.view.int_range(e) else None
-            case Logb():
-                t = self._msb_of(e.arg)
-                of: Expr | Definition = e.arg
-                if isinstance(e.arg, Var):
-                    d = self.def_use.find_def_from_use(e.arg)
-                    of = d
-                    t = t if t is not None else self._def(d).msb
-                # What anchors the term absolutely -- where the argument is
-                # non-zero, since `logb(0)` is `-inf`.  A `with` at a position
-                # built from it establishes so (`_visit_context`).
-                if t is not None:
-                    self._format_bound(t, of, _Reading.LOGB_BELOW, low=store.not_neg_inf(t))
-                return t
-            case Neg():
-                inner = self.value_of(e.arg)
-                return None if inner is None else -inner
-            case Add() | Sub():
-                lhs, rhs = self.value_of(e.first), self.value_of(e.second)
-                if lhs is None or rhs is None:
-                    return None
-                return lhs + rhs if isinstance(e, Add) else lhs - rhs
+            case Logb() | Neg() | Add() | Sub():
+                exact = self._exact_int(e)
+                if exact:
+                    return self._exact_value(e)
+                # rounded: the exact integer only where its range shows so
+                v = self._fresh_value(e) if self.fixed.int_range(e) else None
+                if v is not None and exact is None:
+                    t = self._exact_value(e)
+                    if t is not None:
+                        literal = self._fact(_Fact.EXACT_INT, e)
+                        store.le(v, t, guard=(literal,))
+                        store.ge(v, t, guard=(literal,))
+                return v
             case IfExpr() if self._one_space(e, *self._live_arms(e)):
                 m = self._merge_arms(
                     f'V{len(self.out.by_expr)}', e.cond,
@@ -1571,14 +1593,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case ListComp():
                 return self.value_of(e.elt) if len(e.targets) == 1 else None
             case Var() if self._is_unvalued(self.def_use.find_def_from_use(e)):
-                return self._fresh_value(e) if self.view.int_range(e) else None
+                return self._fresh_value(e) if self.fixed.int_range(e) else None
             case Var():
                 # a list built by a loop has no defining expression at all
                 return self._def_value(self.def_use.find_def_from_use(e))
             case _:
                 # No rule, but a range still keeps a `max` over it bounded --
                 # enough for a position built from it to materialize.
-                return self._fresh_value(e) if self.view.int_range(e) else None
+                return self._fresh_value(e) if self.fixed.int_range(e) else None
 
     def _zero_arms(self, e: Expr) -> list[tuple[int, Expr]]:
         """For an `IfExpr`, each arm's literal "only zero" with the other arm:
@@ -1586,6 +1608,34 @@ class _DigitBoundInferInstance(DefaultVisitor):
         if not isinstance(e, IfExpr):
             return []
         return [(self._fact(_Fact.ZERO, e.ift), e.iff), (self._fact(_Fact.ZERO, e.iff), e.ift)]
+
+    def _exact_value(self, e: Logb | Neg | Add | Sub) -> Term | None:
+        """*e*'s exact integer value, from its operands'."""
+        store = self.store
+        match e:
+            case Logb():
+                t = self._msb_of(e.arg)
+                of: Expr | Definition = e.arg
+                if isinstance(e.arg, Var):
+                    d = self.def_use.find_def_from_use(e.arg)
+                    of = d
+                    t = t if t is not None else self._def(d).msb
+                # What anchors the term absolutely -- where the argument is
+                # non-zero, since `logb(0)` is `-inf`.  A `with` at a position
+                # built from it establishes so (`_visit_context`).
+                if t is not None:
+                    self._format_bound(t, of, _BoundKind.LOGB_LOWER, low=store.not_neg_inf(t))
+                return t
+            case Neg():
+                inner = self.value_of(e.arg)
+                return None if inner is None else -inner
+            case Add() | Sub():
+                lhs, rhs = self.value_of(e.first), self.value_of(e.second)
+                if lhs is None or rhs is None:
+                    return None
+                return lhs + rhs if isinstance(e, Add) else lhs - rhs
+            case _:
+                raise RuntimeError(f'unreachable: {e}')
 
     def _live_arms(self, e: IfExpr) -> list[Expr]:
         """The arms of *e* that state a magnitude, as the walk's view reads
@@ -1595,7 +1645,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         lowers the grid -- the same reading `_visit_branches` gives the
         statement form this lowers to.
         """
-        return [a for a in (e.ift, e.iff) if self.view.int_value(a) != 0]
+        return [a for a in (e.ift, e.iff) if self.fixed.int_value(a) != 0]
 
     def _merge_arms(
         self, tag: str, cond: Expr, ift: Term | None, iff: Term | None,
@@ -1752,7 +1802,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         match cond:
             case Compare(ops=(CompareOp.EQ,), args=(lhs, rhs)):
                 for value, other in ((rhs, lhs), (lhs, rhs)):
-                    if self.view.int_value(value) == 0:
+                    if self.fixed.int_value(value) == 0:
                         t = self._msb_of(other)
                         return None if t is None else [{t}]
                 return None
@@ -1823,7 +1873,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
 
     def _def_value(self, d: Definition) -> Term | None:
         """*d*'s value, looking through to whatever expression defines it."""
-        const = self.view.int_value(d)
+        const = self.fixed.int_value(d)
         if const is not None:
             return Term((), const)
         r = self._built_region(d)
@@ -2313,10 +2363,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _fresh_value(self, e: Expr) -> Term:
         """A value variable for *e*, bounded by the range its format gives."""
         v = self._var(f'V{len(self.out.by_expr)}')
-        if self.view.int_range(e) is not None:
-            # `min(logb(0), 5)` is not finite
-            low = self._where_finite(e, self.store.not_neg_inf(v))
-            self._format_bound(v, e, _Reading.INT_RANGE, low=low)
+        # `min(logb(0), 5)` is not finite
+        low = self._where_finite(e, self.store.not_neg_inf(v))
+        self._format_bound(v, e, _BoundKind.INT_RANGE, low=low)
         return v
 
     def _exp2_arg(self, e: Expr) -> Term | None:
@@ -2326,7 +2375,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         match self.def_use.defining_expr(e):
             case Exp2() as p:
                 return self.value_of(p.arg)
-            case Pow() as p if self.view.int_value(p.first) == 2:
+            case Pow() as p if self.fixed.int_value(p.first) == 2:
                 return self.value_of(p.second)
             case _:
                 return None
@@ -2415,7 +2464,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
 
     def _part_key(self, e: Expr) -> _Operand | None:
         """*e* as an :data:`_Operand`, or `None`."""
-        const = self.view.int_value(e)
+        const = self.fixed.int_value(e)
         if const is not None:
             return const
         if isinstance(e, Var):
@@ -2459,7 +2508,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         inline."""
         if isinstance(idx, Var):
             return self._at_index_set(lst, idx)
-        k = self.view.int_value(idx)
+        k = self.fixed.int_value(idx)
         if k is not None:
             return self._instance(lst, _Range(k, k + 1))
         key = self._elt_key_of(idx)
@@ -2578,7 +2627,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         d = self.def_use.find_def_from_use(idx) if isinstance(idx, Var) else None
         if not isinstance(d, PhiDef) or d not in self.def_use.phis.get(loop, ()):
             return False
-        if self.view.int_value(self.def_use.defs[d.lhs]) != 0:
+        if self.fixed.int_value(self.def_use.defs[d.lhs]) != 0:
             return False
         # the step, through any names it is copied by
         step = self.def_use.defs[d.rhs].site
@@ -2587,7 +2636,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         if not isinstance(step, Assign) or not isinstance(step.expr, Add):
             return False
         add = step.expr
-        return any(isinstance(a, Var) and self.def_use.find_def_from_use(a) is d and self.view.int_value(b) == 1
+        return any(isinstance(a, Var) and self.def_use.find_def_from_use(a) is d and self.fixed.int_value(b) == 1
                    for a, b in ((add.first, add.second), (add.second, add.first)))
 
     def _bind_elt(self, target: NamedId, site: ListComp | ForStmt, source: Var, binder: Key) -> None:
@@ -2998,7 +3047,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             # this site's bound may hold only on the path reaching the call.
             passed = {a.msb for a in args if a.msb is not None}
             if sub.ret.msb is not None and sub.ret.msb not in passed:
-                self._format_bound(sub.ret.msb, e, _Reading.LOGB_ABOVE)
+                self._format_bound(sub.ret.msb, e, _BoundKind.LOGB_UPPER)
             self.out.by_expr[e] = Terms(sub.ret.msb, sub.ret.lsb, sub.ret.value)
             for k, key in enumerate(sub.ret_elements):
                 # the result is the returned list, element for element

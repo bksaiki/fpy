@@ -1091,3 +1091,84 @@ class TestRefineRestatesFormatBounds:
         stated = solver.stats.constraints
         assert not db.refine(second)
         assert solver.stats.constraints == stated
+
+
+_SAT8 = fp.MPBFixedContext(-1, fp.RealFloat(c=127), overflow=fp.OverflowMode.SATURATE)
+"""Integers to 127, saturating: an integer result is exact only where its
+range shows it is in range."""
+
+
+@fp.fpy(ctx=fp.REAL)
+def _exact_by_range(x):
+    k = fp.logb(x)
+    with _SAT8:
+        n = k + 1
+    with fp.MPFixedContext(n, fp.RM.RTZ):
+        y = fp.round(x)
+    return y
+
+
+class _RefinedView:
+    """A view agreeing with *fixed* on which terms exist, and taking its
+    bounds and facts from *refined*; *int_ranges* replace *refined*'s
+    integer ranges at the expressions they name."""
+
+    def __init__(self, fixed, refined, int_ranges=None):
+        self._fixed = fixed
+        self._refined = refined
+        self._int_ranges = int_ranges or {}
+        self.type_info = fixed.type_info
+        self.ctx_use = fixed.ctx_use
+        self.array_size = fixed.array_size
+        self.scopes = fixed.scopes
+
+    def int_value(self, of):
+        return self._fixed.int_value(of)
+
+    def int_range(self, of):
+        if self._fixed.int_range(of) is None:
+            return None
+        return self._int_ranges.get(of, self._refined.int_range(of))
+
+    def view_of_call(self, e):
+        return None
+
+    def logb_range(self, of):
+        return self._refined.logb_range(of)
+
+    def has_finite(self, of):
+        return self._refined.has_finite(of)
+
+    def has_non_finite(self, of):
+        return self._refined.has_non_finite(of)
+
+    def has_digits(self, of):
+        return self._refined.has_digits(of)
+
+
+class TestTheWalkIsIndependentOfItsView:
+    """Two views agreeing on which terms exist give one walk: walking with
+    either and refining with the other gives the same bounds everywhere."""
+
+    @staticmethod
+    def _commutes(ast, first, refined):
+        a = DigitBoundInfer.analyze(ast, first)
+        a.refine(refined)
+        b = DigitBoundInfer.analyze(ast, refined)
+        b.refine(first)
+        assert a.by_expr.keys() == b.by_expr.keys()
+        for e in a.by_expr:
+            assert a.bounds(e) == b.bounds(e), e.format()
+
+    def test_a_later_round_s_formats(self):
+        ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
+        first = FormatInfer.analyze(ast)
+        self._commutes(ast, first, _RefinedView(first, FormatInfer.analyze(ast, use_digit_bounds=True)))
+
+    def test_exactness_a_narrower_range_shows(self):
+        """`k + 1` under `_SAT8` is exact only once its range is in range."""
+        ast = monomorphize(_exact_by_range, args=[RealType(fp.FP32)]).ast
+        first = FormatInfer.analyze(ast)
+        add = next(e for e in first.by_expr if e.format() == '(k + 1)')
+        assert first.int_range(add) is not None
+        self._commutes(ast, first, _RefinedView(first, first, {add: (-8, 8)}))
