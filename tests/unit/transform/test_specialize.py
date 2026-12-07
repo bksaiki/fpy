@@ -18,6 +18,7 @@ import titanfp.fpbench.fpcast as fpc
 
 import fpy2 as fp
 from fpy2 import CppCompiler, FPCoreCompiler, Module
+from fpy2.analysis.digit_bound import Z3Solver, solver_factory
 from fpy2.transform import Specialize
 from fpy2.types import ListType, RealType
 
@@ -700,3 +701,32 @@ class TestSpecialize:
     def test_rejects_non_module(self):
         with pytest.raises(TypeError):
             Specialize.apply(object())  # type: ignore[arg-type]
+
+
+class TestDigitBoundsOnlyWhereACallReadsThem:
+    """`Specialize` reads a spec's digit bounds only at its calls -- a
+    callee's key and `bound_params` -- so a spec with none goes without."""
+
+    @staticmethod
+    def _stores(module: fp.Module) -> int:
+        with solver_factory(Z3Solver) as solvers:
+            Specialize.apply(module)
+        return len(solvers)
+
+    def test_a_spec_without_calls_asks_for_none(self):
+        @fp.fpy(ctx=fp.REAL)
+        def leaf(x):
+            with fp.FP32:
+                return x * x
+
+        assert self._stores(_module((leaf, [RealType(fp.FP32)]))) == 0
+
+    def test_a_spec_with_a_call_asks_for_them(self):
+        rnd = TestDerivedBounds._rnd()
+
+        @fp.fpy(ctx=fp.REAL)
+        def caller(xs, n):
+            return rnd(xs, n)
+
+        l8 = ListType(RealType(fp.FP16), 8)
+        assert self._stores(_module((caller, [l8, RealType(fp.FP32)]))) > 0

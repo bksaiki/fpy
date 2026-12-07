@@ -10,7 +10,8 @@ walks an AST or knows what a variable means.
 
 import math
 import time
-from collections.abc import Iterator, Sequence
+from collections import ChainMap
+from collections.abc import Iterator, MutableMapping, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from enum import Enum, auto
@@ -212,7 +213,7 @@ class SolverStats:
     """Distinct variables the assumed constraints name."""
     confirmed: int = 0
     """Maxima settled by confirming the proven upper bound they started
-    from, in one check after the first."""
+    from, in one check."""
 
     def __add__(self, other: 'SolverStats') -> 'SolverStats':
         return SolverStats(*(a + b for a, b in zip(astuple(self), astuple(other))))
@@ -233,6 +234,142 @@ class Status(Enum):
     SAT = auto()
     UNSAT = auto()
     UNKNOWN = auto()
+
+
+_REVISIONS = 64
+"""How often one propagation may tighten one variable: a cycle of
+constraints no solution satisfies tightens forever."""
+
+type _Linear = tuple[tuple[tuple[int, int], ...], int]
+"""``sum(coeff * var) + const <= 0``, over variable indices."""
+
+
+def _vars(constraint: Constraint) -> set[int]:
+    """The indices of the variables *constraint* names."""
+    out: set[int] = set()
+    for t in (constraint.lhs, *constraint.rhs):
+        out.update(v.index for v, _ in t.coeffs)
+    return out
+
+
+def _linear(lhs: Term, rhs: Term | int) -> _Linear:
+    """``lhs <= rhs`` as a :data:`_Linear`."""
+    t = lhs - rhs
+    return tuple((v.index, c) for v, c in t.coeffs), t.const
+
+
+class _Bounds:
+    """Interval bounds on each variable, propagated from the constraints that
+    hold.
+
+    Each step deduces a bound from one constraint and the bounds of its other
+    variables, so every bound holds of every solution wherever propagation
+    stops: stopping early costs precision, never soundness.  Constraints are
+    only ever added, so bounds only tighten, and each addition propagates
+    from the current ones.  :meth:`under` layers a query's own constraints
+    over them without changing them.
+    """
+
+    upper: MutableMapping[int, int | float]
+    lower: MutableMapping[int, int | float]
+
+    _parent: '_Bounds | None'
+
+    _uses: dict[int, list[Constraint]]
+    """The constraints added here naming each variable."""
+
+    _forms: dict[int, tuple[_Linear, ...]]
+    """Each affine constraint as :data:`_Linear` forms, by ``id``; shared
+    with every layer."""
+
+    def __init__(self, parent: '_Bounds | None' = None) -> None:
+        self._parent = parent
+        self._uses = {}
+        if parent is None:
+            self.upper = {}
+            self.lower = {}
+            self._forms = {}
+        else:
+            self.upper = ChainMap({}, parent.upper)
+            self.lower = ChainMap({}, parent.lower)
+            self._forms = parent._forms
+
+    def under(self, constraints: Sequence[Constraint]) -> '_Bounds':
+        """These bounds, with *constraints* added as well."""
+        layer = _Bounds(self)
+        layer.add(constraints)
+        return layer
+
+    def maximum(self, t: Term) -> int | float:
+        """An upper bound on *t*."""
+        out: int | float = t.const
+        for v, c in t.coeffs:
+            out += c * (self.upper.get(v.index, math.inf) if c > 0
+                        else self.lower.get(v.index, -math.inf))
+        return out
+
+    def add(self, constraints: Sequence[Constraint]) -> None:
+        for c in constraints:
+            for v in _vars(c):
+                self._uses.setdefault(v, []).append(c)
+        queue = list(constraints)
+        queued = {id(c) for c in queue}
+        revisions: dict[int, int] = {}
+        while queue:
+            c = queue.pop()
+            queued.discard(id(c))
+            for v, is_upper, k in self._deduce(c):
+                side = self.upper if is_upper else self.lower
+                old = side.get(v, math.inf if is_upper else -math.inf)
+                if (k < old if is_upper else k > old) and revisions.get(v, 0) < _REVISIONS:
+                    side[v] = k
+                    revisions[v] = revisions.get(v, 0) + 1
+                    for user in self._users(v):
+                        if id(user) not in queued:
+                            queued.add(id(user))
+                            queue.append(user)
+
+    def _users(self, v: int) -> Iterator[Constraint]:
+        layer: _Bounds | None = self
+        while layer is not None:
+            yield from layer._uses.get(v, ())
+            layer = layer._parent
+
+    def _deduce(self, c: Constraint) -> Iterator[tuple[int, bool, int]]:
+        """``(var, is_upper, bound)`` for each bound *c* gives a variable."""
+        if c.op is Rel.LE_MAX and len(c.rhs) > 1:
+            top = max(self.maximum(r) for r in c.rhs)
+            if top != math.inf:
+                yield from self._from(_linear(c.lhs, int(top)))
+            return
+        forms = self._forms.get(id(c))
+        if forms is None:
+            forms = (_linear(c.lhs, c.rhs[0]),)
+            if c.op is Rel.EQ:
+                forms += (_linear(c.rhs[0], c.lhs),)
+            self._forms[id(c)] = forms
+        for form in forms:
+            yield from self._from(form)
+
+    def _from(self, form: _Linear) -> Iterator[tuple[int, bool, int]]:
+        """The bounds *form* gives each of its variables from the others'."""
+        coeffs, const = form
+        # the least each `coeff * var` can be
+        least = [c * (self.lower.get(v, -math.inf) if c > 0 else self.upper.get(v, math.inf))
+                 for v, c in coeffs]
+        unbounded = [i for i, m in enumerate(least) if m == -math.inf]
+        if len(unbounded) > 1:
+            return
+        total = const + sum(m for m in least if m != -math.inf)
+        for i, (v, c) in enumerate(coeffs):
+            if unbounded and unbounded[0] != i:
+                continue
+            # `c * v <= -rest`, the rest at their least
+            rest = int(total if unbounded else total - least[i])
+            if c > 0:
+                yield v, True, -rest // c
+            else:
+                yield v, False, -(rest // c)
 
 
 class _ComponentSolver[S]:
@@ -293,6 +430,16 @@ class _ComponentSolver[S]:
     _degraded: bool
     """Whether the query being answered has met an undecided call."""
 
+    _bounds: _Bounds
+    """Propagated bounds over the constraints the held literals make hold:
+    where each search starts."""
+
+    _waiting: dict[int, list[Constraint]]
+    """Constraints guarded by a literal not held, each under one such."""
+
+    _layers: dict[tuple[int, ...], _Bounds]
+    """:meth:`_bounds_under` by its literals, until the next statement."""
+
     def __init__(self, timeout_ms: int = 10_000, keep_trace: bool = False) -> None:
         self.timeout_ms = timeout_ms
         self.stats = SolverStats()
@@ -307,6 +454,9 @@ class _ComponentSolver[S]:
         self._span = 0
         self._scale = 1
         self._degraded = False
+        self._bounds = _Bounds()
+        self._waiting = {}
+        self._layers = {}
 
     # -- what a backend supplies -------------------------------------------
 
@@ -359,13 +509,6 @@ class _ComponentSolver[S]:
         return root
 
     @staticmethod
-    def _vars(constraint: Constraint) -> set[int]:
-        out: set[int] = set()
-        for t in (constraint.lhs, *constraint.rhs):
-            out.update(v.index for v, _ in t.coeffs)
-        return out
-
-    @staticmethod
     def _term_vars(term: Term) -> set[int]:
         return {v.index for v, _ in term.coeffs}
 
@@ -375,7 +518,7 @@ class _ComponentSolver[S]:
             self._span += abs(t.const)
             for _, k in t.coeffs:
                 self._scale = max(self._scale, abs(k))
-        named = self._vars(constraint)
+        named = _vars(constraint)
         # every constraint the store builds names at least one variable: each
         # of `le`/`ge`/`eq`/`le_max` takes a term the store minted
         assert named, f'constraint over no variable: {constraint}'
@@ -389,6 +532,8 @@ class _ComponentSolver[S]:
         live = self._built.get(root)
         if live is not None:
             self._state(live, root, constraint)
+        self._bounds.add(self._ready([constraint]))
+        self._layers.clear()
         self.stats.solver_time += time.perf_counter() - start
 
     def establish(self, literal: int) -> None:
@@ -397,7 +542,33 @@ class _ComponentSolver[S]:
         for root, live in self._built.items():
             if literal in self._guards.get(root, ()):
                 self._state_literal(live, root, literal)
+        self._bounds.add(self._ready(self._waiting.pop(literal, [])))
+        self._layers.clear()
         self.stats.solver_time += time.perf_counter() - start
+
+    def _ready(self, constraints: list[Constraint]) -> list[Constraint]:
+        """Those of *constraints* whose literals are all held; each other
+        waits on one that is not."""
+        out = []
+        for c in constraints:
+            unheld = next((g for g in c.guard if g not in self._held), None)
+            if unheld is None:
+                out.append(c)
+            else:
+                self._waiting.setdefault(unheld, []).append(c)
+        return out
+
+    def _bounds_under(self, literals: tuple[int, ...]) -> _Bounds:
+        """:attr:`_bounds`, with the constraints the held literals and
+        *literals* together make hold."""
+        layer = self._layers.get(literals)
+        if layer is None:
+            assumed = set(literals)
+            extra = [c for g in literals for c in self._waiting.get(g, ())
+                     if all(h in assumed or h in self._held for h in c.guard)]
+            layer = self._bounds.under(extra) if extra else self._bounds
+            self._layers[literals] = layer
+        return layer
 
     def _state(self, into: S, root: int, constraint: Constraint) -> None:
         """Encode *constraint* into *into*, *root*'s solver, with each held
@@ -456,9 +627,14 @@ class _ComponentSolver[S]:
             # each objective alone, against its own component: merging every
             # component a query happens to name would only grow later queries
             out = []
-            for t, bound in zip(objectives, above or [None] * len(objectives), strict=True):
+            for t, stale in zip(objectives, above or [None] * len(objectives), strict=True):
                 vs = self._term_vars(t)
-                out.append(self._bisect(self._solver_for_vars(vs), t, self._assumed(vs, assuming), bound))
+                literals = self._assumed(vs, assuming)
+                bound = self._bounds_under(literals).maximum(t)
+                start = bound if isinstance(bound, int) else None
+                if stale is not None:
+                    start = stale if start is None else min(start, stale)
+                out.append(self._bisect(self._solver_for_vars(vs), t, literals, start))
             return out
 
     def reaches(
@@ -466,8 +642,10 @@ class _ComponentSolver[S]:
     ) -> bool:
         named = self._term_vars(objective)
         with self._query(named):
-            solver = self._solver_for_vars(named)
-            return self._reaches(solver, objective, k, self._assumed(named, assuming))
+            literals = self._assumed(named, assuming)
+            if self._bounds_under(literals).maximum(objective) < k:
+                return False
+            return self._reaches(self._solver_for_vars(named), objective, k, literals)
 
     def _guarding(self, named: set[int], assuming: frozenset[int]) -> frozenset[int]:
         """The literals of *assuming* the component of *named* is guarded by."""
@@ -542,18 +720,22 @@ class _ComponentSolver[S]:
         one it genuinely attains, so the bracket starts from a real lower
         bound; doubling to widen keeps the search logarithmic.
 
-        With *above*, a proven upper bound, the bracket's top is known, and one
-        check that it is reached settles the maximum.
+        With *above*, a proven upper bound, the first check asks whether it is
+        reached, which settles the maximum; otherwise it tops the bracket.
 
         Sound because ``unsat`` is never spurious: every ``k`` it rules out is
         a genuine upper bound, so the answer is never below the true maximum.
         """
 
+        if above is not None and self._reaches(solver, objective, above, literals):
+            self.stats.confirmed += 1
+            return above
+
         status = self._status(solver, literals)
         if status is Status.UNSAT:
             return -math.inf
         if status is not Status.SAT:
-            return math.inf
+            return math.inf if above is None else above
 
         ceiling = self._ceiling(objective)
 
@@ -562,19 +744,18 @@ class _ComponentSolver[S]:
         found = self._value(solver, objective)
         lo = found if found is not None else 0
 
-        if above is not None and above >= lo:
-            if self._reaches(solver, objective, above, literals):
-                self.stats.confirmed += 1
-                return above
+        if above is not None and above > lo:
             hi = above
         else:
+            # past the ceiling is unbounded, which one check settles
+            top = ceiling + 1
+            if self._reaches(solver, objective, top, literals):
+                return math.inf
             # widen upward by doubling the gap until the objective cannot reach
             step, hi = 1, lo + 1
-            while self._reaches(solver, objective, hi, literals):
+            while hi < top and self._reaches(solver, objective, hi, literals):
                 lo, step = hi, step * 2
-                hi = lo + step
-                if lo > ceiling:
-                    return math.inf
+                hi = min(lo + step, top)
 
         # invariant: reaches(lo), not reaches(hi); the maximum is in [lo, hi)
         while hi - lo > 1:
