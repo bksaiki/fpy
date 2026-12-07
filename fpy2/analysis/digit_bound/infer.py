@@ -198,7 +198,17 @@ class _Fact(Enum):
                 raise RuntimeError(f'unreachable: {self}')
 
 
-@dataclass(frozen=True)
+@dataclass
+class _Waiting:
+    """A statement guarded by fact literals, made once every one holds."""
+
+    literals: tuple[int, ...]
+    state: Callable[[tuple[int, ...]], None]
+    """Makes the statement, given the literals as its guard."""
+    done: bool = False
+
+
+@dataclass
 class _FactSite:
     """A literal standing for a fact about *loc*'s format, established once a
     view proves it.  No binder keys: the fact holds at every index."""
@@ -206,6 +216,8 @@ class _FactSite:
     literal: int
     loc: Expr | Definition
     fact: _Fact
+    waiting: list[_Waiting] = field(default_factory=list)
+    """The statements waiting for it to hold (:meth:`_DigitBoundInferInstance._when`)."""
 
 
 @dataclass
@@ -852,41 +864,82 @@ class _DigitBoundInferInstance(DefaultVisitor):
         lo, hi = site.kind.bounds(view, site.loc)
         changed = False
         if hi is not None and (site.hi is None or hi < site.hi):
-            for guard in self._unless_finite(site.loc, self.store.high(site.term)):
-                self.store.le(site.term, hi, guard=(*guard, *site.arms))
+            self._where_finite(site.loc, self.store.high(site.term),
+                               lambda guard: self.store.le(site.term, hi, guard=(*guard, *site.arms)))
             site.hi, changed = hi, True
         if lo is not None and (site.lo is None or lo > site.lo):
-            lows = self._unless_finite(site.loc, site.low) if site.low_unless_finite else (site.low,)
-            for guard in lows:
-                self.store.ge(site.term, lo, guard=(*guard, *site.arms))
+            if site.low_unless_finite:
+                self._where_finite(site.loc, site.low,
+                                   lambda guard: self.store.ge(site.term, lo, guard=(*guard, *site.arms)))
+            else:
+                self.store.ge(site.term, lo, guard=(*site.low, *site.arms))
             site.lo, changed = lo, True
         return changed
 
-    def _unless_finite(self, loc: Expr | Definition, literals: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
-        """The guards a constraint true of *loc*'s finite values holds under:
-        *literals*, or the fact that *loc* is finite -- stated apart, never
-        implying *literals*, since the fact holds only where *loc* runs.
-        Where the fact holds already, it alone."""
+    def _where_finite(
+        self, loc: Expr | Definition, literals: tuple[int, ...],
+        state: Callable[[tuple[int, ...]], None],
+    ) -> None:
+        """Make *state*, a statement true of *loc*'s finite values, under
+        *literals* -- unless *loc* is known finite -- and unguarded once it is.
+        The fact implies nothing: it holds only where *loc* runs."""
         if not literals:
-            return ((),)
-        fact = self._fact(_Fact.FINITE, loc)
-        if self.store.holds(fact):
-            return ((fact,),)
-        return (literals, (fact,))
+            state(())
+            return
+        if not self.store.holds(self._fact(_Fact.FINITE, loc)):
+            state(literals)
+        self._when(((_Fact.FINITE, loc),), state)
+
+    def _when(
+        self, facts: Sequence[tuple[_Fact, Expr | Definition]],
+        state: Callable[[tuple[int, ...]], None],
+    ) -> None:
+        """Make *state*, given the facts' literals as its guard, once every fact
+        holds: now where they do, else when :meth:`_establish` proves the last.
+        It runs in the walk's scope of now."""
+        sites = [self._fact_site(fact, loc) for fact, loc in facts]
+        scope = self._binders, self._loops, self._arms, self._gather, self._trip
+
+        def run(literals: tuple[int, ...]) -> None:
+            with self._scoped():
+                self._binders, self._loops, self._arms, self._gather, self._trip = scope
+                state(literals)
+
+        waiting = _Waiting(tuple(site.literal for site in sites), run)
+        if not self._try(waiting):
+            for site in sites:
+                if not self.store.holds(site.literal):
+                    site.waiting.append(waiting)
+
+    def _try(self, waiting: _Waiting) -> bool:
+        """Make *waiting* where every literal holds; whether it is made."""
+        if not waiting.done and all(self.store.holds(literal) for literal in waiting.literals):
+            waiting.done = True
+            waiting.state(waiting.literals)
+        return waiting.done
 
     def _fact(self, fact: _Fact, loc: Expr | Definition) -> int:
-        """The literal for *fact* about *loc*, established where the walk's view
+        """The literal for *fact* about *loc*."""
+        return self._fact_site(fact, loc).literal
+
+    def _fact_site(self, fact: _Fact, loc: Expr | Definition) -> _FactSite:
+        """The site of *fact* about *loc*, established where the walk's view
         proves it."""
         site = self._facts.get((fact, loc))
         if site is None:
             site = self._facts[fact, loc] = _FactSite(self.store.literal(), loc, fact)
             self._establish(site, self.view)
-        return site.literal
+        return site
 
     def _establish(self, site: _FactSite, view: FormatView) -> bool:
-        """Establish *site*'s literal where *view* proves its fact; whether it
-        is new."""
-        return site.fact.holds(view, site.loc) and self.store.establish(site.literal)
+        """Establish *site*'s literal where *view* proves its fact, and make what
+        waited on it; whether it is new."""
+        if not (site.fact.holds(view, site.loc) and self.store.establish(site.literal)):
+            return False
+        for waiting in site.waiting:
+            self._try(waiting)
+        site.waiting.clear()
+        return True
 
     def _arms_at(self, loc: Expr | Definition) -> tuple[int, ...]:
         """The literals of the `if` arms around *loc*."""
@@ -1147,13 +1200,11 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 self._bracket(terms, e, [w])
             return
         exact, exact_grid = self._active(e, logb, grid)
-        if exact is logb:
-            guards = self._finite_guard(e, logb)
-            if guards != ((),):
-                # an exact rule bounds the result only where it is finite
-                exact = self._var(f'X{len(self.out.by_expr)}')
-                for guard in guards:
-                    self.store.le(logb, exact, guard=guard)
+        if exact is logb and not self._rules_hold_everywhere(e):
+            # an exact rule bounds the result only where it is finite
+            x = self._var(f'X{len(self.out.by_expr)}')
+            self._where_rules_hold(e, logb, lambda guard: self.store.le(logb, x, guard=guard))
+            exact = x
         self._emit_logb(e, exact)
         self._emit_grid(e, exact_grid)
         self._emit_finite(e, logb)
@@ -1232,8 +1283,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
             exact = self._var(f'X{tag}')
             # each of a fold's `n - 1` roundings moves it by under a quantum
             steps = 0 if n is None else math.ceil(math.log2(n))
-            for guard in self._finite_guard(e, logb):
-                self.store.le_max(logb, [exact + 1, pos + 1 + steps], guard=guard)
+            self._where_rules_hold(
+                e, logb, lambda guard: self.store.le_max(logb, [exact + 1, pos + 1 + steps], guard=guard))
             return exact, grid
         if isinstance(ctx, RealContext):
             return logb, grid
@@ -1249,19 +1300,19 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 # a tiny result rounds up to the least subnormal, unless to
                 # nearest, which reaches it from at most one binade below
                 floor = [] if expmin is None or rm in _NEAREST else [expmin]
-                for guard in self._finite_guard(e, logb):
-                    self.store.le_max(logb, [exact + 1, *floor], guard=guard)
+                self._where_rules_hold(
+                    e, logb, lambda guard: self.store.le_max(logb, [exact + 1, *floor], guard=guard))
                 return exact, grid
             # A fold's `n - 1` roundings grow it by at most a factor
             # `(1 + 2 ** (1 - p)) ** (n - 1)`, under 2 while `n - 1 <= 2 ** (p - 2)`,
             # and each by under the least subnormal besides.
             if n - 1 > 2 ** (p - 2):
                 return exact, self._var(f'Y{tag}')
-            for guard in self._finite_guard(e, logb):
-                if expmin is None:
-                    self.store.le(logb, exact + 1, guard=guard)
-                else:
-                    self.store.le_max(logb, [exact + 2, expmin + 1 + math.ceil(math.log2(n))], guard=guard)
+            if expmin is None:
+                self._where_rules_hold(e, logb, lambda guard: self.store.le(logb, exact + 1, guard=guard))
+            else:
+                bound: list[Term | int] = [exact + 2, expmin + 1 + math.ceil(math.log2(n))]
+                self._where_rules_hold(e, logb, lambda guard: self.store.le_max(logb, bound, guard=guard))
             return exact, grid
         if isinstance(ctx, MPBFixedContext):
             # wraps or saturates: neither keeps the exact result's binade or grid
@@ -1316,7 +1367,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for zero, other in self._zero_arms(e):
                     u = self._msb_of(other)
                     if u is not None:
-                        store.le(t, u, guard=(zero,))
+                        def below(guard: tuple[int, ...], u: Term = u) -> None:
+                            store.le(t, u, guard=guard)
+                        self._when((zero,), below)
             case AMin() | AMax():
                 # one element, and not every element: the worst one
                 w = self._witness(e)
@@ -1421,7 +1474,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
             for zero, other in self._zero_arms(e):
                 u = self._msb_of(other)
                 if u is not None:
-                    self._implied_high(logb, [u], (zero,))
+                    def finite(guard: tuple[int, ...], u: Term = u) -> None:
+                        self._implied_high(logb, [u], guard)
+                    self._when((zero,), finite)
 
     @staticmethod
     def _strict_operands(e: Expr) -> tuple[Expr, ...]:
@@ -1450,14 +1505,20 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case _:
                 return None
 
-    def _finite_guard(self, e: Expr, logb: Term) -> tuple[tuple[int, ...], ...]:
-        """The guards *e*'s exact rules hold under, each stated apart: none,
-        where the result is finite or is not only because an operand is not
-        -- then its `logb` is `+inf` and so is the rule's bound; else *e*'s
-        `high`, or its finiteness (:meth:`_unless_finite`)."""
-        if self._total_operands(e) is not None and self._never_overflows(e):
-            return ((),)
-        return self._unless_finite(e, self.store.high(logb))
+    def _rules_hold_everywhere(self, e: Expr) -> bool:
+        """Do *e*'s exact rules hold unguarded?  Where the result is finite or
+        is not only because an operand is not -- then its `logb` is `+inf` and
+        so is the rule's bound."""
+        return self._total_operands(e) is not None and self._never_overflows(e)
+
+    def _where_rules_hold(self, e: Expr, logb: Term, state: Callable[[tuple[int, ...]], None]) -> None:
+        """Make *state*, one of *e*'s exact rules: unguarded where
+        :meth:`_rules_hold_everywhere`, else where *e* is finite
+        (:meth:`_where_finite`)."""
+        if self._rules_hold_everywhere(e):
+            state(())
+        else:
+            self._where_finite(e, self.store.high(logb), state)
 
     def _never_overflows(self, e: Expr) -> bool:
         """Does *e*'s context leave a finite result finite?"""
@@ -1505,7 +1566,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for zero, other in self._zero_arms(e):
                     u = self._lsb_of(other)
                     if u is not None:
-                        self._grid_ge(g, u, guard=(zero,))
+                        def above(guard: tuple[int, ...], u: Term = u) -> None:
+                            self._grid_ge(g, u, guard=guard)
+                        self._when((zero,), above)
             case Mul():
                 lhs, rhs = self._lsb_of(e.first), self._lsb_of(e.second)
                 if lhs is not None and rhs is not None:
@@ -1567,9 +1630,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 if v is not None and exact is None:
                     t = self._exact_value(e)
                     if t is not None:
-                        literal = self._fact(_Fact.EXACT_INT, e)
-                        store.le(v, t, guard=(literal,))
-                        store.ge(v, t, guard=(literal,))
+                        def equal(guard: tuple[int, ...], v: Term = v, t: Term = t) -> None:
+                            store.le(v, t, guard=guard)
+                            store.ge(v, t, guard=guard)
+                        self._when(((_Fact.EXACT_INT, e),), equal)
                 return v
             case IfExpr() if self._one_space(e, e.ift, e.iff):
                 m = self._merge_arms(
@@ -1604,12 +1668,12 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 # enough for a position built from it to materialize.
                 return self._fresh_value(e) if self.fixed.int_range(e) else None
 
-    def _zero_arms(self, e: Expr) -> list[tuple[int, Expr]]:
-        """For an `IfExpr`, each arm's literal "only zero" with the other arm:
-        a zero has no digits, so where one arm is zero, the other bounds *e*."""
+    def _zero_arms(self, e: Expr) -> list[tuple[tuple[_Fact, Expr], Expr]]:
+        """For an `IfExpr`, each arm's fact "only zero" with the other arm: a
+        zero has no digits, so where one arm is zero, the other bounds *e*."""
         if not isinstance(e, IfExpr):
             return []
-        return [(self._fact(_Fact.ZERO, e.ift), e.iff), (self._fact(_Fact.ZERO, e.iff), e.ift)]
+        return [((_Fact.ZERO, e.ift), e.iff), ((_Fact.ZERO, e.iff), e.ift)]
 
     def _exact_value(self, e: Logb | Neg | Add | Sub) -> Term | None:
         """*e*'s exact integer value, from its operands'."""
@@ -1905,10 +1969,15 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 t = self.out.by_def.get(kept)
                 if t is None:
                     continue
-                no_digits = self._fact(_Fact.NO_DIGITS, gone)
-                # where the arm left out is not finite, neither is the phi
-                self._bracket(self._def(phi), phi, [t], finite=True, guard=(no_digits,))
-                self._bracket(self._def(phi), phi, [t], guard=(no_digits, self._fact(_Fact.FINITE, gone)))
+                def kept_alone(guard: tuple[int, ...], phi: PhiDef = phi, t: Terms = t) -> None:
+                    # where the arm left out is not finite, neither is the phi
+                    self._bracket(self._def(phi), phi, [t], finite=True, guard=guard)
+
+                def kept_finite(guard: tuple[int, ...], phi: PhiDef = phi, t: Terms = t) -> None:
+                    self._bracket(self._def(phi), phi, [t], guard=guard)
+
+                self._when(((_Fact.NO_DIGITS, gone),), kept_alone)
+                self._when(((_Fact.NO_DIGITS, gone), (_Fact.FINITE, gone)), kept_finite)
             if unwritten:
                 value = next((self._def_value(d) for d in (ift, iff) if d not in unwritten), None)
             else:
@@ -2927,13 +2996,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
         is finite.  Each return stands in by a term at most its own and, where
         it has no finite value, short of *merged*'s, so a bound over the
         stand-ins skips it, and holds of none where every one is skipped."""
-        gone = [self._fact(_Fact.NO_FINITE, e) for e, _ in self._returns]
+        gone = [(_Fact.NO_FINITE, e) for e, _ in self._returns]
         if merged.msb is not None and msbs is not None:
             high = self.store.high(merged.msb)
             self.store.le_max(merged.msb, [self._stand_in(m, merged.msb - 1, g) for g, m in zip(gone, msbs)], guard=high)
             for i, m in enumerate(msbs):
                 # where every other return has no finite value, this one is the result
-                self._implied_high(m, [merged.msb], tuple(g for j, g in enumerate(gone) if j != i))
+                others = tuple(self._fact(*g) for j, g in enumerate(gone) if j != i)
+                self._implied_high(m, [merged.msb], others)
             if merged.lsb is not None and lsbs is not None:
                 stand = [self._stand_in(t, merged.lsb + 1, g, below=True) for g, t in zip(gone, lsbs)]
                 self.store.ge_min(merged.lsb, stand, guard=high)
@@ -2944,18 +3014,20 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self.store.le_max(merged.value, above, guard=finite)
             self.store.ge_min(merged.value, under, guard=finite)
 
-    def _stand_in(self, t: Term, beyond: Term, gone: int, *, below: bool = False) -> Term:
+    def _stand_in(
+        self, t: Term, beyond: Term, gone: tuple[_Fact, Expr], *, below: bool = False,
+    ) -> Term:
         """A term at most *t* (at least, *below*), and at most *beyond* (at
-        least) where *gone* holds.  It varies as *t* does."""
+        least) once *gone* holds.  It varies as *t* does."""
         d = self._var(f'S{len(self.out.by_expr)}')
         for v, _ in d.coeffs:
             self.store.spaces.bound(v.index, self._varies(t))
         if below:
             self.store.ge(d, t)
-            self.store.ge(d, beyond, guard=(gone,))
+            self._when((gone,), lambda guard: self.store.ge(d, beyond, guard=guard))
         else:
             self.store.le(d, t)
-            self.store.le(d, beyond, guard=(gone,))
+            self._when((gone,), lambda guard: self.store.le(d, beyond, guard=guard))
         return d
 
     def _merged_elements(self) -> tuple[Key, ...]:

@@ -149,6 +149,25 @@ Measure; record a row below.
 
 ### Phase 2 - Fact constraints stated when the fact holds
 
+**Done.**  Where it diverged:
+- `_when(facts, state)` makes a statement once every fact holds -- now, or
+  when `_establish` proves the last -- and `_where_finite` / `_where_rules_hold`
+  state the always-sound copy beside it.  A waiting statement (`_Waiting`)
+  runs in the walk's scope of when it was made (binders, loops, arms), since
+  `refine` runs it after the walk.  `_unless_finite` and `_finite_guard` are
+  gone; `_zero_arms` and `_stand_in` take facts, not literals.
+- Loop variables reach a waiting statement as default arguments of a small
+  typed function; mypy cannot infer lambdas with defaults.
+- The test, `test_finiteness_a_later_round_proves_reaches_the_copies`, asks
+  each magnitude assuming nothing, after a fact only a later view proves: it
+  fails if what waited is never made.  Whether late statements reach
+  index-set copies it cannot show: on small programs a copy's own query
+  brings in its `high`, which makes the always-sound copy active anyway.
+  Late statements take the replay `refine` already used for restated
+  format bounds (`_refine` -> `_replay_all`).
+- Measured back to back with Phase 1: models identical; constraints -23%
+  (C++) and -23% (Triton); solver time -15% and -11%; checks unchanged.
+
 - `infer.py`: `_FactSite` keeps its waiting statements; a helper states one
   at once where its fact holds and queues it otherwise; `_establish` states
   the queue when it establishes the literal.  Every fact-guarded statement
@@ -183,7 +202,8 @@ or a line under "Not planned":
 | `e179b2a5` (main) | triton | 186.9 | 36.7 | 56 | 152,959 | 1,591 | 54,377 |
 | Phase 1 | cpp | 113.8 | 33.2 | 56 | 158,882 | 1,592 | 14,719 |
 | Phase 1 | triton | 186.1 | 36.0 | 56 | 152,959 | 1,591 | 54,407 |
-| Phase 2 | | | | | | | |
+| Phase 2 | cpp | 102.5 | 26.9 | 56 | 121,707 | 1,592 | 14,815 |
+| Phase 2 | triton | 175.2 | 31.7 | 56 | 117,126 | 1,591 | 54,325 |
 
 ### After the last phase
 

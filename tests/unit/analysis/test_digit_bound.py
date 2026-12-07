@@ -21,6 +21,7 @@ from fpy2.analysis.digit_bound import (
     solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
+from fpy2.ast.fpyast import Expr
 from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
 from fpy2.transform import CompToLoop
@@ -1111,15 +1112,25 @@ def _exact_by_range(x):
     return y
 
 
+@fp.fpy(ctx=fp.REAL)
+def _position_from_elements(xs):
+    e = max([fp.logb(x) for x in xs])
+    with fp.MPFixedContext(e - 10, fp.RM.RTZ):
+        ys = [fp.round(x) for x in xs]
+    return sum(ys)
+
+
 class _RefinedView:
     """A view agreeing with *fixed* on which terms exist, and taking its
     bounds and facts from *refined*; *int_ranges* replace *refined*'s
-    integer ranges at the expressions they name."""
+    integer ranges at the expressions they name, and *finite* claims the
+    values it holds finite."""
 
-    def __init__(self, fixed, refined, int_ranges=None):
+    def __init__(self, fixed, refined, int_ranges=None, finite=frozenset()):
         self._fixed = fixed
         self._refined = refined
         self._int_ranges = int_ranges or {}
+        self._finite = finite
         self.type_info = fixed.type_info
         self.ctx_use = fixed.ctx_use
         self.array_size = fixed.array_size
@@ -1143,7 +1154,7 @@ class _RefinedView:
         return self._refined.has_finite(loc)
 
     def has_non_finite(self, loc):
-        return self._refined.has_non_finite(loc)
+        return loc not in self._finite and self._refined.has_non_finite(loc)
 
     def has_digits(self, loc):
         return self._refined.has_digits(loc)
@@ -1167,6 +1178,23 @@ class TestTheWalkIsIndependentOfItsView:
         ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
         first = FormatInfer.analyze(ast)
         self._commutes(ast, first, _RefinedView(first, FormatInfer.analyze(ast, use_digit_bounds=True)))
+
+    def test_finiteness_a_later_round_proves_reaches_the_copies(self):
+        """A fact proved only by `refine` states what waited on it then, at the
+        element and at the copies of it the walk made: each magnitude, asked
+        assuming nothing, as when the walk proved it."""
+        ast = monomorphize(_position_from_elements, args=[L4]).ast
+        first = FormatInfer.analyze(ast)
+        elements = {loc for loc in (*first.by_expr, *first.by_def)
+                    if (loc.format() if isinstance(loc, Expr) else str(loc.name)) in ('x', 'xs')}
+        finite = _RefinedView(first, first, finite=elements)
+        late = DigitBoundInfer.analyze(ast, first)
+        late.refine(finite)
+        early = DigitBoundInfer.analyze(ast, finite)
+        assert late.by_expr.keys() == early.by_expr.keys()
+        for e, t in late.by_expr.items():
+            if t.msb is not None:
+                assert late.store.maximum(t.msb) == early.store.maximum(early.by_expr[e].msb), e.format()
 
     def test_exactness_a_narrower_range_shows(self):
         """`k + 1` under `_SAT8` is exact only once its range is in range."""
