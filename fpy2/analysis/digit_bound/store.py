@@ -386,6 +386,7 @@ class DigitBoundStore:
         """
         epoch = self._query_epoch()
         asked: list[Term] = []
+        above: list[int | None] = []
         for t in terms:
             hit = self._answers.get((t, assuming))
             if (hit is not None and hit[1] == epoch) or t in asked:
@@ -394,8 +395,11 @@ class DigitBoundStore:
                 self._answers[t, assuming] = (math.inf, epoch)
             else:
                 asked.append(t)
+                # a stale answer still bounds it: statements only narrow
+                above.append(hit[0] if hit is not None and isinstance(hit[0], int) else None)
         if asked:
-            for t, answer in zip(asked, self._solver.maximize(asked, self.closed(assuming))):
+            answers = self._solver.maximize(asked, self.closed(assuming), above)
+            for t, answer in zip(asked, answers):
                 self._answers[t, assuming] = (answer, epoch)
         return [self._answers[t, assuming][0] for t in terms]
 

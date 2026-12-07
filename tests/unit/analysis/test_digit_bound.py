@@ -63,7 +63,7 @@ class _FakeSolver:
     def establish(self, literal):
         pass
 
-    def maximize(self, objectives, assuming=frozenset()):
+    def maximize(self, objectives, assuming=frozenset(), above=None):
         self.asked.append(list(objectives))
         return [self.answer] * len(objectives)
 
@@ -1210,3 +1210,34 @@ class TestEpochs:
         assert not s.reaches([(x, 11)])
         assert solver.stats.checks == checks
         assert s.reaches([(x, 5)])
+
+
+class TestAWarmStart:
+    """A stale answer still bounds its term, since statements only narrow:
+    one the statements since leave exact is confirmed in a check after the
+    first, and a loose one gives the answer no bound would."""
+
+    @staticmethod
+    def _store():
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x = s.var('x')
+        s.le(x, 10)
+        s.ge(x, 0)
+        return s, x, solver
+
+    def test_an_exact_one_costs_two_checks(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        s.ge(x, 1)
+        checks = solver.stats.checks
+        assert s.maximum(x) == 10
+        assert solver.stats.checks - checks <= 2
+        assert solver.stats.confirmed == 1
+
+    def test_a_loose_one_gives_the_same_answer(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        s.le(x, 7)
+        assert s.maximum(x) == 7
+        assert solver.stats.confirmed == 0

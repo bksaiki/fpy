@@ -30,6 +30,7 @@ class Z3OptSolver(Z3Solver):
 
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
         named = {v.index for t in objectives for v, _ in t.coeffs}
         with self._query(named):

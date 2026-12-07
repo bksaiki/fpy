@@ -10,8 +10,8 @@ The table, `<results>/compilation/compile-times.csv` (`plots.py`), has a row
 per design and backend: whether FPy compiled it, why not, the seconds it
 took, and what digit-bound analysis asked of its solver (z3): the stores it
 made, the variables and constraints it stated, the queries it made and the
-satisfiability checks they took, how many degraded, and the seconds the
-solver took. Its provenance has the run's wall time. `--dump DIR` also writes
+satisfiability checks they took, how many a warm start settled, how many
+degraded, and the seconds the solver took. Its provenance has the run's wall time. `--dump DIR` also writes
 each generated model, for diffing two runs.
 
     python evaluation/compilation/compile_times.py -j 16
@@ -74,7 +74,7 @@ def generate(job: tuple[str, str, Path | None]) -> dict:
     return {'design': name, 'backend': backend, 'status': status, 'reason': reason,
             'seconds': seconds, 'stores': len(solvers), 'variables': stats.variables,
             'constraints': stats.constraints, 'queries': stats.queries,
-            'checks': stats.checks, 'degraded': stats.degraded,
+            'checks': stats.checks, 'confirmed': stats.confirmed, 'degraded': stats.degraded,
             'solver_seconds': stats.solver_time}
 
 

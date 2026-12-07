@@ -142,11 +142,11 @@ anything.
   once into its component's solver (`Solver.establish`).  A check passes only
   the rest of what its component's guards name (`_ComponentSolver._assumed`).
 - **Warm-started bisection.**  `maximize` takes a proven upper bound per
-  objective: the stale answer, else the format bounds' constants (a term's
-  bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard
-  of those bounds is among the query's literals.  `reaches(bound)` sat means the
-  answer is `bound`; otherwise bisect in `[model value, bound)`, with no
-  doubling.
+  objective: a stale answer.  `reaches(bound)` sat means the answer is
+  `bound`; otherwise bisect in `[model value, bound)`, with no doubling.
+  Format bounds' constants are not used: they sit far above most answers,
+  where bisecting from them costs more than doubling from the model value
+  (doubling is 2.45 checks per objective, measured).
 - **Lazy, per point.**  FI's `_meet_digit_bounds` asks `bounds(e)` where it
   reads one, so exactly the points FI consumes are solved.  Each point is its
   own maximization: maxima of different points are attained by different
@@ -232,7 +232,8 @@ is Phase 5d's code rerun beside Phase 7, the later phases' time baseline.
 | Phase 5d (on power) | triton | 177.9 | 27.8 | 56 | 65,832 | 122,186 | 846 | 49,678 | 0 | 2 |
 | Phase 7 (epochs) | cpp | 159.1 | 58.3 | 168 | 179,133 | 339,487 | 2,388 | 32,216 | 0 | 2 |
 | Phase 7 (epochs) | triton | 172.0 | 26.4 | 56 | 65,832 | 122,186 | 846 | 49,670 | 0 | 2 |
-| Phase 8 (warm start) | | | | | | | | | | |
+| Phase 8 (warm start) | cpp | 160.0 | 59.2 | 168 | 179,133 | 339,487 | 2,388 | 32,250 | 0 | 2 |
+| Phase 8 (warm start) | triton | 190.6 | 29.7 | 56 | 65,832 | 122,186 | 846 | 49,736 | 0 | 2 |
 | Phase 9 (loop) | | | | | | | | | | |
 
 ## Phases
@@ -572,13 +573,23 @@ Tests: `DB_TESTS`; record a measurement row.
 
 ### Phase 8 - Warm-started bisection
 
+**Done.**  Where it diverged:
+- Only stale answers warm-start.  On four designs a maximum took 4.9 checks:
+  1 to find a model, 2.45 doubling, 1.45 bisecting.  A stale answer
+  replaces the last two with one check when it is still exact; a format
+  bound's constant, far above most answers, would replace doubling with a
+  longer bisection.
+- `confirmed` counts a warm start settled in one check;
+  `compile_times.py` reports it.
+- Models identical; `confirmed` is 0 everywhere: with one round, nothing is
+  asked again after a statement.  Phase 9 is what re-asks.
+
 - `SolverStats.confirmed`: stale answers confirmed unchanged by a single
   check, the cost the epoch reopen condition (below) measures.
 - `Solver.maximize(objectives, assuming, above=None)`: `above[i]` a proven
   upper bound or `None`.  `_bisect` with a bound: `reaches(bound)` sat ->
   `bound`; else bisect in `[model value, bound)`.
-- `DigitBoundStore.maximums` passes the stale answer, else the format
-  bounds' constant where their guards are among the query's literals.
+- `DigitBoundStore.maximums` passes the stale answer.
 - `evaluation/sensitivity/` backends accept and may ignore `above`.
 
 Tests: `DB_TESTS`, `.venv/bin/python -m pytest evaluation/sensitivity/tests`,

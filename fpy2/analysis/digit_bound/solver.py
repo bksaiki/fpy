@@ -145,10 +145,13 @@ class Solver(Protocol):
 
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
         """An upper bound on the greatest value each of *objectives* can take
         under what was assumed, and the literals *assuming* -- every caller
-        may use each answer as one.  One call is one query.
+        may use each answer as one.  One call is one query.  *above* gives,
+        per objective, a proven upper bound to start from, or `None`; a
+        backend may ignore it.
 
         The maxima are independent: each may be attained by a different
         solution, as the bounds of one format are.  A backend that can
@@ -207,6 +210,9 @@ class SolverStats:
     """Satisfiability checks: a query is one or more."""
     variables: int = 0
     """Distinct variables the assumed constraints name."""
+    confirmed: int = 0
+    """Maxima settled by confirming the proven upper bound they started
+    from, in one check after the first."""
 
     def __add__(self, other: 'SolverStats') -> 'SolverStats':
         return SolverStats(*(a + b for a, b in zip(astuple(self), astuple(other))))
@@ -443,15 +449,16 @@ class _ComponentSolver[S]:
 
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
+        above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
         named = {v.index for t in objectives for v, _ in t.coeffs}
         with self._query(named):
             # each objective alone, against its own component: merging every
             # component a query happens to name would only grow later queries
             out = []
-            for t in objectives:
+            for t, bound in zip(objectives, above or [None] * len(objectives), strict=True):
                 vs = self._term_vars(t)
-                out.append(self._bisect(self._solver_for_vars(vs), t, self._assumed(vs, assuming)))
+                out.append(self._bisect(self._solver_for_vars(vs), t, self._assumed(vs, assuming), bound))
             return out
 
     def reaches(
@@ -521,7 +528,7 @@ class _ComponentSolver[S]:
         return (self._span + abs(objective.const)) * scale
 
     def _bisect(
-        self, solver: S, objective: Term, lits: tuple[int, ...],
+        self, solver: S, objective: Term, lits: tuple[int, ...], above: int | None = None,
     ) -> int | float:
         """The maximum by refutation: ``max >= k`` is one satisfiability
         question, and monotone in *k*, so a bracket and a bisection inside it
@@ -530,6 +537,10 @@ class _ComponentSolver[S]:
         The first check carries a model, and the objective's value there is
         one it genuinely attains, so the bracket starts from a real lower
         bound; doubling to widen keeps the search logarithmic.
+
+        With *above*, a proven upper bound, the bracket's top is known: one
+        check that it is reached settles the maximum, as it does where *above*
+        is an earlier answer the constraints stated since have not lowered.
 
         Sound because ``unsat`` is never spurious: every ``k`` it rules out is
         a genuine upper bound, so the answer is never below the true maximum.
@@ -548,13 +559,19 @@ class _ComponentSolver[S]:
         found = self._value(solver, objective)
         lo = found if found is not None else 0
 
-        # widen upward by doubling the gap until the objective cannot reach
-        step, hi = 1, lo + 1
-        while self._reaches(solver, objective, hi, lits):
-            lo, step = hi, step * 2
-            hi = lo + step
-            if lo > ceiling:
-                return math.inf
+        if above is not None and above >= lo:
+            if self._reaches(solver, objective, above, lits):
+                self.stats.confirmed += 1
+                return above
+            hi = above
+        else:
+            # widen upward by doubling the gap until the objective cannot reach
+            step, hi = 1, lo + 1
+            while self._reaches(solver, objective, hi, lits):
+                lo, step = hi, step * 2
+                hi = lo + step
+                if lo > ceiling:
+                    return math.inf
 
         # invariant: reaches(lo), not reaches(hi); the maximum is in [lo, hi)
         while hi - lo > 1:
