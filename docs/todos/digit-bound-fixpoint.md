@@ -211,7 +211,8 @@ other count is exact.
 | Phase 3 (no queries in the walk) | triton | 189.8 | 31.9 | 56 | 52,699 | 93,628 | 846 | 49,774 | 0 | 2 |
 | Phase 5a (fact literals) | cpp | 217.8 | 79.1 | 168 | 158,190 | 274,576 | 2,388 | 32,168 | 0 | 2 |
 | Phase 5a (fact literals) | triton | 281.0 | 42.9 | 56 | 57,945 | 99,578 | 846 | 49,682 | 0 | 2 |
-| Phase 5b (guarded joins) | | | | | | | | | | |
+| Phase 5b (guarded joins) | cpp | 233.7 | 92.4 | 168 | 179,133 | 339,487 | 2,388 | 32,068 | 0 | 2 |
+| Phase 5b (guarded joins) | triton | 280.5 | 47.3 | 56 | 65,832 | 122,186 | 846 | 49,700 | 0 | 2 |
 | Phase 5c (view-independent walk) | | | | | | | | | | |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
@@ -427,6 +428,23 @@ now carry the asserted literals).
 
 #### Phase 5b - Dropped arms and returns as guarded joins
 
+**Done.**  Where it diverged:
+- Each site mixes identity with constraints.  `_live_arms` stays, read
+  from the walk's view, only for identity (`_unify_elements`,
+  `_one_space`); a single syntactic return still shares its terms as `ret`.
+- Literals: `zero(loc)` (`IfExpr` arms), `nodigits(loc)` (phi arms),
+  `nofinite(loc)` (returns), beside 5a's `finite(loc)`.
+- Phi: a bracket over every written arm, plus, per arm `A`,
+  `nodigits(A) ->` the other arm's bracket, under `high(phi)` and, with
+  `finite(A)` too, without it.
+- Returns: not 2^k - 2 guarded merges but stand-ins (`_skip_non_finite`,
+  `_stand_in`): each return's term, short of the result's under
+  `nofinite(r)`, so one `max` / `min` over them skips every such return.
+  A stand-in varies over its term's index spaces, or replay would share it
+  across copies.
+- `_all` is generic.  Models identical; constraints 24% over 5a, C++ solver
+  time 17%.
+
 The `_visit_branches`, `_live_arms` and `_visit_return` rows above.
 
 Tests: `DB_TESTS`.  Snapshot identical; record a measurement row.
@@ -512,6 +530,8 @@ Each candidate is removed only if the snapshot is unchanged without it:
 - The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
 - `DigitBoundStore._prec`, which only shares one `maximums` call between
   `prec` and `digit_bounds`: inline it into both.
+- `_type_of`'s `type: ignore[arg-type]` (`infer.py`), which predates this
+  plan: narrow the dict by the key's type instead.
 - Names in code this plan did not write, to match the code it did: a
   parameter `of` (an expression or definition a fact is about) becomes `loc`,
   and `lit` / `lits` become `literal` / `literals`.  `of` is in

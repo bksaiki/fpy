@@ -169,11 +169,23 @@ class _Fact(Enum):
 
     FINITE = auto()
     """Every value is finite."""
+    ZERO = auto()
+    """Every value is a zero."""
+    NO_DIGITS = auto()
+    """No value is finite and non-zero."""
+    NO_FINITE = auto()
+    """No value is finite."""
 
     def holds(self, view: 'FormatView', loc: 'Expr | Definition') -> bool:
         match self:
             case _Fact.FINITE:
                 return not view.has_non_finite(loc)
+            case _Fact.ZERO:
+                return view.int_value(loc) == 0
+            case _Fact.NO_DIGITS:
+                return not view.has_digits(loc)
+            case _Fact.NO_FINITE:
+                return not view.has_finite(loc)
             case _:
                 raise RuntimeError(f'unreachable: {self}')
 
@@ -418,9 +430,9 @@ def _encloses(outer: tuple[Stmt, ...] | None, inner: tuple[Stmt, ...]) -> bool:
     return outer is not None and inner[:len(outer)] == outer
 
 
-def _all(ts: Iterable[Term | None]) -> list[Term] | None:
+def _all[T](ts: Iterable[T | None]) -> list[T] | None:
     """*ts* as a list, or `None` if any is missing."""
-    out: list[Term] = []
+    out: list[T] = []
     for t in ts:
         if t is None:
             return None
@@ -507,7 +519,6 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _arms: tuple[int, ...]
     """The literals of the `if` arms around the walk."""
     _arms_of: dict[Expr | Stmt, tuple[int, ...]]
-    _dropped: bool
     """Whether a return producing no finite value was left out."""
     _index_binder: dict[Definition, Key]
     """The binder whose index each loop target is."""
@@ -578,7 +589,6 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._list_keys = set()
         self._arms = ()
         self._arms_of = {}
-        self._dropped = False
         self._index_binder = {}
         self._walk = self.store.spaces.walk()
         self._callees = {}
@@ -933,20 +943,23 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._mark_elt(d, dst.msb, dst.value)
 
     def _bracket(
-        self, terms: Terms, d: Expr | Definition, srcs: list[Terms], *, finite: bool = False,
+        self, terms: Terms, d: Expr | Definition, srcs: list[Terms], *,
+        finite: bool = False, guard: tuple[int, ...] = (),
     ) -> None:
-        """Bound *terms*, *d*'s, by every one of *srcs*."""
+        """Bound *terms*, *d*'s, by every one of *srcs*, where *guard* holds.
+        With *finite*, only where *d* is finite: what *srcs* leave out may not
+        be."""
         srcs = self._aligned(d, srcs)
         msbs = [s.msb for s in srcs if s.msb is not None]
         lsbs = [t for t in (self._elt_lsb(d, s) for s in srcs) if t is not None]
         if terms.msb is not None and len(msbs) == len(srcs):
-            guard = self.store.high(terms.msb) if finite else ()
-            self.store.le_max(terms.msb, msbs, guard=guard)
+            high = self.store.high(terms.msb) if finite else ()
+            self.store.le_max(terms.msb, msbs, guard=(*guard, *high))
             if not finite:
                 # one of them, so finite wherever every one is
-                self._implied_high(terms.msb, msbs)
+                self._implied_high(terms.msb, msbs, guard)
         if terms.lsb is not None and len(lsbs) == len(srcs):
-            self._grid_ge(terms.lsb, *lsbs)
+            self._grid_ge(terms.lsb, *lsbs, guard=guard)
 
     def _aligned(
         self, d: Expr | Definition | FuncDef, srcs: list[Terms], keys: tuple[Key, ...] | None = None,
@@ -1248,7 +1261,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case Add() | Sub():
                 return (e.first, e.second)
             case IfExpr():
-                return tuple(self._live_arms(e))
+                return (e.ift, e.iff)
             case ListExpr():
                 return tuple(e.elts)
             case Min() | Max():
@@ -1266,6 +1279,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 ts = self._msbs(*self._operands(e))
                 if ts is not None:
                     store.le_max(t, ts)
+                for zero, other in self._zero_arms(e):
+                    u = self._msb_of(other)
+                    if u is not None:
+                        store.le(t, u, guard=(zero,))
             case AMin() | AMax():
                 # one element, and not every element: the worst one
                 w = self._witness(e)
@@ -1367,6 +1384,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
             msbs = self._msbs(*total)
             if msbs is not None:
                 self._implied_high(logb, msbs)
+            for zero, other in self._zero_arms(e):
+                u = self._msb_of(other)
+                if u is not None:
+                    self._implied_high(logb, [u], (zero,))
 
     @staticmethod
     def _strict_operands(e: Expr) -> tuple[Expr, ...]:
@@ -1389,7 +1410,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case Copysign():
                 return (e.first,)
             case IfExpr():
-                return tuple(self._live_arms(e))
+                return (e.ift, e.iff)
             case ListExpr():
                 return tuple(e.elts)
             case _:
@@ -1414,9 +1435,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
             return ctx.overflow in (OverflowMode.WRAP, OverflowMode.SATURATE)
         return isinstance(ctx, RealContext | MPFixedContext | MPFloatContext | MPSFloatContext)
 
-    def _implied_high(self, of: Term, by: Sequence[Term]) -> None:
-        """Every one of *by* finite implies *of* is."""
-        premises = [lit for t in by for lit in self.store.high(t)]
+    def _implied_high(self, of: Term, by: Sequence[Term], given: tuple[int, ...] = ()) -> None:
+        """Every one of *by* finite implies *of* is, where *given* holds."""
+        premises = [*given, *(lit for t in by for lit in self.store.high(t))]
         for b in self.store.high(of):
             self.store.imply(premises, b)
 
@@ -1446,6 +1467,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 gs = self._lsbs(*self._operands(e))
                 if gs is not None:
                     self._grid_ge(g, *gs)
+                for zero, other in self._zero_arms(e):
+                    u = self._lsb_of(other)
+                    if u is not None:
+                        self._grid_ge(g, u, guard=(zero,))
             case Mul():
                 lhs, rhs = self._lsb_of(e.first), self._lsb_of(e.second)
                 if lhs is not None and rhs is not None:
@@ -1555,8 +1580,16 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 # enough for a position built from it to materialize.
                 return self._fresh_value(e) if self.view.int_range(e) else None
 
+    def _zero_arms(self, e: Expr) -> list[tuple[int, Expr]]:
+        """For an `IfExpr`, each arm's literal "only zero" with the other arm:
+        a zero has no digits, so where one arm is zero, the other bounds *e*."""
+        if not isinstance(e, IfExpr):
+            return []
+        return [(self._fact(_Fact.ZERO, e.ift), e.iff), (self._fact(_Fact.ZERO, e.iff), e.ift)]
+
     def _live_arms(self, e: IfExpr) -> list[Expr]:
-        """The arms of *e* that state a magnitude.
+        """The arms of *e* that state a magnitude, as the walk's view reads
+        them: which index spaces *e* shares, which no later view changes.
 
         A zero arm has no digits, so it neither raises the magnitude nor
         lowers the grid -- the same reading `_visit_branches` gives the
@@ -1817,21 +1850,23 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self._unify_elements(phi, ift)
             self._unify_elements(phi, iff)
             self._finite_backward(phi, (then_fin | self._implied_by(ift)) & (else_fin | self._implied_by(iff)))
-            # An arm with no digits -- no finite non-zero value -- states
-            # nothing, so it is dropped rather than joined, as
-            # `_visit_return` drops a path returning only infinities.
-            # So is an arm leaving a built element unwritten: it is uninitialized.
+            # An arm leaving a built element unwritten is left out: it is
+            # uninitialized.  An arm with no digits -- no finite non-zero
+            # value -- states nothing, so where it has none, the other arm
+            # alone bounds the phi, as `_merge_returns` does for returns.
             unwritten = {d for d in (ift, iff) if phi in self._in_build and d not in self._in_build}
-            live = [
-                self.out.by_def.get(d)
-                for d in (ift, iff)
-                if self.view.has_digits(d) and d not in unwritten
-            ]
-            if live and all(t is not None for t in live):
-                # where an arm left out is not finite, so is the phi
-                dropped = any(self.view.has_non_finite(d) for d in (ift, iff)
-                              if not self.view.has_digits(d))
-                self._bracket(self._def(phi), phi, live, finite=dropped)  # type: ignore[arg-type]
+            written = [d for d in (ift, iff) if d not in unwritten]
+            terms = _all(self.out.by_def.get(d) for d in written)
+            if written and terms is not None:
+                self._bracket(self._def(phi), phi, terms)
+            for gone, kept in ((written, written[::-1]) if len(written) == 2 else ()):
+                t = self.out.by_def.get(kept)
+                if t is None:
+                    continue
+                no_digits = self._fact(_Fact.NO_DIGITS, gone)
+                # where the arm left out is not finite, neither is the phi
+                self._bracket(self._def(phi), phi, [t], finite=True, guard=(no_digits,))
+                self._bracket(self._def(phi), phi, [t], guard=(no_digits, self._fact(_Fact.FINITE, gone)))
             if unwritten:
                 value = next((self._def_value(d) for d in (ift, iff) if d not in unwritten), None)
             else:
@@ -2795,25 +2830,22 @@ class _DigitBoundInferInstance(DefaultVisitor):
         # A caller can use the result as a rounding position, and `value_of`
         # is lazy, so the value has to be named before the walk leaves.
         self.value_of(stmt.expr)
-        # A path returning nothing but infinities and NaNs states no
-        # magnitude: `logb` bounds the finite values, and this one has none.
-        if not self.view.has_finite(stmt.expr):
-            self._dropped = True
-        else:
-            t = self.out.by_expr.get(stmt.expr) or Terms()
-            # the result is this return's value at the iterations it ran at,
-            # which do not vary with the binders it ran in
-            inner = self._binders[len(self.params.outer):]
-            if inner:
-                t = self._copy(t, inner, _Witness(id(stmt)), self.params.outer)
-            self._returns.append((stmt.expr, t))
+        t = self.out.by_expr.get(stmt.expr) or Terms()
+        # the result is this return's value at the iterations it ran at,
+        # which do not vary with the binders it ran in
+        inner = self._binders[len(self.params.outer):]
+        if inner:
+            t = self._copy(t, inner, _Witness(id(stmt)), self.params.outer)
+        self._returns.append((stmt.expr, t))
 
     def _merge_returns(self) -> Terms:
         """The result is one of the returns: as far as the widest reaches, no
         finer than the coarsest, and valued as one of them.  A return reached
         only where some definition is non-finite is not taken where it is
-        finite, so the rest bound the result there too."""
-        if len(self._returns) <= 1 and not self._dropped:
+        finite, so the rest bound the result there too.  A return of nothing
+        but infinities and NaNs states no magnitude, so where some return has
+        no finite value, the rest bound the result where it is finite."""
+        if len(self._returns) <= 1:
             return replace(self._returns[0][1]) if self._returns else Terms()
         tag = len(self.out.by_expr)
         terms = [t for _, t in self._returns]
@@ -2824,25 +2856,22 @@ class _DigitBoundInferInstance(DefaultVisitor):
         msbs = _all(t.msb for t in terms)
         lsbs = _all(t.lsb for t in terms)
         values = _all(t.value for t in terms)
-        # where a return left out ran, the result is not finite
         if msbs:
             merged.msb = self._var(f'msbR{tag}')
-            high = self.store.high(merged.msb) if self._dropped else ()
-            self.store.le_max(merged.msb, msbs, guard=high)
-            if not self._dropped:
-                self._implied_high(merged.msb, msbs)
-            elif len(msbs) == 1:
-                # finite only where the one return that can be ran
-                self._implied_high(msbs[0], [merged.msb])
         if lsbs:
             merged.lsb = self._var(f'lsbR{tag}')
             self._lsb_vars.update(v.index for v, _ in merged.lsb.coeffs)
-            self._grid_ge(merged.lsb, *lsbs)
         if values:
             merged.value = self._var(f'VR{tag}')
-            guard = (*self.store.high(merged.value), *self.store.not_neg_inf(merged.value)) if self._dropped else ()
-            self.store.le_max(merged.value, values, guard=guard)
-            self.store.ge_min(merged.value, values, guard=guard)
+        if merged.msb is not None and msbs:
+            self.store.le_max(merged.msb, msbs)
+            self._implied_high(merged.msb, msbs)
+        if merged.lsb is not None and lsbs:
+            self._grid_ge(merged.lsb, *lsbs)
+        if merged.value is not None and values:
+            self.store.le_max(merged.value, values)
+            self.store.ge_min(merged.value, values)
+        self._skip_non_finite(merged, terms)
         for d in self._non_finite_defs():
             taken = [t for e, t in self._returns
                      if self._classes.class_at(d, e) & (ValueClass.ZERO | ValueClass.FINITE)]
@@ -2850,6 +2879,46 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for lit in self._finite_lits(d):
                     self._one_of(merged, taken, (lit,))
         return merged
+
+    def _skip_non_finite(self, merged: Terms, terms: list[Terms]) -> None:
+        """Where some returns have no finite value, the rest bound *merged*
+        where it is finite.  Each return stands in by a term no further out
+        than its own, and, where it has no finite value, short of *merged*'s:
+        a bound over the stand-ins skips it, however many are skipped, and
+        holds of none where every one is."""
+        gone = [self._fact(_Fact.NO_FINITE, e) for e, _ in self._returns]
+        msbs = _all(t.msb for t in terms)
+        lsbs = _all(t.lsb for t in terms)
+        values = _all(t.value for t in terms)
+        if merged.msb is not None and msbs is not None:
+            high = self.store.high(merged.msb)
+            self.store.le_max(merged.msb, [self._stand_in(m, merged.msb - 1, g) for g, m in zip(gone, msbs)], guard=high)
+            for i, m in enumerate(msbs):
+                # finite only where the one return that can be ran
+                self._implied_high(m, [merged.msb], tuple(g for j, g in enumerate(gone) if j != i))
+            if merged.lsb is not None and lsbs is not None:
+                stand = [self._stand_in(t, merged.lsb + 1, g, below=True) for g, t in zip(gone, lsbs)]
+                self.store.ge_min(merged.lsb, stand, guard=high)
+        if merged.value is not None and values is not None:
+            finite = (*self.store.high(merged.value), *self.store.not_neg_inf(merged.value))
+            above = [self._stand_in(v, merged.value - 1, g) for g, v in zip(gone, values)]
+            under = [self._stand_in(v, merged.value + 1, g, below=True) for g, v in zip(gone, values)]
+            self.store.le_max(merged.value, above, guard=finite)
+            self.store.ge_min(merged.value, under, guard=finite)
+
+    def _stand_in(self, t: Term, beyond: Term, gone: int, *, below: bool = False) -> Term:
+        """A term at most *t* (at least, *below*), and at most *beyond* (at
+        least) where *gone* holds.  It varies as *t* does."""
+        d = self._var(f'S{len(self.out.by_expr)}')
+        for v, _ in d.coeffs:
+            self.store.spaces.bound(v.index, self._varies(t))
+        if below:
+            self.store.ge(d, t)
+            self.store.ge(d, beyond, guard=(gone,))
+        else:
+            self.store.le(d, t)
+            self.store.le(d, beyond, guard=(gone,))
+        return d
 
     def _merged_elements(self) -> tuple[Key, ...]:
         """The element spaces of the list several returns merge into, each one
@@ -2866,7 +2935,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         lists = [e for e, _ in self._returns if isinstance(self._type_of(e), ListType)]
         if not lists:
             return ()
-        if len(self._returns) == 1 and not self._dropped:
+        if len(self._returns) == 1:
             return self._all_elements(lists[0])
         keys = self._merged_elements()
         ret = self.out.ret
