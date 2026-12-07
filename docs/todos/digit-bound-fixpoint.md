@@ -94,7 +94,7 @@ falls in one of three classes:
 
 | class | reads | treatment |
 |---|---|---|
-| **bound** | `logb_range`, `int_range`, precision | a **format-bound site**: a bound on a term, restated each round. |
+| **bound** | `logb_range`, `int_range` | a **format-bound site**: a bound on a term, restated each round. |
 | **fact** | `has_digits`, `has_finite`, `has_non_finite`, an `IfExpr` arm `== 0`, `_exact_int`'s range | a **fact literal**: the walk emits the always-sound constraint, plus the stronger one guarded by the literal.  `refine` establishes the literals FI proves. |
 | **identity** | `int_value` (constants, range keys, `2 ** k`, zero tests, loop counters), `int_range` *being known* (whether a value term exists), `_live_arms` (index-space sharing), `view_of_call` | which terms and spaces exist.  Read from FI round 1, which DB does not influence, so it is an input, not a guess. |
 
@@ -122,17 +122,13 @@ site's last and literals not yet established, recursing into callees
 through `by_call` and `view_of_call`; it returns whether it appended
 anything.
 
-New format bound: **precision**, `msb - lsb + 1 <= p` where the format has `p`
-digits, under the same guards.
-
 ## Solving
 
-- **Epochs.**  The store alternates strictly: the walk and each `refine`
-  only state constraints; each FI pass only queries.  An epoch is one stretch
-  of either, numbered by a counter in the store, and every cached answer
-  carries the epoch it was computed in.  Within a query epoch the store does
-  not change, so a cached answer is exact.  The store asserts the alternation:
-  no `_add` during a solve, no query during a walk or `refine`.
+- **Epochs.**  The store alternates: the walk and each `refine` only state
+  constraints; each FI pass only queries.  An epoch begins at the first query
+  after anything was stated (`DigitBoundStore._dirty`), and every cached
+  answer carries the epoch it was computed in.  Within an epoch the store does
+  not change, so a cached answer is exact.  A query during a walk is refused.
 - **Stale answers are upper bounds.**  An answer from an earlier epoch
   warm-starts the re-solve; a stale `False` from `reaches` is still `False`.  A
   degraded answer (a timeout's `inf` or `True`) is never reused as a
@@ -147,8 +143,8 @@ digits, under the same guards.
   the rest of what its component's guards name (`_ComponentSolver._assumed`).
 - **Warm-started bisection.**  `maximize` takes a proven upper bound per
   objective: the stale answer, else the format bounds' constants (a term's
-  bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of
-  those bounds is among the query's literals.  `reaches(bound)` sat means the
+  bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard
+  of those bounds is among the query's literals.  `reaches(bound)` sat means the
   answer is `bound`; otherwise bisect in `[model value, bound)`, with no
   doubling.
 - **Lazy, per point.**  FI's `_meet_digit_bounds` asks `bounds(e)` where it
@@ -191,7 +187,7 @@ Recorded by `evaluation/compilation/compile_times.py`, per design and backend
 | constraints | existing `SolverStats.constraints` |
 | queries | existing `SolverStats.queries`: `maximize` + `reaches` calls |
 | checks | new `SolverStats.checks`: satisfiability checks, i.e. solver calls |
-| confirmed | new, from Phase 7: stale answers confirmed by one check |
+| confirmed | new, from Phase 8: stale answers confirmed by one check |
 | solver seconds | existing `SolverStats.solver_time` |
 | degraded | existing `SolverStats.degraded` |
 | rounds | new, from Phase 9: FI rounds per pipeline run |
@@ -212,7 +208,9 @@ seconds summed per design.  Snapshots and tables under
 `evaluation/results/digit-bound-fixpoint/<phase>/` (git-ignored).  `checks`
 varies by about 0.3% between identical runs (z3's models depend on process
 history), and seconds by about 10% (Phases 2 and 3, each run twice); every
-other count is exact.
+other count is exact.  Phases 1-5d ran on battery; Phase 7 on, on power, which
+raises the clock: seconds compare only within each group.  "5d (on power)"
+is Phase 5d's code rerun beside Phase 7, the later phases' time baseline.
 
 | after | backend | gen s | solver s | stores | variables | constraints | queries | checks | degraded | rounds |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -230,7 +228,10 @@ other count is exact.
 | Phase 5c (view-independent walk) | triton | 249.1 | 42.4 | 56 | 65,832 | 122,186 | 846 | 49,654 | 0 | 2 |
 | Phase 5d (held literals as facts) | cpp | 194.4 | 74.6 | 168 | 179,133 | 339,487 | 2,388 | 32,118 | 0 | 2 |
 | Phase 5d (held literals as facts) | triton | 221.7 | 36.6 | 56 | 65,832 | 122,186 | 846 | 49,692 | 0 | 2 |
-| Phase 7 (epochs) | | | | | | | | | | |
+| Phase 5d (on power) | cpp | 158.9 | 59.9 | 168 | 179,133 | 339,487 | 2,388 | 32,286 | 0 | 2 |
+| Phase 5d (on power) | triton | 177.9 | 27.8 | 56 | 65,832 | 122,186 | 846 | 49,678 | 0 | 2 |
+| Phase 7 (epochs) | cpp | 159.1 | 58.3 | 168 | 179,133 | 339,487 | 2,388 | 32,216 | 0 | 2 |
+| Phase 7 (epochs) | triton | 172.0 | 26.4 | 56 | 65,832 | 122,186 | 846 | 49,670 | 0 | 2 |
 | Phase 8 (warm start) | | | | | | | | | | |
 | Phase 9 (loop) | | | | | | | | | | |
 
@@ -244,8 +245,8 @@ Common test set, `DB_TESTS`:
         tests/unit/analysis/test_format_infer.py
 
 **Output snapshot.**  Every phase diffs `--dump` against the previous phase's.
-Phases 2, 4, 5, 7, 8 and 10 must produce identical output.  Phases 3, 6
-and 9 may only tighten.  Any loosening is a bug.
+Phases 2, 4, 5, 7, 8 and 10 must produce identical output.  Phases 3 and 9
+may only tighten (6 was dropped).  Any loosening is a bug.
 
 ### Phase 1 - Baseline and regression net
 
@@ -529,32 +530,50 @@ and the walk's replay of them.
 
 ### Phase 6 - Precision format bounds
 
+**Dropped.**  `lsb - msb >= 1 - p` is true of every value, but a list's (or a
+loop's) `lsb` is one solver variable for every element, and a rule between it
+and a scalar (`lsb(sum) >= lsb_x`) is sound only because that variable may
+sit below every element's grid.  Coupling it to `msb_x` lets one variable pair
+stand for the largest element's magnitude and the finest element's grid at
+once: the oracle found `P(sum(xs)) = 276` above the store's bound on 70
+programs.  Restricted to values outside every binder, it was sound and
+tightened no model (C++ 1% more constraints).  A per-element digit term beside
+the shared `lsb`, with every grid rule twinned over it, would express it; that
+is a change to the summary encoding, not to this plan.
+
 - `FormatView.prec(of)` and `FormatAnalysis.prec`: a format's digit count,
   where finite.
 - Format-bound sites of side precision: `msb - lsb + 1 <= p`.
 
-Tests: `DB_TESTS`; snapshot may tighten.
-
 ### Phase 7 - Epochs; stale answers kept
+
+**Done.**  Where it diverged:
+- No assertion of the alternation beyond the walk's: an epoch begins at the
+  first query after a statement (`_query_epoch`, `_dirty`), whatever stated
+  it -- `_add`, `imply`, `establish` -- so nothing else needs refusing.
+- `SolverStats.confirmed` moved to Phase 8, which is what fills it.
+- Tests: `TestEpochs` (reused within an epoch; a maximum asked again after a
+  statement; a refutation reused across one, with no check).
+- Models identical; no measurable change in time or checks, run back to
+  back with 5d's code (the plan's one round asks each point once).
 
 - `DigitBoundStore`: an epoch counter, advanced when the store switches
   between stating and querying.  `_answers` and `_decisions` entries carry
   their epoch; `_add` no longer clears them.  An entry from the current epoch
   is returned; a stale maximum is kept for Phase 8; a stale `False` decision is
-  returned as is.  Assertions enforce the alternation; `establish` states.
+  returned as is.
 - Cache keys use the caller's assumptions, before closure (see "Solving").
-- `SolverStats.confirmed`: stale answers confirmed unchanged by a single
-  check (filled from Phase 8), the cost the reopen condition below measures.
 - No solver protocol change.
 
 Separate because it changes the store's invalidation contract, on which
 Phases 8-9 rely, without changing any answer.
 
-Tests: `DB_TESTS`, plus a unit test that a query between two `_add`s outside
-a solve raises; record a measurement row.
+Tests: `DB_TESTS`; record a measurement row.
 
 ### Phase 8 - Warm-started bisection
 
+- `SolverStats.confirmed`: stale answers confirmed unchanged by a single
+  check, the cost the epoch reopen condition (below) measures.
 - `Solver.maximize(objectives, assuming, above=None)`: `above[i]` a proven
   upper bound or `None`.  `_bisect` with a bound: `reaches(bound)` sat ->
   `bound`; else bisect in `[model value, bound)`.
@@ -590,10 +609,10 @@ Each candidate is removed only if the snapshot is unchanged without it:
 
 - `_meet_digit_bounds`'s `fmt == REAL_FORMAT` replace branch: the ceiling
   meet covers it.
-- `_meet_digit_bounds`'s operand precision clamp ("rounding in range never
-  raises precision"): a precision format bound on the operand may already
-  state it.
 - The `FormatInfer.analyze` and `infer.py` docstrings' two-pass rationale.
+- Building z3 terms through z3py (`Z3Solver._to_z3`, `_encode`): about 4 s
+  of a profiled `amd.cdna3.fp8`; z3's low-level API would skip most of it.
+  Engineering, not design; measure after Phase 9 first.
 - `DigitBoundStore._prec`, which only shares one `maximums` call between
   `prec` and `digit_bounds`: inline it into both.
 - `_type_of`'s `type: ignore[arg-type]` (`infer.py`), which predates this

@@ -1175,3 +1175,38 @@ class TestTheWalkIsIndependentOfItsView:
         add = next(e for e in first.by_expr if e.format() == '(k + 1)')
         assert first.int_range(add) is not None
         self._commutes(ast, first, _RefinedView(first, first, {add: (-8, 8)}))
+
+
+class TestEpochs:
+    """An answer is reused within the epoch it was asked in; a refutation
+    outlives later statements, which only narrow; a maximum does not."""
+
+    @staticmethod
+    def _store():
+        solver = Z3Solver()
+        s = DigitBoundStore(solver)
+        x = s.var('x')
+        s.le(x, 10)
+        return s, x, solver
+
+    def test_within_an_epoch_an_answer_is_reused(self):
+        s, x, solver = self._store()
+        assert s.maximum(x) == 10
+        checks = solver.stats.checks
+        assert s.maximum(x) == 10
+        assert solver.stats.checks == checks
+
+    def test_a_maximum_is_asked_again_after_a_statement(self):
+        s, x, _ = self._store()
+        assert s.maximum(x) == 10
+        s.le(x, 5)
+        assert s.maximum(x) == 5
+
+    def test_a_refutation_outlives_a_statement(self):
+        s, x, solver = self._store()
+        assert not s.reaches([(x, 11)])
+        s.le(x, 5)
+        checks = solver.stats.checks
+        assert not s.reaches([(x, 11)])
+        assert solver.stats.checks == checks
+        assert s.reaches([(x, 5)])

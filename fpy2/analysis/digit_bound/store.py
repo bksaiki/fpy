@@ -28,13 +28,21 @@ class DigitBoundStore:
     _solver: Solver
     _constraints: list[Constraint]
 
-    _answers: dict[tuple[Term, frozenset[int]], int | float]
-    """Each term's maximum under each assumption set, which :meth:`_add` and
-    :meth:`imply` invalidate."""
+    _answers: dict[tuple[Term, frozenset[int]], tuple[int | float, int]]
+    """Each term's maximum under each assumption set, as asked (before
+    closure), with the epoch it was answered in."""
 
-    _decisions: dict[tuple, bool]
-    """Each :meth:`reaches` question's answer, kept apart from
+    _decisions: dict[tuple, tuple[bool, int]]
+    """Each :meth:`reaches` question's answer and epoch, kept apart from
     :attr:`_answers`: a decision is not a maximum."""
+
+    _epoch: int
+    """Advanced at the first query after anything is stated.  An answer from
+    the current epoch is exact; an earlier one is stale but, since statements
+    only narrow, still an upper bound, and a stale refutation still one."""
+
+    _dirty: bool
+    """Whether anything was stated since the current epoch began."""
 
     _n_lits: int
     """How many guard literals exist."""
@@ -88,6 +96,8 @@ class DigitBoundStore:
         self._constraints = []
         self._answers = {}
         self._decisions = {}
+        self._epoch = 0
+        self._dirty = False
         self._n_lits = 0
         self._own = {}
         self._owner = {}
@@ -111,8 +121,7 @@ class DigitBoundStore:
             for v, _ in t.coeffs:
                 self._naming.setdefault(v.index, []).append(len(self._constraints) - 1)
         self._solver.assume(c)
-        self._answers.clear()
-        self._decisions.clear()
+        self._dirty = True
 
     def var(self, name: str) -> Term:
         """A fresh variable, as a term."""
@@ -275,8 +284,7 @@ class DigitBoundStore:
                 self._imp_naming.setdefault(owner[0], []).append(k)
         if ps <= self._holding:
             self._hold(b)
-        self._answers.clear()
-        self._decisions.clear()
+        self._dirty = True
 
     def establish(self, literal: int) -> bool:
         """Make *literal* hold everywhere: a fact proved outside this store,
@@ -285,8 +293,7 @@ class DigitBoundStore:
         if literal in self._holding:
             return False
         self._hold(literal)
-        self._answers.clear()
-        self._decisions.clear()
+        self._dirty = True
         return True
 
     def _hold(self, literal: int) -> None:
@@ -377,21 +384,20 @@ class DigitBoundStore:
         A free term is unbounded above, which a set lookup settles where the
         solver would have to search.
         """
-        assert not self.walking, 'a query during a walk'
-        assuming = self.closed(assuming)
+        epoch = self._query_epoch()
         asked: list[Term] = []
         for t in terms:
-            key = (t, assuming)
-            if key in self._answers or t in asked:
+            hit = self._answers.get((t, assuming))
+            if (hit is not None and hit[1] == epoch) or t in asked:
                 continue
             if self._free(t):
-                self._answers[key] = math.inf
+                self._answers[t, assuming] = (math.inf, epoch)
             else:
                 asked.append(t)
         if asked:
-            for t, answer in zip(asked, self._solver.maximize(asked, assuming)):
-                self._answers[(t, assuming)] = answer
-        return [self._answers[(t, assuming)] for t in terms]
+            for t, answer in zip(asked, self._solver.maximize(asked, self.closed(assuming))):
+                self._answers[t, assuming] = (answer, epoch)
+        return [self._answers[t, assuming][0] for t in terms]
 
     def reaches(
         self, bounds: Sequence[tuple[Term, int]],
@@ -408,14 +414,25 @@ class DigitBoundStore:
         """
         if not bounds:
             return False
-        assert not self.walking, 'a query during a walk'
-        assuming = self.closed(assuming)
+        epoch = self._query_epoch()
         key = (tuple(bounds), assuming)
-        answer = self._decisions.get(key)
-        if answer is None:
-            answer = any(self._at_least(t, k, assuming) for t, k in bounds)
-            self._decisions[key] = answer
+        hit = self._decisions.get(key)
+        # a refutation stays one: statements only narrow
+        if hit is not None and (hit[1] == epoch or not hit[0]):
+            return hit[0]
+        closed = self.closed(assuming)
+        answer = any(self._at_least(t, k, closed) for t, k in bounds)
+        self._decisions[key] = (answer, epoch)
         return answer
+
+    def _query_epoch(self) -> int:
+        """The epoch a query is answered in: a new one where anything was
+        stated since the last query."""
+        assert not self.walking, 'a query during a walk'
+        if self._dirty:
+            self._epoch += 1
+            self._dirty = False
+        return self._epoch
 
     def _free(self, term: Term) -> bool:
         """Whether *term* names a variable no constraint mentions, which runs
