@@ -29,6 +29,7 @@ from ..analysis.array_size import (
     TupleSize,
     concrete_size,
 )
+from ..analysis.call_graph import CallGraph
 from ..analysis.define_use import AssignDef, DefineUse
 from ..analysis.digit_bound import DigitBoundParams, DigitBoundStore, Terms
 from ..analysis.digit_bound.spaces import Key
@@ -738,10 +739,12 @@ class Specialize:
             # `use_digit_bounds`: the spec key carries the relational bounds, so two
             # callers whose context differs must not share a spec -- and the
             # params this captures are what carry that context into the emit.
+            # Both are read only at calls, so a spec with none goes without.
             classes = ValueClassInfer.analyze(
                 mono, alias=Alias.analyze(mono, summaries=escapes))
+            calls = CallGraph.analyze(mono).call_sites[mono]
             fa = FormatInfer.analyze(
-                mono, use_digit_bounds=use_digit_bounds, value_classes=classes)
+                mono, use_digit_bounds=use_digit_bounds and bool(calls), value_classes=classes)
             pe = fa.partial_eval
             # the caller without relations, for a call another already reached
             plain: FormatAnalysis | None = None

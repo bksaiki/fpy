@@ -1,10 +1,26 @@
 # Digit-bound inference: speedups
 
+Implementation plan.  Phases 1 and 2 are settled; Phase 3 measures and decides
+what follows.  One phase per commit.
+
 Format inference and digit-bound inference form a reduced product iterated to
 a fixpoint (`digit-bound.md`, section 7).  The plan that built it, with every
 phase's measurements, is in git history:
-`git log --diff-filter=D -- docs/todos/digit-bound-fixpoint.md`.  This page is
-what is left to make it faster.
+`git log --diff-filter=D -- docs/todos/digit-bound-fixpoint.md`.
+
+## Working policy
+
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full suites run once,
+  after the last phase.  `pytest -n 8`, never `-n auto`.
+- **Comments stay succinct.**  Process notes belong here, not in source.
+- **Design docs are synced after the last phase**; each phase records its
+  decisions here.
+- **Keep this plan in sync**: a changed decision updates every section it
+  touches, not just the phase's notes.
 
 ## Measuring
 
@@ -36,51 +52,160 @@ about 20% solver time, separately measured.
 
 On C++ the product costs, against `18c4be13`:
 
+- **Pipelines nobody reads.**  Two of its three pipeline runs per design are
+  `Specialize`'s, which reads digit bounds only at calls -- and no C++ spec of
+  these designs has one.
 - **A second round.**  154 of 180 pipeline runs take two passes with digit
   bounds (Triton: 51 of 58).  The second re-asks every point; about 6,100 of
   6,200 re-asked objectives come back unchanged, at two checks each.
 - **The view-independent encoding.**  Guarded joins (+24% constraints), the
   fact-guarded copies (+22%), and replaying them onto index-set copies.
 
-Profile of `amd.cdna3.fp8` against `ee6be277` (+18% in all): solving nearly
-flat -- twice the queries, each check cheaper -- with the growth in replay
-(+0.9 s) and the second round (+1.3 s).
+### Probes for this plan (on `e179b2a5`, outside the repository)
+
+- **A: `Specialize` without digit bounds for specs with no call to an FPy
+  function**, every C++ design: 0 of 120 `Specialize` analyses have such a
+  call; pipeline runs 168 -> 56, queries 4,468 -> 1,592, checks 45,105 ->
+  14,705 (-67%), solver time -68%; models identical.
+- **B: constraints guarded by a fact literal never established**, 9 C++
+  designs: 16,737 of 63,274 (26%) -- `finite` 14,030, `nodigits` 2,446,
+  `zero` 261.  None became active later: no fact was established after a
+  constraint it guards was stated.
 
 ## Which pipelines ask for digit bounds
 
 A *pipeline run* is `FormatInfer.analyze(..., use_digit_bounds=True)`.
 `Specialize` reads its analysis only at calls (`fa.by_call`): a callee's spec
 key (`_bounds_key`) and the `bound_params` its emit replays.  So its digit
-bounds are demanded exactly at the call edges the backend keeps.
+bounds are demanded exactly at the call edges the backend keeps, and only in
+specs that make calls.
 
 - **Triton keeps none**: `normalize_module` inlines every callee, and the
   emitter's own pipeline states every relation.  Its `Specialize` runs
   without digit bounds (`backend/triton/compiler.py`).
 - **C++ keeps every one**: a spec is compiled once for every call sharing its
   key, so which calls share one must be decided with their relations, in
-  `Specialize`.  The MMA-Sim designs cannot show this half: `prepare`
-  (`examples/mmasim/designs.py`) inlines before the C++ backend runs.
+  `Specialize`.  A spec that calls no FPy function decides nothing of the
+  kind, and goes without (Phase 1).
 
-## Follow-ups
+## Stating a fact's constraints when it holds
 
-Most promising first; each its own change, measured as above.
+Today a constraint true only of a value's finite (or digitless, or zero, or
+exactly integral) instances is stated twice up front: once under the
+always-sound guard (`high(t)`, `not_neg_inf(v)`, or none for the guarded
+joins' weaker form), and once under the fact literal (`_unless_finite`, the
+guarded joins of `_visit_branches`, `_emit_logb` / `_emit_grid` /
+`_emit_finite` for `IfExpr`, `_skip_non_finite`'s stand-ins, `_exact_int`'s
+equality).  Where the fact never holds, the second copy is inert: 26% of
+constraints (probe B).
 
-1. **State a fact's copy only once the fact is established**, unguarded
-   then, from the walk or `refine` (which already replays index-set copies).
-   The walk still records every fact site.  Removes the inert copies: +22%
-   constraints.
-2. **`Specialize` asks for digit bounds only for specs with calls to FPy
-   functions**: a spec without calls never reads them.  Two of C++'s three
-   pipelines per MMA-Sim design would drop; with digit bounds off in C++'s
-   `Specialize` altogether, before the product, pipelines fell 168 -> 56 and
-   solver time 64%, models identical.
-3. **z3's low-level API for building terms** (`Z3Solver._to_z3`, `_encode`):
-   building component solvers is about 17% of a design.
-4. **Per-component change tracking**: of the points a later round asks
-   again, 49% (C++) and 46% (Triton) sit in a component nothing touched
-   since -- 13% of C++'s checks, about 5% of its generation.
+Instead, each fact site keeps the statements its fact guards.  Where the
+fact holds when one is made, it is stated at once (the store drops the held
+literal, so it is unguarded, as today).  Otherwise it waits on the site, and
+`_establish` states the waiting ones when the walk's view or a later
+`refine` proves the fact; `refine` already replays index-set copies after
+appending.  The always-sound copies are unchanged.
 
-## Tried, or not worth it
+- **Sound**: a waiting statement is stated exactly when it would have become
+  active; before that it was a constraint under a literal no query assumes.
+- **View-independent**: which constraints exist depends on when facts are
+  established, but not what they prove.  The symmetric test (walk with A and
+  refine with B, against B then A) checks answers, so it still applies.
+
+## Phases
+
+`DB_TESTS`:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/analysis/test_digit_bound.py \
+        tests/unit/analysis/test_digit_bound_oracle.py \
+        tests/unit/analysis/test_digit_bound_backends.py \
+        tests/unit/analysis/test_format_infer.py
+
+Every phase diffs `--dump` models against the previous phase's: identical.
+
+### Phase 1 - `Specialize` asks for digit bounds only for specs with calls
+
+**Done.**  As planned.  Measured back to back with `e179b2a5`: models
+identical; C++ generation -36%, solver time -61%, checks -67%; Triton
+unchanged.  This affects only `Specialize`'s own analysis of each spec: every
+emitted function is still analyzed with digit bounds at emit.
+
+- `transform/specialize.py`, `_expand`: `use_digit_bounds and bool(calls)`,
+  with `calls = CallGraph.analyze(mono).call_sites[mono]` (calls to FPy
+  functions; `FormatInfer.analyze` builds the same graph for its recursion
+  guard).
+- `tests/unit/transform/test_specialize.py`,
+  `TestDigitBoundsOnlyWhereACallReadsThem`: a spec without calls makes no
+  store (2 before); one with a call makes one.
+
+Separate because it is the largest saving (probe A) and stands alone.
+
+Tests:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/transform/test_specialize.py \
+        tests/unit/backend/cpp
+
+Measure; record a row below.
+
+### Phase 2 - Fact constraints stated when the fact holds
+
+- `infer.py`: `_FactSite` keeps its waiting statements; a helper states one
+  at once where its fact holds and queues it otherwise; `_establish` states
+  the queue when it establishes the literal.  Every fact-guarded statement
+  above goes through the helper; `_unless_finite` returns only the
+  always-sound guard plus the queued copy.
+- Tests: a fact established only by a later `refine` (a `_RefinedView`
+  proving it) bounds the value at an index-set copy as one proved by the
+  walk does; `TestTheWalkIsIndependentOfItsView`; `DB_TESTS`.
+
+Separate because it changes when constraints are stated, which Phase 1 does
+not touch.
+
+Measure; record a row below.
+
+### Phase 3 - Measure and decide
+
+Back to back: `e179b2a5`, Phase 1, Phase 2.  Profile one C++ design.  Then
+decide each remaining candidate by the open item below -- a new phase here,
+or a line under "Not planned":
+
+- **z3's low-level API for building terms** (`Z3Solver._to_z3`, `_encode`):
+  building component solvers was about 17% of a design.
+- **Per-component change tracking**: of the points a later round asks
+  again, 49% (C++) and 46% (Triton) sat in a component nothing touched since
+  -- 13% of C++'s checks, about 5% of its generation.
+
+### Measurements
+
+| after | backend | gen s | solver s | stores | constraints | queries | checks |
+|---|---|---|---|---|---|---|---|
+| `e179b2a5` (main) | cpp | 176.7 | 84.5 | 168 | 427,958 | 4,468 | 45,200 |
+| `e179b2a5` (main) | triton | 186.9 | 36.7 | 56 | 152,959 | 1,591 | 54,377 |
+| Phase 1 | cpp | 113.8 | 33.2 | 56 | 158,882 | 1,592 | 14,719 |
+| Phase 1 | triton | 186.1 | 36.0 | 56 | 152,959 | 1,591 | 54,407 |
+| Phase 2 | | | | | | | |
+
+### After the last phase
+
+- Design docs: `digit-bound.md` -- section 4's format bounds and section 7
+  (a fact's constraints are stated once it is established).
+- Full suites and lint, once:
+
+      .venv/bin/python -m pytest -n 8 tests/unit
+      .venv/bin/python -m tests.infra
+      .venv/bin/python -m tests.infra.backend.cpp
+      make lint
+
+## Open items
+
+### When is a remaining candidate worth a phase?
+
+Phase 3's decision rule.  Below the 10% run-to-run noise a gain cannot be
+measured, let alone defended.  Provisional: a candidate earns a phase if a
+probe shows at least 10% of C++ or Triton generation; otherwise it goes under
+"Not planned" with its number.
+
+## Not planned
 
 - **`refine` skipping bounds the store already proves.**  It skipped 2,189
   bounds, but every run that took two passes still did -- each first
