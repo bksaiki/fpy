@@ -287,6 +287,9 @@ A later session, on battery (same commit, 152 s against 102.5 s):
 
 ### After the last phase
 
+Done: design docs synced; unit (5,267 passed, 152 skipped), `tests.infra`,
+`tests.infra.backend.cpp` and lint pass.
+
 - Design docs: `digit-bound.md` -- section 4's format bounds and section 7
   (a fact's constraints are stated once it is established); the solver's
   search (Phase 4: propagated bounds start it, the ceiling is checked once).
@@ -306,15 +309,6 @@ On v0.3.1: 831 s of compilation, 433.8 s in z3's `check()` (37,000 calls,
 maximization, ~34 ms).  Phase 4 targets both.  Asked for: the same counts
 on this branch, with `confirmed`.
 
-### Starting a search without a model
-
-Where an objective's propagated bound is loose or missing, `_bisect` still
-reads a model for a value it attains.  Every solution puts the objective at
-or above its propagated lower bound, so once the system is satisfiable that
-bound starts the bracket too, without a model; a model is needed only where
-it is `-inf`.  The cost: a wider bracket, a few more checks against one
-model read.  Decide after the report above.
-
 ### When is a remaining candidate worth a phase?
 
 Phase 3's decision rule.  Below the 10% run-to-run noise a gain cannot be
@@ -323,6 +317,17 @@ probe shows at least 10% of C++ or Triton generation; otherwise it goes under
 "Not planned" with its number.
 
 ## Not planned
+
+- **Starting a search from the objective's propagated lower bound instead
+  of a model.**  Sound -- every solution is at or above it, so "can it reach
+  it?" replaces the first check -- but after Phase 4 every search that still
+  reads a model has no finite lower bound (`msb` has none): 0 reads saved on
+  the proxy, `amd.cdna3.fp8`, `amd.cdna2.f16` (C++), `amd.cdna3.bf16`,
+  `nv.blackwell.nvfp4` (Triton).  Searching down from the upper bound
+  instead costs more checks than the read.  The read is z3's
+  `Z3_solver_get_model` (all of its ~20 ms); `model.compact=false` takes it
+  to 15 ms, but it is a process-wide setting, and Phase 4 left 16 reads
+  (0.3 s of 2.6 s) on the proxy at L=16.
 
 - **Partial evaluation, `TypeInfer`, reaching definitions: the next
   branch.**  Not digit-bound work.  Partial evaluation folds each constant by

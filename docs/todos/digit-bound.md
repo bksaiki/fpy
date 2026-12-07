@@ -128,10 +128,10 @@ context's floor where `n >= 2`.
 **Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`,
 `val`'s range -- bound the *finite* values the format admits, where the site
 runs: an upper bound under the term's `high`, a value's lower one under its
-`low`, each stated again under `finite(v)` alone, and both under the literals
-of the arms around the site.  `finite(v)` implies neither literal: it holds
-only where `v` runs, and an implication would carry it to the values `v` is
-computed from, which run elsewhere too.  One function states every format
+`low`, each stated again once `finite(v)` is established (section 7), and
+both under the literals of the arms around the site.  `finite(v)` implies
+neither literal: it holds only where `v` runs, and an implication would carry
+it to the values `v` is computed from, which run elsewhere too.  One function states every format
 bound, and each later round restates it (section 7).
 
 Obligation: each row is a theorem of the operation for every exact or virtual
@@ -250,9 +250,13 @@ implications.
 
 An answer is cached with its **epoch**, which begins at the first query after
 anything is stated.  Within one it is exact.  After, since statements only
-narrow, a maximum is still an upper bound -- the next search starts from it,
-and one check confirms it where it still holds -- and a refutation is still
-one.
+narrow, a maximum is still an upper bound and a refutation is still one.
+
+**Search.**  A maximum is found by bisection on "can the term reach `k`?".
+It starts from the least upper bound known: a stale maximum, or the bound
+interval propagation gives the term over the constraints that hold.  One
+check confirms it where the term attains it; a `k` past the propagated bound
+is refuted with none.
 
 **Theorem.**  For any execution on inputs in their declared formats and any
 instance `y[i]` of a rounding with a finite non-zero value, if format
@@ -284,14 +288,16 @@ inference's formats, in three ways:
 | read | role | how it enters |
 |---|---|---|
 | `logb`'s and the integer range | a bound on a term | a **format-bound site**, restated each round |
-| finite, no digits, no finite value, zero, an integer exact under its context | which constraints apply | a **fact literal**, guarding the stronger constraint beside the always-sound one |
+| finite, no digits, no finite value, zero, an integer exact under its context | which constraints apply | a **fact literal**: the stronger constraint, beside the always-sound one, stated once it is established |
 | constants, whether an integer range is known, which arms share index spaces, which calls are walked | which terms and spaces exist | read once, from format inference's first round, which the store does not influence |
 
 So the walk emits one system whatever format inference later proves.  A fact
 literal is **established** where a format proves it: it holds everywhere, the
 solver states it as a fact, and a constraint stated after drops it from its
 guard.  It guards only constraints about its own value, and implies nothing:
-the fact holds only where that value runs.
+the fact holds only where that value runs.  A constraint that needs the fact
+waits at its site until it is established, and is stated then: before, it
+would bind no query.
 
 **Rounds.**  The walk runs once, after format inference's first pass.  Each
 later pass meets every bound with the previous pass's and with the store's,
