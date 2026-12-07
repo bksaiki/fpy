@@ -190,7 +190,7 @@ Recorded by `evaluation/compilation/compile_times.py`, per design and backend
 | confirmed | new, from Phase 8: stale answers confirmed by one check |
 | solver seconds | existing `SolverStats.solver_time` |
 | degraded | existing `SolverStats.degraded` |
-| rounds | new, from Phase 9: FI rounds per pipeline run |
+| rounds | from Phase 9, by a probe outside the repository: passes with digit bounds per pipeline run |
 
 Command (generation only; no C++ or Triton compilation):
 
@@ -234,7 +234,8 @@ is Phase 5d's code rerun beside Phase 7, the later phases' time baseline.
 | Phase 7 (epochs) | triton | 172.0 | 26.4 | 56 | 65,832 | 122,186 | 846 | 49,670 | 0 | 2 |
 | Phase 8 (warm start) | cpp | 160.0 | 59.2 | 168 | 179,133 | 339,487 | 2,388 | 32,250 | 0 | 2 |
 | Phase 8 (warm start) | triton | 190.6 | 29.7 | 56 | 65,832 | 122,186 | 846 | 49,736 | 0 | 2 |
-| Phase 9 (loop) | | | | | | | | | | |
+| Phase 9 (loop) | cpp | 182.4 | 76.6 | 168 | 179,133 | 350,537 | 4,468 | 44,892 | 0 | see Phase 9 |
+| Phase 9 (loop) | triton | 194.4 | 33.9 | 56 | 65,832 | 125,416 | 1,591 | 54,191 | 0 | see Phase 9 |
 
 ## Phases
 
@@ -598,12 +599,27 @@ loose one gives the same answer as none.  Record a measurement row.
 
 ### Phase 9 - The loop
 
+**Done.**  Where it diverged:
+- `_meet` (`format_infer/analysis.py`), by `match` on both bounds: lists and
+  tuples elementwise, sets intersected, a set filtered by membership in a
+  format, two formats through `_narrowed`; otherwise the first bound.
+- The ceiling reaches callees through `FormatAnalysis.by_call`.
+- `FormatInfer.REFINE_ROUND_LIMIT = 8` counts passes with digit bounds.
+- Rounds are counted by a probe, not a `compile_times.py` column: they
+  happen inside `FormatInfer.analyze`, which nothing there observes, and a
+  counter in it would serve only the report.
+- Tests: the witness passes without its `xfail`; `TestMeet`.
+- Models identical: the loop tightened nothing on this suite.  C++ queries
+  2,388 -> 4,468, checks 32,250 -> 44,892, solver 59 s -> 77 s.  Of the
+  re-asked objectives, about 6,100 of 6,200 came back unchanged
+  (`confirmed`), at two checks each: nearly all the added checks.  This is
+  the epoch item's reopen condition (see "Settled after review").
+
 - `_FormatInferInstance(ceiling=...)`: each `_set_def_bound` and each
   expression visit meets its bound with the ceiling's.  A `FormatBound` meet:
   scalars through `_narrowed`; tuples and lists elementwise; a `SetFormat`
   filtered by membership in the other.
-- `FormatInfer.analyze` runs the loop above; the round count goes into
-  `DigitBoundAnalysis` and `compile_times.py`'s `rounds` column.
+- `FormatInfer.analyze` runs the loop above.
 - The witness's `xfail` is removed.
 
 Tests: `DB_TESTS`, plus consumers:
@@ -638,6 +654,12 @@ Each candidate is removed only if the snapshot is unchanged without it:
 Tests: `DB_TESTS` and the Phase 9 consumer set.
 
 ### After the last phase
+
+- Final measurement: Phase 1's commit (`ee6be277`, the baseline), Phase 2's
+  (Triton's `Specialize` change alone) and the last, each from an exported
+  tree, run back to back on power with `compile_times.py -j 4`; models of
+  the three diffed.  Phase 2 against the last isolates what the refactor
+  itself costs or saves.
 
 - Design docs: `docs/todos/digit-bound.md` (a section on the product: the three
   classes of FI reads, format-bound and fact sites, rounds; section 5 on

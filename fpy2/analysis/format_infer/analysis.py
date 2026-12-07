@@ -855,6 +855,28 @@ def _narrowed(fmt: FormatBound, af: AbstractFormat, cons: AbstractFormat) -> For
         return fmt
 
 
+def _meet(a: FormatBound, b: FormatBound) -> FormatBound:
+    """*a* met with *b*, both bounding the same value: no wider than *a*, and
+    *a* itself where no format states the meet."""
+    match a, b:
+        case ListFormat(), ListFormat():
+            return ListFormat(_meet(a.elt, b.elt))
+        case TupleFormat(), TupleFormat() if len(a.elts) == len(b.elts):
+            return TupleFormat(tuple(_meet(x, y) for x, y in zip(a.elts, b.elts, strict=True)))
+        case SetFormat(), SetFormat():
+            return SetFormat(a.values & b.values)
+        case SetFormat(), Format():
+            return SetFormat(frozenset(v for v in a.values if _all_representable_in(frozenset((v,)), b)))
+        case Format(), SetFormat():
+            return SetFormat(frozenset(v for v in b.values if _all_representable_in(frozenset((v,)), a)))
+        case Format(), Format():
+            af, bf = to_abstract(a), to_abstract(b)
+            return a if af is None or bf is None else _narrowed(a, af, bf)
+        case _:
+            # no number, a kind not yet resolved, or shapes that differ
+            return a
+
+
 def _may_overflow(ctx: Context | PartialContext | None, exact: AbstractFormat) -> bool:
     """Can rounding a value of *exact* under *ctx* overflow?  Rounding in range
     never raises precision or makes the grid finer, but an overflow lands on
@@ -1925,6 +1947,7 @@ class _FormatInferInstance(Visitor):
         range_set_threshold: int,
         set_format_threshold: int,
         digit_bound: DigitBoundAnalysis | None = None,
+        ceiling: 'FormatAnalysis | None' = None,
     ) -> None:
         self.func = func
         self.type_info = pre.type_info
@@ -1950,6 +1973,8 @@ class _FormatInferInstance(Visitor):
         self._scope_ctx_cache = {}
         # Digit-bound inference's answers, when a prior pass supplied them.
         self._digit_bound = digit_bound
+        # The previous round's analysis, every bound here met with its own.
+        self._ceiling = ceiling
         # Signature the caller pinned; `None` analyzes standalone.
         self._fn_fmt = fn_fmt
         # Join of every return's format; `None` until the first.
@@ -1978,7 +2003,10 @@ class _FormatInferInstance(Visitor):
         return self.type_info.def_use
 
     def _set_def_bound(self, d: Definition, fmt: FormatBound) -> None:
-        self.by_def[d] = self._with_region_inserts(self.alias.region_of(d), fmt, d)
+        fmt = self._with_region_inserts(self.alias.region_of(d), fmt, d)
+        if self._ceiling is not None and d in self._ceiling.by_def:
+            fmt = _meet(fmt, self._ceiling.by_def[d])
+        self.by_def[d] = fmt
 
     def _store_paths(self, region: Region, written: Region, depth: int) -> list[_Path]:
         """Paths in a value of *region* to where a store *depth* levels into
@@ -2580,6 +2608,8 @@ class _FormatInferInstance(Visitor):
     def _visit_expr(self, e: Expr, ctx: None) -> FormatBound:  # type: ignore[override]
         """Dispatch, record in ``by_expr``, and return the inferred format."""
         fmt: FormatBound = super()._visit_expr(e, ctx)
+        if self._ceiling is not None and e in self._ceiling.by_expr:
+            fmt = _meet(fmt, self._ceiling.by_expr[e])
         self.by_expr[e] = fmt
         return fmt
 
@@ -3017,6 +3047,7 @@ class _FormatInferInstance(Visitor):
             range_set_threshold=self._range_set_threshold,
             set_format_threshold=self._set_format_threshold,
             digit_bound=self._callee_digit_bound(e),
+            ceiling=self._ceiling.by_call.get(e) if self._ceiling is not None else None,
         ).analyze()
 
     # Comparison: produces a bool, so no numeric format
@@ -3435,6 +3466,10 @@ class FormatInfer:
             print(d.name, '->', fmt)
     """
 
+    REFINE_ROUND_LIMIT = 8
+    """Passes with digit bounds :meth:`analyze` runs at most.  Each is sound,
+    so stopping early only costs precision."""
+
     DEFAULT_LOOP_ITER_LIMIT = 10
     """
     Default number of body+join iterations a loop fixpoint runs before
@@ -3546,8 +3581,9 @@ class FormatInfer:
                 growth of repeated set operations.
             use_digit_bounds:
                 Run digit-bound inference alongside, and tighten each format
-                with what it proves.  *digit_bound_params* is ignored without
-                it.
+                with what it proves, round after round until neither learns
+                anything more (at most :attr:`REFINE_ROUND_LIMIT`).
+                *digit_bound_params* is ignored without it.
             digit_bound_params:
                 A caller's constraint store and the terms it bound *func*'s
                 parameters to; see :class:`DigitBoundParams`.
@@ -3587,7 +3623,9 @@ class FormatInfer:
             array_size=array_size,
         )
 
-        def pass_(digit_bound: DigitBoundAnalysis | None) -> FormatAnalysis:
+        def pass_(
+            digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
+        ) -> FormatAnalysis:
             return _FormatInferInstance(
                 func,
                 pre=pre,
@@ -3597,15 +3635,20 @@ class FormatInfer:
                 range_set_threshold=range_set_threshold,
                 set_format_threshold=set_format_threshold,
                 digit_bound=digit_bound,
+                ceiling=ceiling,
             ).analyze()
 
-        # A reduced product: digit-bound inference bounds its terms by the
-        # ranges the first pass derived, and the second pass consumes the
-        # precisions it derives.  The first is sound alone, and supplies
-        # exactly the format bounds digit-bound inference never tightens, so
-        # the split costs nothing.
+        # A reduced product, to its fixpoint: digit-bound inference walks once,
+        # its terms bounded by the first pass's formats; each later pass meets
+        # its formats with the previous pass's and with what the store proves,
+        # and hands them back (`refine`) until they tighten nothing.
         first = pass_(None)
         if not use_digit_bounds:
             return first
-        return pass_(DigitBoundInfer.analyze(
-            func, first, digit_bound_params, value_classes))
+        db = DigitBoundInfer.analyze(func, first, digit_bound_params, value_classes)
+        cur = pass_(db, first)
+        for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
+            if not db.refine(cur):
+                break
+            cur = pass_(db, cur)
+        return cur

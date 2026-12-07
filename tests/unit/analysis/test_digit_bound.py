@@ -1052,7 +1052,6 @@ class TestRefinementReachesAFixpoint:
     format inference then gives `y` the range of `z`, and that range is a
     seed the digit-bound rule for `+` cannot derive."""
 
-    @pytest.mark.xfail(strict=True, reason='refinement stops after one exchange')
     def test_a_later_rounding_takes_the_tighter_range(self):
         ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
         db = FormatInfer.analyze(ast, use_digit_bounds=True).digit_bound

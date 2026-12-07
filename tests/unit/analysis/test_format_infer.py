@@ -32,6 +32,7 @@ from fpy2.analysis.format_infer.analysis import (
     Special,
     _INTEGER_FORMAT,
     _join_bounds,
+    _meet,
     _set_widen,
     is_bottom,
 )
@@ -4818,3 +4819,29 @@ def test_the_returned_format_holds_a_run(fn, arg_types, args, digit_bounds):
     v = fn(*args)
     for x in (v if isinstance(v, list) else [v]):
         assert (fmt.elt if isinstance(fmt, ListFormat) else fmt).representable_in(x), (fmt, x)
+
+
+class TestMeet:
+    """`_meet` of two bounds of one value: no wider than the first, and the
+    first where no format states it."""
+
+    def test_a_set_keeps_what_the_format_holds(self):
+        s = SetFormat(frozenset({Fraction(1), Fraction(1, 3)}))
+        assert _meet(s, fp.FP32.format()) == SetFormat(frozenset({Fraction(1)}))
+
+    def test_two_sets_intersect(self):
+        a = SetFormat(frozenset({Fraction(1), Fraction(2)}))
+        b = SetFormat(frozenset({Fraction(2), Fraction(3)}))
+        assert _meet(a, b) == SetFormat(frozenset({Fraction(2)}))
+
+    def test_the_narrower_format_wins(self):
+        assert _meet(REAL_FORMAT, fp.FP16.format()) != REAL_FORMAT
+        assert _meet(fp.FP16.format(), REAL_FORMAT) == fp.FP16.format()
+
+    def test_lists_meet_elementwise(self):
+        a = ListFormat(SetFormat(frozenset({Fraction(1), Fraction(2)})))
+        b = ListFormat(SetFormat(frozenset({Fraction(2)})))
+        assert _meet(a, b) == ListFormat(SetFormat(frozenset({Fraction(2)})))
+
+    def test_no_number_stays_as_it_is(self):
+        assert _meet(None, fp.FP32.format()) is None
