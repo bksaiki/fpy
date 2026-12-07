@@ -75,6 +75,9 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
             rel = z3.Implies(z3.And([self._lit(g) for g in constraint.guard]), rel)
         into.add(rel)
 
+    def _encode_literal(self, into: z3.Solver, literal: int) -> None:
+        into.add(self._lit(literal))
+
     @staticmethod
     def _status_of(result: z3.CheckSatResult) -> Status:
         if result == z3.sat:

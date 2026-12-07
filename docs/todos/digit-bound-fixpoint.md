@@ -140,10 +140,11 @@ digits, under the same guards.
 - **Stable keys.**  Answers are keyed by `(term, assumptions)`, where the
   assumptions are the caller's, before closure: established literals enter
   every closure, so a closed set changes whenever one is established.
-- **What a check assumes.**  A constraint stated after a literal holds drops
-  it from its guard (`DigitBoundStore._add`, `_holding`), and a check passes
-  only the literals its component's guards name
-  (`_ComponentSolver._assumed`).
+- **What a check assumes.**  A literal that holds everywhere is a fact of
+  the solver, not an assumption: a constraint stated after it holds drops it
+  from its guard (`DigitBoundStore._add`), and one stated before has it stated
+  once into its component's solver (`Solver.establish`).  A check passes only
+  the rest of what its component's guards name (`_ComponentSolver._assumed`).
 - **Warm-started bisection.**  `maximize` takes a proven upper bound per
   objective: the stale answer, else the format bounds' constants (a term's
   bounding `hi`, or `hi_msb - lo_lsb + 1` for a precision) where every guard of
@@ -227,6 +228,8 @@ other count is exact.
 | Phase 5b (guarded joins) | triton | 280.5 | 47.3 | 56 | 65,832 | 122,186 | 846 | 49,700 | 0 | 2 |
 | Phase 5c (view-independent walk) | cpp | 235.2 | 92.9 | 168 | 179,133 | 339,487 | 2,388 | 32,146 | 0 | 2 |
 | Phase 5c (view-independent walk) | triton | 249.1 | 42.4 | 56 | 65,832 | 122,186 | 846 | 49,654 | 0 | 2 |
+| Phase 5d (held literals as facts) | cpp | 194.4 | 74.6 | 168 | 179,133 | 339,487 | 2,388 | 32,118 | 0 | 2 |
+| Phase 5d (held literals as facts) | triton | 221.7 | 36.6 | 56 | 65,832 | 122,186 | 846 | 49,692 | 0 | 2 |
 | Phase 7 (epochs) | | | | | | | | | | |
 | Phase 8 (warm start) | | | | | | | | | | |
 | Phase 9 (loop) | | | | | | | | | | |
@@ -502,6 +505,28 @@ with B gives the same bounds everywhere as walking with B and refining with
 A, for two views agreeing on identity reads.  Snapshot identical; record a
 measurement row.
 
+#### Phase 5d - Held literals as solver facts
+
+Not in the first plan: after 5c, C++ generation was 1.8x Phase 3's.  A
+profile of `amd.cdna3.fp8` put half the growth in z3py converting
+assumption literals (z3's search itself unchanged) and a third in the walk.
+
+- `Solver.establish(literal)`: `_ComponentSolver` states a held literal once
+  into each solver whose constraints it guards (`_state`, `_units`, backend
+  hook `_encode_literal`), and `_assumed` no longer passes held literals.
+  `DigitBoundStore._hold` calls it for each literal that comes to hold.
+- `DigitBoundStore.imply` finds a duplicate in a set of the rules stated,
+  not by scanning every rule sharing a premise.
+- z3-opt keeps passing held literals (its optimizers do not state them);
+  cvc5 gets `_encode_literal`.
+
+Tests: `DB_TESTS` and `test_z3_opt_solver.py`.  Snapshot identical.
+
+**Done.**  Models identical.  C++ generation 235 s -> 194 s, solver 93 s ->
+75 s; Triton 249 s -> 222 s, solver 42 s -> 37 s.  C++ solver time is still
+1.5x Phase 3's: the rest is 5b's 24% more constraints, to encode and search,
+and the walk's replay of them.
+
 ### Phase 6 - Precision format bounds
 
 - `FormatView.prec(of)` and `FormatAnalysis.prec`: a format's digit count,
@@ -598,17 +623,7 @@ Tests: `DB_TESTS` and the Phase 9 consumer set.
 
 ## Open items
 
-### Should established facts stay in every query's assumptions?
-
-Phase 5a's remaining cost (above).  (a) Keep them: a fact that holds
-activates what it guards.  (b) Establish each fact before the walk states
-anything it guards (at term minting), so `_add` drops more guards; same
-constraints active, less passed per check.  (c) Keep established literals out
-of query closures, and re-state the constraints a newly established literal
-guards without it.  Provisional: (a), with facts established as their sites
-are made (Phase 5c), which is (b) wherever a site precedes what it guards;
-reopen if Phase 9's measurements show the assumptions a significant share of
-solver time.
+None.
 
 ## Settled after review
 
@@ -636,3 +651,6 @@ solver time.
   change.  `Specialize` keeps digit bounds wherever the backend keeps call
   edges (C++).  Caching callee walks is not planned: after Phase 2, a walk
   of a callee happens only at a C++ call edge.
+- **Established facts activate what they guard** (option (a) of 5a's open
+  item).  Their cost was z3py passing them as assumptions, not the search;
+  Phase 5d states them as solver facts instead.

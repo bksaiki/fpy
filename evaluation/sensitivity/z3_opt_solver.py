@@ -35,7 +35,9 @@ class Z3OptSolver(Z3Solver):
         with self._query(named):
             # one search answers the whole query, so one optimizer holds
             # every objective's component
-            return self._maxima(self._optimizer(named), objectives, self._assumed(named, assuming))
+            # its optimizers do not state held literals, so it passes them
+            lits = tuple(sorted(assuming & self._guards.get(self._root(named), set())))
+            return self._maxima(self._optimizer(named), objectives, lits)
 
     def _optimizer(self, named: set[int]) -> z3.Optimize:
         root = self._root(named)

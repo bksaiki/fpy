@@ -54,6 +54,9 @@ class DigitBoundStore:
     """Each implication's premises and conclusion, at one point; see
     :meth:`imply`."""
 
+    _rules: set[tuple[frozenset[int], int]]
+    """The implications stated, so one is stated once."""
+
     _premised: dict[int, list[int]]
     """Each literal's implications, by position: those it is a premise of."""
 
@@ -90,6 +93,7 @@ class DigitBoundStore:
         self._owner = {}
         self._lit_keys = {}
         self._implications = []
+        self._rules = set()
         self._premised = {}
         self._imp_naming = {}
         self._holding = set()
@@ -258,9 +262,9 @@ class DigitBoundStore:
         if b in ps:
             return
         rule = (ps, b)
-        for k in self._premised.get(min(ps), ()) if ps else ():
-            if self._implications[k] == rule:
-                return
+        if rule in self._rules:
+            return
+        self._rules.add(rule)
         k = len(self._implications)
         self._implications.append(rule)
         for a in ps:
@@ -293,6 +297,7 @@ class DigitBoundStore:
             if a in self._holding:
                 continue
             self._holding.add(a)
+            self._solver.establish(a)
             for k in self._premised.get(a, ()):
                 premises, b = self._implications[k]
                 if b not in self._holding and premises <= self._holding:

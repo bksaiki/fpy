@@ -60,6 +60,9 @@ class _FakeSolver:
     def assume(self, constraint):
         self.assumed.append(constraint)
 
+    def establish(self, literal):
+        pass
+
     def maximize(self, objectives, assuming=frozenset()):
         self.asked.append(list(objectives))
         return [self.answer] * len(objectives)

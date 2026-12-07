@@ -138,6 +138,11 @@ class Solver(Protocol):
         """State *constraint*.  Constraints only ever narrow."""
         ...
 
+    def establish(self, literal: int) -> None:
+        """*literal* holds everywhere: every constraint it guards holds, with
+        no query assuming it."""
+        ...
+
     def maximize(
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
     ) -> list[int | float]:
@@ -259,6 +264,13 @@ class _ComponentSolver[S]:
     query passes only these, since an assumption no constraint names cannot
     change an answer."""
 
+    _held: set[int]
+    """The literals that hold everywhere (:meth:`establish`): stated once into
+    each solver whose constraints they guard, never passed by a query."""
+
+    _units: dict[int, set[int]]
+    """The held literals stated into each component's solver, by root."""
+
     _span: int
     """Total magnitude of the constants assumed so far."""
 
@@ -284,6 +296,8 @@ class _ComponentSolver[S]:
         self._group = {}
         self._built = {}
         self._guards = {}
+        self._held = set()
+        self._units = {}
         self._span = 0
         self._scale = 1
         self._degraded = False
@@ -296,6 +310,10 @@ class _ComponentSolver[S]:
 
     def _encode(self, into: S, constraint: Constraint) -> None:
         """State *constraint* into the solver *into*."""
+        raise NotImplementedError
+
+    def _encode_literal(self, into: S, literal: int) -> None:
+        """State that *literal* holds into the solver *into*."""
         raise NotImplementedError
 
     def _check(
@@ -329,8 +347,9 @@ class _ComponentSolver[S]:
             live = self._built.get(root)
             if live is not None:
                 for c in moved:
-                    self._encode(live, c)
+                    self._state(live, root, c)
             self._built.pop(other, None)
+            self._units.pop(other, None)
         return root
 
     @staticmethod
@@ -363,8 +382,30 @@ class _ComponentSolver[S]:
         # than discarding one that has already learned from its neighbours
         live = self._built.get(root)
         if live is not None:
-            self._encode(live, constraint)
+            self._state(live, root, constraint)
         self.stats.solver_time += time.perf_counter() - start
+
+    def establish(self, literal: int) -> None:
+        start = time.perf_counter()
+        self._held.add(literal)
+        for root, live in self._built.items():
+            if literal in self._guards.get(root, ()):
+                self._state_literal(live, root, literal)
+        self.stats.solver_time += time.perf_counter() - start
+
+    def _state(self, into: S, root: int, constraint: Constraint) -> None:
+        """Encode *constraint* into *into*, *root*'s solver, with each held
+        literal it is guarded by."""
+        self._encode(into, constraint)
+        for g in constraint.guard:
+            if g in self._held:
+                self._state_literal(into, root, g)
+
+    def _state_literal(self, into: S, root: int, literal: int) -> None:
+        units = self._units.setdefault(root, set())
+        if literal not in units:
+            units.add(literal)
+            self._encode_literal(into, literal)
 
     def _root(self, named: set[int]) -> int:
         """The one component holding the variables *named*, merged where
@@ -392,8 +433,9 @@ class _ComponentSolver[S]:
         if cached is not None:
             return cached
         s = self._new()
+        self._units[root] = set()
         for c in self._group.get(root, ()):
-            self._encode(s, c)
+            self._state(s, root, c)
         self._built[root] = s
         return s
 
@@ -421,8 +463,9 @@ class _ComponentSolver[S]:
             return self._reaches(solver, objective, k, self._assumed(named, assuming))
 
     def _assumed(self, named: set[int], assuming: frozenset[int]) -> tuple[int, ...]:
-        """The literals of *assuming* the component of *named* is guarded by."""
-        return tuple(sorted(assuming & self._guards.get(self._root(named), set())))
+        """The literals of *assuming* the component of *named* is guarded by,
+        but for those held, which its solver already states."""
+        return tuple(sorted((assuming & self._guards.get(self._root(named), set())) - self._held))
 
     @contextmanager
     def _query(self, named: set[int]) -> Iterator[None]:

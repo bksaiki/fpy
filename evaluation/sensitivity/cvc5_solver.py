@@ -100,6 +100,9 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver]):
             rel = tm.mkTerm(Kind.IMPLIES, guard, rel)
         into.assertFormula(rel)
 
+    def _encode_literal(self, into: cvc5.Solver, literal: int) -> None:
+        into.assertFormula(self._lit(literal))
+
     def _check(
         self, into: cvc5.Solver, lits: tuple[int, ...],
         bound: tuple[Term, int] | None = None,
