@@ -128,9 +128,11 @@ context's floor where `n >= 2`.
 **Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`,
 `val`'s range -- bound the *finite* values the format admits, where the site
 runs: an upper bound under the term's `high`, a value's lower one under its
-`low`, both implied by `finite(v)` where format inference proves `v` finite,
-and both under the literals of the arms around the site.  One function states
-every format bound, and each later round restates it (section 7).
+`low`, each stated again under `finite(v)` alone, and both under the literals
+of the arms around the site.  `finite(v)` implies neither literal: it holds
+only where `v` runs, and an implication would carry it to the values `v` is
+computed from, which run elsewhere too.  One function states every format
+bound, and each later round restates it (section 7).
 
 Obligation: each row is a theorem of the operation for every exact or virtual
 assignment; the guards cover exactly where it is not.
@@ -288,7 +290,8 @@ inference's formats, in three ways:
 So the walk emits one system whatever format inference later proves.  A fact
 literal is **established** where a format proves it: it holds everywhere, the
 solver states it as a fact, and a constraint stated after drops it from its
-guard.
+guard.  It guards only constraints about its own value, and implies nothing:
+the fact holds only where that value runs.
 
 **Rounds.**  The walk runs once, after format inference's first pass.  Each
 later pass meets every bound with the previous pass's and with the store's,

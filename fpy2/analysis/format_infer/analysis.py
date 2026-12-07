@@ -17,12 +17,10 @@ Analysis pipeline
    context; for variables it is propagated from the expression they are bound
    to; at control-flow merge points (``if``/``while``/``for`` phi nodes) formats
    are joined.
-3. **Digit-bound inference** (with ``use_digit_bounds``) — relational bounds
-   on exponents (:mod:`fpy2.analysis.digit_bound`), with which format
-   inference forms a reduced product iterated to a fixpoint: each later pass
-   meets its formats with the previous pass's and with the digit bounds, and
-   hands them back, until neither learns more
-   (``docs/todos/digit-bound.md``, section 7).
+3. **Digit-bound inference** (with ``use_digit_bounds``) — relational
+   exponent bounds (:mod:`fpy2.analysis.digit_bound`); format inference
+   reruns, meeting each round with the last and with the digit bounds, until
+   neither tightens (``docs/todos/digit-bound.md``, section 7).
 
 Format lattice
 --------------
@@ -1953,7 +1951,7 @@ class _FormatInferInstance(Visitor):
         range_set_threshold: int,
         set_format_threshold: int,
         digit_bound: DigitBoundAnalysis | None = None,
-        ceiling: 'FormatAnalysis | None' = None,
+        ceiling: FormatAnalysis | None = None,
     ) -> None:
         self.func = func
         self.type_info = pre.type_info
@@ -1977,7 +1975,7 @@ class _FormatInferInstance(Visitor):
         # the interpreter, so it happens once per scope.
         self._def_values = {}
         self._scope_ctx_cache = {}
-        # Digit-bound inference's answers, when a prior pass supplied them.
+        # Digit-bound inference's answers, when a round supplies them.
         self._digit_bound = digit_bound
         # The previous round's analysis, every bound here met with its own.
         self._ceiling = ceiling
@@ -2562,6 +2560,8 @@ class _FormatInferInstance(Visitor):
         ctx = self._resolve_scope_ctx(e)
         if arg_af is not None and (not _may_overflow(ctx, arg_af) or _wraps_signed(ctx)):
             prec = min(prec, arg_af.prec)
+        if math.isinf(bounds.mag) and bounds.mag < 0:
+            return fmt      # no finite non-zero value: nothing here to meet
         if prec <= 0:
             # The quantum is at least as coarse as the value's own reach, so
             # every value rounds to *a* zero -- but rounding a negative one
@@ -3468,7 +3468,7 @@ class FormatInfer:
     """
 
     REFINE_ROUND_LIMIT = 8
-    """Passes with digit bounds :meth:`analyze` runs at most.  Each is sound,
+    """Rounds with digit bounds :meth:`analyze` runs at most.  Each is sound,
     so stopping early only costs precision."""
 
     DEFAULT_LOOP_ITER_LIMIT = 10
@@ -3639,10 +3639,8 @@ class FormatInfer:
                 ceiling=ceiling,
             ).analyze()
 
-        # A reduced product, to its fixpoint: digit-bound inference walks once,
-        # its terms bounded by the first pass's formats; each later pass meets
-        # its formats with the previous pass's and with what the store proves,
-        # and hands them back (`refine`) until they tighten nothing.
+        # each round meets the last one's formats and the digit bounds, then
+        # hands its own back (`refine`)
         first = pass_(None)
         if not use_digit_bounds:
             return first

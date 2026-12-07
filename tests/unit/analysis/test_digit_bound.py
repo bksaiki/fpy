@@ -21,6 +21,7 @@ from fpy2.analysis.digit_bound import (
     solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
+from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
 from fpy2.transform import CompToLoop
 from fpy2.types import ListType, RealType
@@ -1050,7 +1051,7 @@ def _zero_then_sum(x, z):
 class TestRefinementReachesAFixpoint:
     """One exchange of facts is not a fixpoint: digit bounds prove `r` zero,
     format inference then gives `y` the range of `z`, and that range is a
-    seed the digit-bound rule for `+` cannot derive."""
+    format bound the rule for `+` cannot derive."""
 
     def test_a_later_rounding_takes_the_tighter_range(self):
         ast = monomorphize(_zero_then_sum, args=[RealType(fp.FP32), RealType(fp.FP16)]).ast
@@ -1124,28 +1125,28 @@ class _RefinedView:
         self.array_size = fixed.array_size
         self.scopes = fixed.scopes
 
-    def int_value(self, of):
-        return self._fixed.int_value(of)
+    def int_value(self, loc):
+        return self._fixed.int_value(loc)
 
-    def int_range(self, of):
-        if self._fixed.int_range(of) is None:
+    def int_range(self, loc):
+        if self._fixed.int_range(loc) is None:
             return None
-        return self._int_ranges.get(of, self._refined.int_range(of))
+        return self._int_ranges.get(loc, self._refined.int_range(loc))
 
     def view_of_call(self, e):
         return None
 
-    def logb_range(self, of):
-        return self._refined.logb_range(of)
+    def logb_range(self, loc):
+        return self._refined.logb_range(loc)
 
-    def has_finite(self, of):
-        return self._refined.has_finite(of)
+    def has_finite(self, loc):
+        return self._refined.has_finite(loc)
 
-    def has_non_finite(self, of):
-        return self._refined.has_non_finite(of)
+    def has_non_finite(self, loc):
+        return self._refined.has_non_finite(loc)
 
-    def has_digits(self, of):
-        return self._refined.has_digits(of)
+    def has_digits(self, loc):
+        return self._refined.has_digits(loc)
 
 
 class TestTheWalkIsIndependentOfItsView:
@@ -1212,9 +1213,8 @@ class TestEpochs:
 
 
 class TestAWarmStart:
-    """A stale answer still bounds its term, since statements only narrow:
-    one the statements since leave exact is confirmed in a check after the
-    first, and a loose one gives the answer no bound would."""
+    """A stale answer still bounds its term: an exact one is confirmed in
+    one more check; a loose one gives the answer no bound would."""
 
     @staticmethod
     def _store():
@@ -1240,3 +1240,53 @@ class TestAWarmStart:
         s.le(x, 7)
         assert s.maximum(x) == 7
         assert solver.stats.confirmed == 0
+
+
+@fp.fpy(ctx=fp.REAL)
+def _finite_on_one_arm(x, z, c):
+    with fp.FP32:
+        y = z * z
+    t = 0.0
+    if c > 0:
+        with fp.MPFixedContext(-8):
+            t = fp.round(y)
+    p = max(-fp.logb(y), -200)
+    with fp.MPFixedContext(p):
+        r = fp.round(x)
+    return r + t
+
+
+@fp.fpy(ctx=fp.REAL)
+def _never_finite(x):
+    if x > 0:
+        return fp.inf()
+    return fp.nan()
+
+
+@fp.fpy(ctx=fp.REAL)
+def _round_never_finite(x):
+    y = _never_finite(x)
+    with fp.FP64:
+        z = fp.round(y)
+    return z
+
+
+class TestAFactHoldsWhereItsValueRuns:
+    """Format inference's fact about a value holds where that value runs,
+    and nowhere else it might be read from."""
+
+    def test_finite_on_one_arm_says_nothing_off_it(self):
+        """`round(y)` under a fixed context is finite, but only on its arm:
+        off it, `y` may be infinite, and `-logb(y)` far below."""
+        ast = monomorphize(_finite_on_one_arm, args=[RealType(fp.FP32)] * 3).ast
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+        fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(x)')
+        r = _finite_on_one_arm(fp.FP32.round(2.0 ** -149), fp.FP32.round(2.0 ** 100), fp.FP32.round(-1.0))
+        assert fmt.representable_in(r)
+
+    def test_a_value_with_no_finite_case_keeps_its_infinities(self):
+        ast = monomorphize(_round_never_finite, args=[RealType(fp.FP32)]).ast
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+        fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(y)')
+        assert _round_never_finite(fp.FP32.round(1.0)).isinf
+        assert Special.POS_INF in fmt.values

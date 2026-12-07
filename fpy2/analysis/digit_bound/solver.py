@@ -469,10 +469,14 @@ class _ComponentSolver[S]:
             solver = self._solver_for_vars(named)
             return self._reaches(solver, objective, k, self._assumed(named, assuming))
 
+    def _guarding(self, named: set[int], assuming: frozenset[int]) -> frozenset[int]:
+        """The literals of *assuming* the component of *named* is guarded by."""
+        return assuming & self._guards.get(self._root(named), set())
+
     def _assumed(self, named: set[int], assuming: frozenset[int]) -> tuple[int, ...]:
-        """The literals of *assuming* the component of *named* is guarded by,
-        but for those held, which its solver already states."""
-        return tuple(sorted((assuming & self._guards.get(self._root(named), set())) - self._held))
+        """:meth:`_guarding`, but for the literals held, which the component's
+        solver already states."""
+        return tuple(sorted(self._guarding(named, assuming) - self._held))
 
     @contextmanager
     def _query(self, named: set[int]) -> Iterator[None]:
@@ -538,9 +542,8 @@ class _ComponentSolver[S]:
         one it genuinely attains, so the bracket starts from a real lower
         bound; doubling to widen keeps the search logarithmic.
 
-        With *above*, a proven upper bound, the bracket's top is known: one
-        check that it is reached settles the maximum, as it does where *above*
-        is an earlier answer the constraints stated since have not lowered.
+        With *above*, a proven upper bound, the bracket's top is known, and one
+        check that it is reached settles the maximum.
 
         Sound because ``unsat`` is never spurious: every ``k`` it rules out is
         a genuine upper bound, so the answer is never below the true maximum.

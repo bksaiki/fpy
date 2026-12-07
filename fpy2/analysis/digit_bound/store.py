@@ -8,8 +8,8 @@ out of the constraints and the store decidable.  What the variables mean is
 """
 
 import math
-from collections.abc import Iterable, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 
 from .backends import default_solver
 from .solver import Constraint, Rel, Solver, Term, _Var
@@ -88,8 +88,8 @@ class DigitBoundStore:
     """Which index spaces each variable varies over, kept with the variables so
     every walk sharing them shares it."""
 
-    walking: int
-    """How many walks are stating constraints: none may query."""
+    _walking: int
+    """How many walks are in progress (:meth:`stating`)."""
 
     def __init__(self, solver: Solver | None = None) -> None:
         self._solver = solver if solver is not None else default_solver()
@@ -110,7 +110,7 @@ class DigitBoundStore:
         self._vars = []
         self._naming = {}
         self.spaces = IndexSpaces()
-        self.walking = 0
+        self._walking = 0
 
     def _add(self, c: Constraint) -> None:
         guard = tuple(g for g in c.guard if g not in self._holding)
@@ -296,6 +296,19 @@ class DigitBoundStore:
         self._dirty = True
         return True
 
+    @contextmanager
+    def stating(self) -> Iterator[None]:
+        """A walk: it states constraints and asks nothing."""
+        self._walking += 1
+        try:
+            yield
+        finally:
+            self._walking -= 1
+
+    def holds(self, literal: int) -> bool:
+        """Does *literal* hold everywhere?"""
+        return literal in self._holding
+
     def _hold(self, literal: int) -> None:
         """Add *literal* to :attr:`_holding`, with everything it implies."""
         todo = [literal]
@@ -313,13 +326,8 @@ class DigitBoundStore:
     def closed(self, assuming: frozenset[int]) -> frozenset[int]:
         """*assuming*, every literal that holds everywhere, and everything they
         imply."""
-        return self._close(assuming, self._holding)
-
-    def _close(self, literals: Iterable[int], base: AbstractSet[int]) -> frozenset[int]:
-        """*literals* and *base*, closed under the implications; *base* already
-        is."""
-        out = set(base)
-        todo = [literal for literal in literals if literal not in out]
+        out = set(self._holding)
+        todo = [literal for literal in assuming if literal not in out]
         out.update(todo)
         while todo:
             for k in self._premised.get(todo.pop(), ()):
@@ -395,7 +403,6 @@ class DigitBoundStore:
                 self._answers[t, assuming] = (math.inf, epoch)
             else:
                 asked.append(t)
-                # a stale answer still bounds it: statements only narrow
                 above.append(hit[0] if hit is not None and isinstance(hit[0], int) else None)
         if asked:
             answers = self._solver.maximize(asked, self.closed(assuming), above)
@@ -421,7 +428,6 @@ class DigitBoundStore:
         epoch = self._query_epoch()
         key = (tuple(bounds), assuming)
         hit = self._decisions.get(key)
-        # a refutation stays one: statements only narrow
         if hit is not None and (hit[1] == epoch or not hit[0]):
             return hit[0]
         closed = self.closed(assuming)
@@ -432,7 +438,7 @@ class DigitBoundStore:
     def _query_epoch(self) -> int:
         """The epoch a query is answered in: a new one where anything was
         stated since the last query."""
-        assert not self.walking, 'a query during a walk'
+        assert not self._walking, 'a query during a walk'
         if self._dirty:
             self._epoch += 1
             self._dirty = False
