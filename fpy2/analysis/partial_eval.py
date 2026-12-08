@@ -265,7 +265,8 @@ class _PartialEvalInstance(DefaultVisitor):
             and self._is_value(e.index)
         ):
             vals = [self.by_expr[e.value], self.by_expr[e.index]]
-            shape = ListRef(*_params(2), e.loc)
+            v, i = _params(2)
+            shape = ListRef(v, i, e.loc)
             self._record(e, self._try_eval(shape, vals, ctx))
 
     def _visit_list_slice(self, e: ListSlice, ctx: Context | None) -> None:
@@ -455,6 +456,10 @@ class PartialEval:
     Operators that raise inside the interpreter (e.g. inexact
     :class:`Cast`, division by zero) are silently dropped: PE is
     best-effort and never crashes the analysis for a single edge case.
+
+    A fold runs its operation through the default interpreter, with the
+    operands as parameters, so every fold of one shape (``a0 ** a1``)
+    shares one function, compiled once.
     """
 
     @staticmethod
