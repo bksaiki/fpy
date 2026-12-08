@@ -1344,6 +1344,41 @@ def _running_min(xs: list[fp.Real]):
 
 
 @fp.fpy
+def _running_max_branch(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        for x in xs:
+            if x > 0:
+                e = max(e, fp.logb(x))
+    with fp.MPFixedContext(e - 8):
+        ys = [fp.round(x) for x in xs]
+    return ys
+
+
+@fp.fpy
+def _counter(xs: list[fp.Real]):
+    with fp.FP32:
+        n = 0
+        for x in xs:
+            n = n + 1
+        k = n - 1
+    with fp.MPFixedContext(k):
+        r = fp.round(xs[0])
+    return r
+
+
+@fp.fpy
+def _either_way(xs: list[fp.Real]):
+    with fp.FP32:
+        e = 0
+        for x in xs:
+            e = e + fp.logb(x)
+    with fp.MPFixedContext(e - 8):
+        r = fp.round(xs[0])
+    return r
+
+
+@fp.fpy
 def _arm_inf_other(x: fp.Real, c: fp.Real):
     with fp.FP32:
         e = fp.logb(x)
@@ -1603,6 +1638,9 @@ SHAPES = {
     'running-max': (_running_max, [L4]),
     'running-max-while': (_running_max_while, [L4]),
     'running-min': (_running_min, [L4]),
+    'running-max-branch': (_running_max_branch, [L4]),
+    'counter': (_counter, [L4]),
+    'either-way': (_either_way, [L4]),
     'arm-inf-other': (_arm_inf_other, [*_F32, *_F32]),
     'arm-inf-same': (_arm_inf_same, [*_F32, *_F32]),
     'abs-arm': (_abs_arm, [*_F32, *_F32]),

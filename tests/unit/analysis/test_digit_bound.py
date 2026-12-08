@@ -23,7 +23,7 @@ from fpy2.analysis.digit_bound import (
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
 from fpy2.analysis.define_use import AssignDef, PhiDef
-from fpy2.ast.fpyast import Expr
+from fpy2.ast.fpyast import Expr, If1Stmt
 from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
 from fpy2.transform import CompToLoop
@@ -36,6 +36,8 @@ from .test_digit_bound_oracle import (
     _arm_inf_other,
     _arm_inf_same,
     _carried,
+    _counter,
+    _either_way,
     _destructured,
     _finite_sources,
     _int_max,
@@ -48,6 +50,7 @@ from .test_digit_bound_oracle import (
     _reversed_write,
     _rounded_again,
     _running_max,
+    _running_max_branch,
     _running_max_while,
     _running_min,
     _selections,
@@ -1522,19 +1525,57 @@ class TestASelectionIsOneOfItsOperands:
         assert _prec(_product(_int_max, [_F32, _F32]), 'fp.round(y)') <= 4
 
 
-class TestARunningSelection:
-    """A running max bounds every iteration's operand, as `max(xs)` does."""
+def _value(info: FormatAnalysis, text: str) -> Term:
+    """The value of the one expression printing as *text*."""
+    db = info.digit_bound
+    assert db is not None
+    (t,) = [ts.value for e, ts in db.by_expr.items() if e.format() == text and ts.value is not None]
+    return t
 
-    @pytest.mark.xfail(strict=True, reason='#375: a running max bounds only the last iteration')
-    @pytest.mark.parametrize('fn', [_running_max, _running_max_while], ids=['for', 'while'])
-    def test_a_running_max(self, fn) -> None:
+
+def _never_above(info: FormatAnalysis, lo: Term, hi: Term) -> bool:
+    """Does the store prove *lo* at most *hi*?"""
+    assert info.digit_bound is not None
+    return not info.digit_bound.store.reaches([(lo - hi, 1)])
+
+
+class TestAMonotoneCarriedValue:
+    """A carried value its body never lowers leaves the loop at least every
+    iteration's -- so a running max bounds what every iteration saw, as
+    `max(xs)` does; dually a running min."""
+
+    def test_a_running_max(self) -> None:
         # `max([logb(x) for x in xs])` in its place: 9
-        assert _prec(_product(fn, [_L4]), 'fp.round(x)') <= 9
+        assert _prec(_product(_running_max, [_L4]), 'fp.round(x)') <= 9
 
-    @pytest.mark.xfail(strict=True, reason='#375: a running min bounds only the last iteration')
     def test_a_running_min(self) -> None:
         # `min([logb(x) for x in xs])` in its place: 10
         assert _prec(_product(_running_min, [_L4]), 'fp.round(m)') <= 10
+
+    @pytest.mark.xfail(strict=True, reason="#375: a while loop's counter widens every value it carries")
+    def test_a_while_loop(self) -> None:
+        """No copy moves a `while`'s iterations, but the bound holds of each."""
+        info = _product(_running_max_while, [_L4])
+        out = _value(info, '(e - 8)') + 8
+        assert _never_above(info, _value(info, 'fp.logb(xs[i])'), out)
+
+    def test_a_max_under_a_branch(self) -> None:
+        info = _product(_running_max_branch, [_L4])
+        db = info.digit_bound
+        assert db is not None
+        (merged,) = [t.value for d, t in db.by_def.items()
+                     if isinstance(d, PhiDef) and d.name.base == 'e' and isinstance(d.site, If1Stmt)]
+        assert merged is not None
+        assert _never_above(info, merged, _value(info, '(e - 8)') + 8)
+
+    def test_a_counter(self) -> None:
+        info = _product(_counter, [_L4])
+        assert _never_above(info, _value(info, '(n + 1)'), _value(info, '(n - 1)') + 1)
+
+    def test_a_body_either_way_states_nothing(self) -> None:
+        info = _product(_either_way, [_L4])
+        out = _value(info, '(e - 8)') + 8
+        assert not _never_above(info, _value(info, '(e + fp.logb(x))'), out)
 
 
 class TestAnArmLeavingAValueNonFinite:

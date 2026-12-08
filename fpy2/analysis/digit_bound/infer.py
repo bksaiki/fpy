@@ -596,6 +596,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
     _merges: list[tuple[Term, Term, Term, frozenset[int]]]
     """Each arm merge's value, its arms, and the facts the `else` arm holds
     under (:meth:`_bound_merges_below`)."""
+    _carried: list[tuple[Term, Term, Term, Term | None]]
+    """Each carried integer's value at the top of an iteration, after its
+    body, past the loop, and before it (:meth:`_bound_carried`)."""
 
     def __init__(
         self,
@@ -657,6 +660,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._sites = []
         self._facts = {}
         self._merges = []
+        self._carried = []
 
     def analyze(self) -> DigitBoundAnalysis:
         # one term per parameter, or none: `zip` would hide a mismatch
@@ -712,6 +716,29 @@ class _DigitBoundInferInstance(DefaultVisitor):
             if sub is not None:
                 changed |= walk._restate_all(sub)
         return changed
+
+    def _all_carried(self) -> Iterator[tuple[Term, Term, Term, Term | None]]:
+        yield from self._carried
+        for walk in self._callees.values():
+            yield from walk._all_carried()
+
+    def _bound_carried(self) -> None:
+        """Bound each carried integer past its loop, this walk's and its
+        callees', by every iteration's value and the one before the loop,
+        where its body never lowers it -- each iteration's is then at least
+        the one before -- or never raises it.  Run after every walk: a walk
+        may not query.  Not replayed: a copy of an iteration's value without
+        the bound is only weaker, and a replay copies every copy again."""
+        for top, body, out, pre in list(self._all_carried()):
+            if not self.store.reaches([(top - body, 1)]):
+                bound = self.store.ge
+            elif not self.store.reaches([(body - top, 1)]):
+                bound = self.store.le
+            else:
+                continue
+            bound(out, body)
+            if pre is not None:
+                bound(out, pre)
 
     def _bound_merges_below(self) -> None:
         """Bound each arm merge (:meth:`_merge_arms`), this walk's and its
@@ -2396,11 +2423,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self.store.spaces.open(w, self._binders)
         with self._scoped():
             self._loops, self._binders = (*self._loops, stmt), (*self._binders, w)
+            tops = self._carried_values(stmt)
             super()._visit_while(stmt, ctx)
         for phi in self.def_use.phis[stmt]:
             if isinstance(self._type_of(phi), RealType | ListType):
                 terms = Terms()
                 self._fresh_interval(terms, phi, f'x{len(self.out.by_def)}')
+                if phi in tops:
+                    self._carry(phi, tops[phi], terms)
                 self.out.by_def[phi] = terms
 
     def _visit_if1(self, stmt: If1Stmt, ctx: Any) -> None:
@@ -2430,12 +2460,35 @@ class _DigitBoundInferInstance(DefaultVisitor):
         finally:
             self._binders, self._loops, self._arms, self._gather, self._trip = saved
 
-    def _fresh_value(self, e: Expr) -> Term:
-        """A value variable for *e*, bounded by the range its format gives."""
+    def _fresh_value(self, loc: Expr | Definition) -> Term:
+        """A value variable for *loc*, bounded by the range its format gives."""
         v = self._var(f'V{len(self.out.by_expr)}')
         # `min(logb(0), 5)` is not finite
-        self._format_bound(v, e, _BoundKind.INT_RANGE, low=self.store.not_neg_inf(v), low_where_finite=True)
+        self._format_bound(v, loc, _BoundKind.INT_RANGE, low=self.store.not_neg_inf(v), low_where_finite=True)
         return v
+
+    def _carried_values(self, stmt: ForStmt | WhileStmt) -> dict[PhiDef, Term]:
+        """Each carried integer's value at the top of an iteration, minted in
+        the loop for its body to read."""
+        out: dict[PhiDef, Term] = {}
+        for phi in self.def_use.phis[stmt]:
+            if isinstance(self._type_of(phi), RealType) and self.fixed.int_range(phi) is not None:
+                top = self._def(phi)
+                if top.value is None:
+                    top.value = self._fresh_value(phi)
+                out[phi] = top.value
+        return out
+
+    def _carry(self, phi: PhiDef, top: Term, out: Terms) -> None:
+        """Give *out*, *phi*'s terms past its loop, a value, which
+        :meth:`_bound_carried` relates to the loop's.  Like the value at the
+        top of an iteration, it is fresh: relating either to the iteration
+        before or the last would copy the body's value, and everything it is
+        built from."""
+        body = self._def_value(self.def_use.defs[phi.rhs])
+        out.value = self._fresh_value(phi)
+        if body is not None:
+            self._carried.append((top, body, out.value, self._def_value(self.def_use.defs[phi.lhs])))
 
     def _exp2_arg(self, e: Expr) -> Term | None:
         """*e*'s exponent when it is a power of two, directly or through a name
@@ -2787,6 +2840,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                      for r, (loop, alloc, _) in self._builders.items() if loop is stmt}
             with self._scoped():
                 self._loops, self._binders = (*self._loops, stmt), (*self._binders, b)
+                tops = self._carried_values(stmt)
                 self._visit_block(stmt.body, ctx)
         for r, paired in built.items():
             self._build(r, stmt, paired)
@@ -2804,6 +2858,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
             if body is not None and pre is not None:
                 self._bracket(self._def(phi), phi, [pre, self._copy(body, (b,), _Witness(id(stmt)), (*self._binders, b))])
                 self._bracket(terms, phi, [pre, self._copy(body, (b,), _Last(id(stmt)))])
+            if phi in tops:
+                self._carry(phi, tops[phi], terms)
             self.out.by_def[phi] = terms
 
     def _build(self, r: Region, loop: ForStmt, paired: bool) -> None:
@@ -3153,4 +3209,5 @@ class DigitBoundInfer:
         walk = _DigitBoundInferInstance(func, view, params, classes)
         out = walk.analyze()
         walk._bound_merges_below()
+        walk._bound_carried()
         return out

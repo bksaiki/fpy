@@ -74,11 +74,12 @@ per-call analyses; finiteness follows the operands in format inference.
   every iteration's.**  The store models a loop as one generic iteration,
   so the selection rule alone gives the exit only the last iteration's
   operand; reaching every iteration takes induction, which is monotonicity:
-  where the store proves `body >= phi` (one query), the exit is at least the
-  body's value, as a summary over the loop's binder -- every iteration's
-  (digit-bound.md, "Pointwise and summary") -- and so at least whatever the
-  body is at least there.  Dually a body that never increases.  This covers
-  `max(e, v)`, a `max` under a branch, and a counter, with no pattern.
+  where the store proves `body >= phi` (one query, after the walk), the exit
+  is at least the body's value, as a summary over the loop's binder -- every
+  iteration's (digit-bound.md, "Pointwise and summary") -- and so at least
+  whatever the body is at least there.  Dually a body that never increases.
+  This covers `max(e, v)`, a `max` under a branch, and a counter, with no
+  pattern.
 - **An arm that makes a value non-finite is untaken where it is finite**:
   where format inference proves an arm's definition of `d` has no finite
   value, `high` of `d`'s phi leaves the other arm alone for every phi of the
@@ -128,10 +129,10 @@ programs joined `SHAPES`, and the oracle passes on all of them.
 - The finite-typed parameter is FP4 (`MX_E2M1`), not fixed point: the
   oracle draws inputs through `Format.zero()`, which only float formats have.
 - The call chain is no oracle shape: the oracle analyzes callees inline, so
-  it never reaches `Specialize`; Phase 9's soundness is the C++ suite's.
+  it never reaches `Specialize`; Phase 10's soundness is the C++ suite's.
 - Item 5: no program was found where a missing literal costs a bound -- a
   parameter's or constant's bound is absolute, and a query's own `high`
-  reaches the values it reads.  Phase 6's test asserts the literals.
+  reaches the values it reads.  Phase 7's test asserts the literals.
 
 ### Phase 2 - Zeros in format inference
 
@@ -164,7 +165,7 @@ Separate: format inference only, and the store's zero-arm rules
 - `inf()`/`nan()` keep the scope's format under a concrete context:
   `TestSpecialConstants` records why -- the format is the stored type, and
   `{+inf}` would retype an `FP64` function's result as the smallest float
-  holding an infinity.  So item 3's arm assigning `inf()` is Phase 5's,
+  holding an infinity.  So item 3's arm assigning `inf()` is Phase 6's,
   through value classes, and the `inf()` test is dropped.
 - `TestOverlapKeepsTheScopeSpecials`' first case rounded FP16 at a `2**128`
   quantum, which now gives `{+0, -0}` and no longer reaches the overlap; its
@@ -198,7 +199,60 @@ one-armed `if`, and a counter; oracle shapes for each, and one whose body
 can decrease, which must state nothing.  Depends on Phase 3: the body's
 `max(phi, v) >= phi` is that phase's rule.  `TESTS`.
 
-### Phase 5 - What an arm proves
+**Done**, but for `while` (Phase 5), with three departures:
+
+- A carried integer had no value at all: `_bracket` relates a loop phi's
+  digits, never its value, and `_def_value` finds none for a phi.  So
+  `_carried_values` mints one at the top of each iteration, before the body
+  reads it, and `_carry` one past the loop, both fresh and bounded by the
+  phi's integer range.  Not bracketed by the iteration before and the last:
+  that copies the body's value and every constraint it is built from, and
+  measured 1.5 s to 10 s on `inner-read-after-cover`.  The monotone rule
+  needs neither.
+- The query runs after the walk (`_bound_carried`, beside
+  `_bound_merges_below`): the store refuses a query during one.  It does not
+  replay: a copy without the bound is only weaker, and `_replay_all` is not
+  idempotent -- each call copies the copies of the call before (six instances
+  and 34,000 variables on that shape).  Analysis time is then `main`'s
+  (1.45/1.79/1.69 s against 1.53/1.61/1.69 s on three slow shapes).
+- The value channel only.  A grid term bounds `G` from below, so `body.lsb >=
+  phi.lsb` says nothing of the next iteration's; no rule bounds `msb` below,
+  so that channel is never provable.
+
+Tests: running `max` (9 digits) and `min` (10) end to end; a `max` under a
+one-armed `if`, a counter, and a body either way (nothing stated), each
+asked of the store directly.  The `while` test asks the store directly too,
+since its iterations reach no list read with a value; it stays an xfail.
+Oracle at 128 generated programs: all hold.  Mutation check: the rule
+without its proof fails `either-way` and `running-min`.
+
+### Phase 5 - Widening one carried value at a time
+
+Item 2's `while` case, in `format_infer/analysis.py`.  A loop of unknown
+trip count runs `_fixpoint` until the iteration limit, then widens every
+join in the loop, and under widening `_bound_if_fits` gives the scope's
+format.  A counter (`i += 1`) always reaches the limit, so every other
+carried value widens with it: `e = max(e, logb(xs[i]))`, and even `e =
+max(e, 3)`, end at `RealFormat()`, though a `max` of two `[-149, 127]`
+values never leaves `[-149, 127]`.  The walk then finds no integer range for
+`e`, mints it no value, and Phase 4's rule has nothing to bound.
+
+Widen per phi, the textbook operator: at the limit, a phi whose bound still
+changed in the last step widens; one that did not keeps its bound, and the
+body runs again without widening, until no phi changes.  Each extra step
+widens at least one more phi or ends, so the loop ends within one step per
+phi past the limit.  A widened phi is the top, so nothing computed from it
+grows, and `_bound_if_fits` needs no bail-out for it.
+
+Separate: format inference's loop handling, for every program -- Phase 4 is
+the store's side.  Tests: a counter beside `e = max(e, 3)` and beside `e =
+max(e, logb(xs[i]))` keeps `e`'s range; Phase 4's `test_a_while_loop` turns
+green; the existing widening tests (`test_loop_iter_limit_zero_widens_immediately`,
+`test_nested_loop_widen_propagates_inward`, the body-revisit tests) still
+end.  `TESTS`, then `.venv/bin/python -m tests.infra.backend.cpp`, since any
+loop's formats may change.
+
+### Phase 6 - What an arm proves
 
 Items 3 and 4, in `_visit_branches` and the arm literals:
 
@@ -215,7 +269,7 @@ Items 3 and 4, in `_visit_branches` and the arm literals:
 
 `TESTS`.
 
-### Phase 6 - Finiteness from the operands
+### Phase 7 - Finiteness from the operands
 
 Item 5.  The store establishes `high(msb v)` where `v` exists wherever the
 function runs and is finite there: a parameter whose declared format has no
@@ -225,7 +279,7 @@ comprehension's element class is its body's.  The tests assert the
 literals hold for a parameter, a literal, a merge and a loop-built read, and
 the comprehension's class.  `TESTS`.
 
-### Phase 7 - Tuple fields
+### Phase 8 - Tuple fields
 
 Item 8: a tuple-valued definition keeps one `Terms` per field, as a built
 list of tuples does (`_built_fields`): a `TupleExpr` makes them,
@@ -236,13 +290,13 @@ them per element.  A returned tuple keeps them across the call:
 gives the call's result those fields.  Phase 1's oracle shapes cover each
 probe.  `TESTS`.
 
-### Phase 8 - Rescaling
+### Phase 9 - Rescaling
 
 Item 7.  The store: a float rounding format inference proves exact
 (`rounds_exactly`) does not carry -- a fact literal like `EXACT_INT`, for
 reals.  Format inference: see Open items.  `TESTS`.
 
-### Phase 9 - Relations through `Specialize`
+### Phase 10 - Relations through `Specialize`
 
 Item 10: `Specialize.apply`'s spec loop passes `params_for.get(key)` to
 `FormatInfer.analyze`.  Test: the three-level chain's leaf keeps 11
@@ -250,7 +304,7 @@ digits.  `TESTS` and `tests/unit/transform/test_specialize.py`; then the
 C++ backend suite, since spec keys may split differently:
 `.venv/bin/python -m tests.infra.backend.cpp`.
 
-### Phase 10 - A rounding keeps its operand's digits
+### Phase 11 - A rounding keeps its operand's digits
 
 Gap A: `_emit_grid`'s `Round`/`Cast` case bounds the grid by the operand's
 term, not only its format floor, where that is sound (see Open items).
@@ -272,9 +326,10 @@ stays.  `TESTS`, and the oracle at 256 seeds:
   finiteness's base cases, tuple fields, a rounding's grid; section "Calls
   and returns": the replay through `Specialize`.
 - Format inference's module docstring: zero sets.
-- Measure MMA-Sim generation back to back with `main`
-  (`evaluation/compilation/compile_times.py -j 4 --dump`): solver time, and
-  every model that changes, each checked to be narrower.
+- Benchmark against `main`, back to back from exported trees
+  (`evaluation/compilation/compile_times.py -j 4 --dump`), C++ and Triton:
+  solver time (z3 checks and seconds) and generation time, and every model
+  that changes, each checked to be narrower.
 - Full suites and lint, once:
 
       .venv/bin/python -m pytest -n 8 tests/unit
@@ -286,13 +341,20 @@ stays.  `TESTS`, and the oracle at 256 seeds:
 
 ### Should format inference read the store's magnitude?
 
-After Phase 8 the store bounds item 7's result at `msb(x) + 1`, but format
+After Phase 9 the store bounds item 7's result at `msb(x) + 1`, but format
 inference reports `+-491520` because it reads the store's bounds for a
 rounding under a symbolic context, not for an FP32 product.  Reading them
 for every expression is the general fix and may cost solver queries on
 every value; reading them only where the format is wider than the store's
 bound needs that bound first.  Provisional: measure the query cost in
-Phase 8 before deciding; until then item 7's test asserts the store's bound.
+Phase 9 before deciding; until then item 7's test asserts the store's bound.
+
+### Should a read of a region summary have a value?
+
+A list written in a `while` loop is a region summary, and a read of it has
+no value term, so an iteration's value does not reach code past the loop
+through the list (found probing item 2).  Not in #375.  Provisional: left
+out; reopen if a program needs it.
 
 ### Can a rounding take its operand's term, not its format floor?
 
@@ -301,13 +363,13 @@ with a list index": a rounding of `xs[i]` read at a copy would otherwise
 take one element's grid for another's.  Where the operand's signature is
 the rounding's own, the term is the same value at the same point.  Whether
 that test is enough -- or whether a copy can still separate them -- is not
-known.  Provisional: Phase 10's prototype decides it against the oracle;
+known.  Provisional: Phase 11's prototype decides it against the oracle;
 the format floor stays wherever the oracle finds a failure.
 
 ### How far do tuple fields go?
 
 Per-field terms for a scalar tuple are local.  A list of tuples carried by a
-loop and a nested tuple each need their own case.  Provisional: Phase 7
+loop and a nested tuple each need their own case.  Provisional: Phase 8
 covers what the probes do (a tuple, a literal list of tuples, a
 comprehension of pairs, a returned tuple); the rest stay format-bounded and
 are listed here as they turn up.
