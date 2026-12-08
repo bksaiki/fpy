@@ -416,6 +416,14 @@ digits.  `TESTS` and `tests/unit/transform/test_specialize.py`; then the
 C++ backend suite, since spec keys may split differently:
 `.venv/bin/python -m tests.infra.backend.cpp`.
 
+**Done** as planned: the spec loop passes `params_for.get(key)` to
+`FormatInfer.analyze` where the spec has calls and relations are on, so a
+spec's walk continues its caller's system and the params it records for its
+own calls name terms related to the entry's.  Which callers may share a spec
+is still `_terms`' key split.  The two- and three-level chains keep 11
+digits.  Suites: unit (analysis at 128 oracle seeds, transform, strategies,
+backend) and C++ pass.
+
 ### Phase 11 - A rounding keeps its operand's digits
 
 Gap A: `_emit_grid`'s `Round`/`Cast` case bounds the grid by the operand's

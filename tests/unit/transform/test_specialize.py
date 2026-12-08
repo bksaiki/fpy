@@ -787,7 +787,6 @@ class TestARelationReachesEveryLevel:
         # `a + b` in the entry: 11
         assert self._leaf_prec(_leaf) <= 11
 
-    @pytest.mark.xfail(strict=True, reason="#375: a spec is analyzed without its caller's binding")
     @pytest.mark.parametrize('callee', [_mid, _mid2], ids=['two', 'three'])
     def test_deeper(self, callee: fp.Function) -> None:
         assert self._leaf_prec(callee) <= 11

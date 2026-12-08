@@ -743,8 +743,12 @@ class Specialize:
             classes = ValueClassInfer.analyze(
                 mono, alias=Alias.analyze(mono, summaries=escapes))
             calls = CallGraph.analyze(mono).call_sites[mono]
+            # under the binding its caller recorded, so what this spec records
+            # for its own calls carries the caller's relations one level on
+            relational = use_digit_bounds and bool(calls)
             fa = FormatInfer.analyze(
-                mono, use_digit_bounds=use_digit_bounds and bool(calls), value_classes=classes)
+                mono, use_digit_bounds=relational, value_classes=classes,
+                digit_bound_params=params_for.get(key) if relational else None)
             pe = fa.partial_eval
             # the caller without relations, for a call another already reached
             plain: FormatAnalysis | None = None
