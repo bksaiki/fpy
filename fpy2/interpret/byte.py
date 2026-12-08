@@ -18,7 +18,7 @@ from ..function import Function
 from ..number import FP64, INTEGER, REAL, Float, RealFloat
 from ..primitive import Primitive
 from ..utils import Gensym, is_dyadic
-from .interpreter import Interpreter, get_default_interpreter
+from .interpreter import Interpreter, expr_to_func, get_default_interpreter
 from .value import Foreign, RealValue, Value, from_value, to_value, unwrap_foreign
 
 ###########################################################
@@ -1101,27 +1101,6 @@ class BytecodeInterpreter(Interpreter):
         super().__init__(ctx=ctx)
         self.func_cache = {}
 
-    def _expr_to_func(self, expr: Expr, env: dict[NamedId, Any]) -> tuple[FuncDef, list[NamedId]]:
-        """
-        Converts an expression to a function definition whose arguments
-        are the free variables of the expression and whose body is a single
-        return statement returning the expression.
-        """
-        loc = expr.loc
-
-        args: list[Argument] = []
-        names: list[NamedId] = []
-        for name in env:
-            if name in names:
-                raise RuntimeError(f'free variable `{name}` appears multiple times in expression')
-            names.append(name)
-            args.append(Argument(name, AnyTypeAnn(loc), loc))
-
-        body = StmtBlock([ReturnStmt(expr, loc)])
-        meta = FuncMeta(set(), None, None, None, {}, ForeignEnv.default())
-        ast = FuncDef(name='<expr>', args=args, body=body, meta=meta, loc=loc)
-        return ast, names
-
     def eval(
         self, func: Function, args: Sequence[Any], ctx: Context | None = None,
         *, convert: bool = True,
@@ -1147,19 +1126,19 @@ class BytecodeInterpreter(Interpreter):
         return from_value(res) if convert else res
 
     def eval_expr(self, expr: Expr, env: dict[NamedId, Any], ctx: Context) -> Any:
-        # Always converts: the only caller is `PartialEval`, whose environment
-        # holds analysis-time values rather than a running FPy program's, so
-        # this is a boundary like the Python one.
+        # Always converts: callers are analyses, whose environments hold
+        # analysis-time values rather than a running FPy program's, so this
+        # is a boundary like the Python one.
         if not isinstance(expr, Expr):
             raise TypeError(f'Expected Expr, got `{expr}`')
         # convert the expression to a function definition
-        ast, names = self._expr_to_func(expr, env)
+        ast = expr_to_func(expr, list(env))
         # compile the function to bytecode
         compiler = BytecodeCompiler(ast, ast.env)
         fn = compiler.compile()
         # compute the context to use during evaluation
         ctx = self._func_ctx(ast, ctx)
         # call the function with the given arguments
-        args = tuple(to_value(env[name]) for name in names)
+        args = tuple(to_value(v) for v in env.values())
         res = fn(*args, __ctx__=ctx)
         return from_value(res)

@@ -699,6 +699,7 @@ class NaryOp(NaryExpr):
         return (
             isinstance(other, NaryOp)
             and type(self) is type(other)
+            and len(self.args) == len(other.args)
             and all(a.is_equiv(b) for a, b in zip(self.args, other.args))
         )
 

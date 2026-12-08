@@ -91,6 +91,24 @@ class TestListSliceIsEquiv:
         assert rebuilt.is_equiv(f.ast)
 
 
+class TestNaryOpIsEquiv:
+    """An n-ary operation compares its argument count: ``zip`` stops at the
+    shorter argument list, so ``max(x, y)`` reported equivalent to
+    ``max(x, y, z)``."""
+
+    def test_differing_arity_is_not_equivalent(self):
+        @fp.fpy
+        def a(x: fp.Real, y: fp.Real, z: fp.Real) -> fp.Real:
+            return max(x, y)
+
+        @fp.fpy
+        def b(x: fp.Real, y: fp.Real, z: fp.Real) -> fp.Real:
+            return max(x, y, z)
+
+        assert not _last_expr(a).is_equiv(_last_expr(b))
+        assert not _last_expr(b).is_equiv(_last_expr(a))
+
+
 class TestAssertStmtIsEquiv:
     """An assertion compares its message structurally, not by identity.
 
