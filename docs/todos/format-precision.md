@@ -446,6 +446,27 @@ stays.  `TESTS`, and the oracle at 256 seeds:
     DIGIT_BOUND_SEEDS=256 .venv/bin/python -m pytest -n 8 \
         tests/unit/analysis/test_digit_bound_oracle.py
 
+**Done**, kept.  The grid is at least the operand's `lsb` term, for every
+rounding: rounding never makes a value's digits finer -- one already
+representable is itself, any other takes the context's coarser grid.  The
+operand's term was avoided because it "can vary with a list index", but
+`_grid_ge` already makes the grid vary with whatever its bound does, and a
+list's representative bounds every element, so reading it for one element
+is weaker, not wrong.  A `round` under `REAL` also had no `msb` rule; it is
+the identity, so `msb(y) <= msb(x)`.
+
+Oracle: four new shapes round a list read at a constant, at `2 * k + 1`,
+in a builder, and in a loop the list's index is refused; a grid one too
+strong fails all four, reading the representative instead of the element
+fails none (it is sound).  Of 256 generated programs, 254 hold and 2 (seeds
+209, 233) run out of memory -- in the analysis, and on `main` too (Phase
+13).  The prototype doubles seed 233's store (203,426 to 412,855
+variables, 17.6 s to 35.6 s); MMA-Sim's cost is measured with the rest.
+
+At 256 seeds the oracle needs memory: with `-n 8` the two seeds exhausted
+WSL's 7 GB.  Run it capped, a process at a time per seed (`ulimit -v`,
+two workers).
+
 ### Phase 12 - Faster model extraction
 
 Not a precision gap: the closed-source report on v0.3.1 put 40% of
@@ -459,6 +480,37 @@ answers must not change.
 See Open items: the parameter is process-wide.  Test: a store query answers
 the same with it on and off.  Measure z3 time (checks, model reads) and
 generation back to back with Phase 11, C++ and Triton, models identical.
+
+**Done**, per solver: `Z3Solver._new` sets it on each solver it makes, which
+z3 honors -- the same speed as `set_param`, and no other z3 user's models
+change (Open items, closed).  On four designs, every value read identical:
+
+| | model reads | default | off |
+|---|---|---|---|
+| C++ | 43 | 0.15 s (3.6 ms each) | 0.11 s (2.6 ms) |
+| Triton | 103 | 0.19 s (1.8 ms each) | 0.14 s (1.4 ms) |
+
+A read is 25-30% cheaper, but reads are now rare: v0.3.1's 40% in model
+reads came before the digit-bound branch's propagated bounds, which settle
+most maxima in one check.  Test: `test_an_uncompacted_model_answers_alike`
+(the fused sum, compacted and not).
+
+### Phase 13 - The store's blowup on two generated programs
+
+Found running the oracle at 256 seeds (Phase 11): generated programs 209
+and 233 make stores far out of proportion to themselves -- seed 233's 70
+expressions mint 203,426 variables and 348,153 constraints (1 GB, 17 s),
+seed 209 exhausts 2.5 GB -- on `main` as on the branch.  The default 32
+seeds never reach them.  The likely cause is copying: a read at another
+index or iteration replays every constraint reachable from what it copies
+(`_copy`, `store.instance`), and copies of copies chain.  Not confirmed.
+
+First find the construct: reduce seed 233's program to the smallest that
+still blows up, and count instances and replayed constraints per copy key.
+Then fix it in the store, or record why a program of that shape is
+inherently that large.  Test: the reduced program as an oracle shape, its
+variable count asserted near its size, and seeds 209 and 233 under the
+memory cap.  `TESTS`, and the oracle at 256 seeds, capped.
 
 ### After the last phase
 
@@ -494,30 +546,12 @@ designs.  An earlier run of the same C++ code measured +4.2% generation and
 
 ## Open items
 
-### Can `model.compact` be turned off for the digit-bound solver alone?
-
-`z3.set_param('model.compact', False)` changes every z3 solver in the
-process, including a user's own.  A per-solver parameter
-(`solver.set(...)`), if z3 honors it for model construction, touches nothing
-else.  Provisional: per-solver if it measures the same; otherwise set it
-around the store's queries and restore it, never left on for the process.
-
 ### Should a read of a region summary have a value?
 
 A list written in a `while` loop is a region summary, and a read of it has
 no value term, so an iteration's value does not reach code past the loop
 through the list (found probing item 2).  Not in #375.  Provisional: left
 out; reopen if a program needs it.
-
-### Can a rounding take its operand's term, not its format floor?
-
-`_emit_grid` uses the operand's format floor because its term "can vary
-with a list index": a rounding of `xs[i]` read at a copy would otherwise
-take one element's grid for another's.  Where the operand's signature is
-the rounding's own, the term is the same value at the same point.  Whether
-that test is enough -- or whether a copy can still separate them -- is not
-known.  Provisional: Phase 11's prototype decides it against the oracle;
-the format floor stays wherever the oracle finds a failure.
 
 ### How far do tuple fields go?
 
