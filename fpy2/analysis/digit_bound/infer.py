@@ -1557,9 +1557,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _emit_grid(self, e: Expr, g: Term) -> None:
         """Bound *e*'s least significant digit from its operands'."""
         match e:
-            # `Add`/`Sub` take the finer of the two, which aligned summands share
+            # `Add`/`Sub` take the finer of the two, which aligned summands share;
+            # a selection is one of its operands
             case (Neg() | Abs() | Copysign() | IfExpr() | ListExpr()
-                  | Add() | Sub() | Sum()):
+                  | Min() | Max() | Add() | Sub() | Sum()):
                 gs = self._lsbs(*self._operands(e))
                 if gs is not None:
                     self._grid_ge(g, *gs)
@@ -1643,18 +1644,26 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 self._mark_elt(e, m)
                 return m
             case AMax() | AMin() | Max() | Min():
-                # `max(...) >= every operand` is the whole content; the value
-                # itself is never needed.  An operand with no term contributes
-                # none, and the ordering still holds for the rest.
+                # `max(...) >= every operand`; an operand with no term
+                # contributes none, and the ordering still holds for the rest.
+                # A `max` of operands is also one of them, so at most the
+                # greatest -- over all of them, or it says nothing.
                 m = self._fresh_value(e)
                 operands = [e.arg] if isinstance(e, AMax | AMin) else list(e.args)
-                for t in (self.value_of(a) for a in operands):
+                ts = [self.value_of(a) for a in operands]
+                for t in ts:
                     if t is None:
                         continue
                     if isinstance(e, AMax | Max):
                         store.ge(m, t)
                     else:
                         store.le(m, t)
+                known = _all(ts)
+                if isinstance(e, Max | Min) and known is not None:
+                    if isinstance(e, Max):
+                        store.le_max(m, known)
+                    else:
+                        store.ge_min(m, known)
                 return m
             case ListComp():
                 return self.value_of(e.elt) if len(e.targets) == 1 else None

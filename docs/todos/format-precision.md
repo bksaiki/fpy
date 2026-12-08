@@ -177,6 +177,14 @@ Item 1, in `digit_bound/infer.py`: `_emit_grid` takes `Min`/`Max` with
 `ge_min` (for `min`) beside the per-operand bounds.  Phase 1's oracle
 shapes (`selections`, `int-max`) cover it.  `TESTS`.
 
+**Done.**  The value bound needs every operand's term, as `_msbs` does: one
+over some of them is one the dropped operand never had to satisfy.  `max(a,
+b)` and `min(a, b)` at the shared position: 278 digits to 11; `d = max(i, i
++ 3) - i`: 278 to 4.  Oracle at 128 generated programs: all hold.  Mutation
+check: stating `m <= each operand` fails `int-max` and four existing zip
+and return shapes; stating the grid at least every operand's fails the
+same four.
+
 ### Phase 4 - Monotone carried values
 
 Item 2.  In `_visit_for` and `_visit_while`, for each carried scalar phi:

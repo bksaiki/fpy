@@ -1512,13 +1512,11 @@ class TestASelectionIsOneOfItsOperands:
     """No finer than the finest operand, and an integer one no greater than
     the greatest (no less than the least)."""
 
-    @pytest.mark.xfail(strict=True, reason='#375: a real max/min has no grid rule')
     @pytest.mark.parametrize('text', ['max(a, b)', 'min(a, b)'])
     def test_a_real_one_keeps_its_operands_digits(self, text: str) -> None:
         # `a + b` at this position: 11
         assert _prec(_product(_selections, [_F32, _F32]), text) <= 11
 
-    @pytest.mark.xfail(strict=True, reason='#375: an integer max is only at least each operand')
     def test_an_integer_max_is_at_most_the_greater(self) -> None:
         # `d = i + 3 - i` in its place: 4
         assert _prec(_product(_int_max, [_F32, _F32]), 'fp.round(y)') <= 4
