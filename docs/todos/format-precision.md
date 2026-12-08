@@ -325,6 +325,31 @@ comprehension's element class is its body's.  The tests assert the
 literals hold for a parameter, a literal, a merge and a loop-built read, and
 the comprehension's class.  `TESTS`.
 
+**Done.**  The design doc's literals are false where their value does not
+exist, so "holds everywhere" is right only for what exists everywhere;
+elsewhere finiteness follows by implication.  What was missing, and the
+rule each got:
+
+- A constant (`RationalVal`): its `high` is established where its terms are
+  minted -- where it does not run, its virtual value is itself, finite.
+- A parameter of a top-level walk: its `high` (every element's, for a list)
+  is implied by format inference's FINITE fact (`_finite_params`).  The doc
+  bars a fact from implying a literal because the literal would flow back to
+  values computed elsewhere; a parameter is computed from nothing here and
+  exists everywhere.  Not in a callee's walk, whose parameters share the
+  caller's terms.
+- A merge and a built element already follow their sources (`_bracket`,
+  `_build`); they lacked only finite sources.
+- Value classes: a comprehension's elements are its body's class, recorded
+  at the assignment as an `empty`'s are (one list per region, scalar
+  elements).
+
+Mutation checks: every parameter finite without the fact fails
+`call-format-bound`.  Dropping the callee exclusion is not observable: the
+oracle reads finite values only, and the exclusion matters where a caller's
+argument is infinite.  Suites: unit (analysis at 128 oracle seeds,
+transform, strategies, backend) and C++ pass.
+
 ### Phase 8 - Tuple fields
 
 Item 8: a tuple-valued definition keeps one `Terms` per field, as a built

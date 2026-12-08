@@ -694,6 +694,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for k, key in enumerate(keys):
                     self.store.spaces.unify(self._elements(d, k), key)
         with self.store.stating():
+            if not args:
+                self._finite_params()
             self._unvalued_regions = self._unvalued()    # and which loops build index functions
             self._visit_block(self.func.body, None)
             self._bound_summaries()
@@ -706,6 +708,28 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self.out.assume_at = self._assumed
             self.out.refine = self._refine
         return self.out
+
+    def _finite_params(self) -> None:
+        """A parameter format inference proves finite -- every element, for a
+        list -- is finite to the store: unlike a fact about a computed value,
+        which holds only where it runs, a parameter runs everywhere and is
+        computed from nothing here.  Not in a callee's walk, whose parameters
+        are its caller's terms."""
+        for arg in self.func.args:
+            if not isinstance(arg.name, NamedId):
+                continue
+            d = self.def_use.find_def_from_site(arg.name, arg)
+            if not isinstance(self._type_of(d), RealType | ListType):
+                continue
+            msb = self._def(d).msb
+            if msb is None:
+                continue
+
+            def finite(guard: tuple[int, ...], msb: Term = msb) -> None:
+                for literal in self.store.high(msb):
+                    self.store.imply(guard, literal)
+
+            self._when(((_Fact.FINITE, d),), finite)
 
     def _all_merges(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
         yield from self._merges
@@ -1220,6 +1244,11 @@ class _DigitBoundInferInstance(DefaultVisitor):
             return
 
         logb, grid = self._fresh_interval(terms, e, f'e{len(self.out.by_expr)}')
+        if isinstance(e, RationalVal):
+            # a constant is finite, where it runs and, as its virtual value,
+            # where it does not
+            for literal in self.store.high(logb):
+                self.store.establish(literal)
         if self._summary_reads and self._summary_reads[-1][0] is terms:
             # a summary read's grid is bounded per read, at a witness of its own
             for v, _ in grid.coeffs:

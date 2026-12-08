@@ -1661,6 +1661,15 @@ class _ValueClassInstance(DefaultVisitor):
                     self._elt[region] = _BOT
                     self._stored[region] = _BOT
                 self._touch(region)
+        elif isinstance(stmt.expr, ListComp):
+            # every element is the comprehension's body, which is the
+            # elements' class as a fill's stores are
+            region = self._region_of_def(stmt.target, stmt)
+            cls = self.by_expr.get(stmt.expr.elt)
+            if region is not None and self._one_list(region) and isinstance(cls, ValueClass):
+                self._elt[region] = cls
+                self._stored[region] = cls
+                self._touch(region)
 
     def _seed_params(self, func: FuncDef) -> None:
         """A list parameter's elements are in the format its type pins them

@@ -1806,7 +1806,6 @@ def _scaled_fill(xs, ys, s):
 
 
 class TestFiniteSources:
-    @pytest.mark.xfail(strict=True, reason="#375: a comprehension's elements are TOP")
     def test_a_comprehension_of_literals(self):
         @fp.fpy(ctx=fp.REAL)
         def f(xs):

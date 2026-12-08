@@ -1604,7 +1604,6 @@ class TestAnAbsTestBoundsTheExponent:
 class TestFinitenessFollowsTheOperands:
     """A value whose every source is finite is finite to the store."""
 
-    @pytest.mark.xfail(strict=True, reason='#375: the store proves none of these finite')
     @pytest.mark.parametrize('name', ['x', 'a', 'm', 'l'])
     def test_the_store_knows(self, name: str) -> None:
         info = _product(_finite_sources, [_FINITE, ListType(_FINITE, 4), _F32])
