@@ -1476,10 +1476,7 @@ class _ValueClassInstance(DefaultVisitor):
             out = _BOT
             for probe in _PROBES:
                 if exact & class_of(probe):
-                    try:
-                        out |= class_of(scope.ctx.round(probe))
-                    except ValueError:
-                        pass
+                    out |= _rounded_class(scope.ctx, probe)
             if out:
                 return out
         return representable_classes(scope.ctx)
@@ -1662,8 +1659,7 @@ class _ValueClassInstance(DefaultVisitor):
                     self._stored[region] = _BOT
                 self._touch(region)
         elif isinstance(stmt.expr, ListComp):
-            # every element is the comprehension's body, which is the
-            # elements' class as a fill's stores are
+            # every element is the comprehension's body, as with a fill's stores
             region = self._region_of_def(stmt.target, stmt)
             cls = self.by_expr.get(stmt.expr.elt)
             if region is not None and self._one_list(region) and isinstance(cls, ValueClass):

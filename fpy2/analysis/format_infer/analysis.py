@@ -230,13 +230,6 @@ __all__ = [
 #####################################################################
 # Branch refinement
 
-_NEGATE = {
-    CompareOp.LT: CompareOp.GE, CompareOp.GE: CompareOp.LT,
-    CompareOp.LE: CompareOp.GT, CompareOp.GT: CompareOp.LE,
-}
-"""`not (a op b)`, for the orderings.  `EQ`/`NE` are absent: neither negation
-bounds a magnitude."""
-
 _INF = float('inf')
 
 
@@ -1072,18 +1065,16 @@ def _zeros(f: FormatBound) -> SetFormat | None:
     sides comes back as the set it means.
     """
     if isinstance(f, SetFormat):
-        values = f.values
-    else:
-        af = to_abstract(f)
-        if af is None or af.has_pos_inf or af.has_neg_inf \
-                or not all(isinstance(b, RealFloat) and b.is_zero() for b in (af.pos_bound, af.neg_bound)):
-            return None
-        values = frozenset({Fraction(0)}
-                           | ({NEG_ZERO} if af.has_neg_zero else set())
-                           | ({Special.NAN} if af.has_nan else set()))
-    if not values <= {Fraction(0), NEG_ZERO, Special.NAN} or values <= {Special.NAN}:
+        if f.values <= {Fraction(0), NEG_ZERO, Special.NAN} and not f.values <= {Special.NAN}:
+            return f
         return None
-    return f if isinstance(f, SetFormat) else SetFormat(values)
+    af = to_abstract(f)
+    if af is None or af.has_pos_inf or af.has_neg_inf \
+            or not all(isinstance(b, RealFloat) and b.is_zero() for b in (af.pos_bound, af.neg_bound)):
+        return None
+    return SetFormat(frozenset({Fraction(0)}
+                               | ({NEG_ZERO} if af.has_neg_zero else set())
+                               | ({Special.NAN} if af.has_nan else set())))
 
 
 def _times_zeros(zs: frozenset[SetValue], af: AbstractFormat) -> SetFormat:
@@ -1584,9 +1575,8 @@ def _join_bounds(
             return None
         case SetFormat(values=a), SetFormat(values=b):
             # SetFormat unions have unbounded height -- each iteration can
-            # add a value -- so a naive phi-join never converges.  Under a
-            # saturated fixpoint, collapse so the next iteration takes the
-            # abstract path.  Equal sets are already the fixed point, as the
+            # add a value -- so a naive phi-join never converges: a widening
+            # join jumps to the top.  Equal sets are already the fixed point, as the
             # `Format(), Format()` case below also short-circuits.
             if a == b:
                 return s1
@@ -1678,8 +1668,8 @@ def _set_widen(
     index.  The result's format is the original joined with *insert_fmt* at
     the end of the path.
 
-    *widen* propagates to the leaf-level :func:`_join_bounds` call so that
-    indexed assignments inside a saturated loop iteration also widen.
+    *widen* passes to the leaf :func:`_join_bounds`, for a store through an
+    alias past a loop's iteration limit.
     """
     if not path:
         return _join_bounds(value_fmt, insert_fmt, widen=widen)
@@ -2164,9 +2154,7 @@ class _FormatInferInstance(Visitor):
     def _implied_compare(
         self, cond: Compare, truth: bool
     ) -> list[tuple[Definition, _Fact]]:
-        op = cond.ops[0] if truth else _NEGATE.get(cond.ops[0])
-        if op is None:
-            return []
+        op = cond.ops[0] if truth else cond.ops[0].negate()
         a, b = cond.args
         out: list[tuple[Definition, _Fact]] = []
         for x, y, o in ((a, b, op), (b, a, op.invert())):
@@ -3265,8 +3253,8 @@ class _FormatInferInstance(Visitor):
 
     def _join_phis(self, phis: Iterable[PhiDef], widen: bool = False) -> None:
         """Join each phi's two incoming definitions into it.  With *widen*,
-        a phi whose bound that changes jumps to the top instead (the widening
-        operator, one phi at a time): one that holds keeps its bound."""
+        a phi whose bound changes jumps to the top; one that holds keeps its
+        bound."""
         for phi in phis:
             fmt = self._incoming(phi)
             if widen:
@@ -3279,22 +3267,24 @@ class _FormatInferInstance(Visitor):
         `INTEGER` is `INTEGER`'s.  A step is kept only where it lies inside
         the bound it ran on, which is then a post-fixpoint, so sound; at most
         `_loop_iter_limit` steps."""
-        checked = [self.by_def[phi] for phi in phis]
-        for _ in range(self._loop_iter_limit):
-            run_body()
-            narrowed = [self._incoming(phi) for phi in phis]
-            if narrowed == checked or not all(
-                _join_bounds(n, c) == c for n, c in zip(narrowed, checked, strict=True)
-            ):
-                break
-            for phi, fmt in zip(phis, narrowed, strict=True):
-                self._set_def_bound(phi, fmt)
-            run_body()
-            if not all(_join_bounds(self._incoming(phi), fmt) == fmt
-                       for phi, fmt in zip(phis, narrowed, strict=True)):
-                break
-            checked = narrowed
-        for phi, fmt in zip(phis, checked, strict=True):
+        def within(xs: list[FormatBound], ys: list[FormatBound]) -> bool:
+            return all(_join_bounds(x, y) == y for x, y in zip(xs, ys, strict=True))
+
+        kept = [self.by_def[phi] for phi in phis]
+        run_body()
+        step = [self._incoming(phi) for phi in phis]
+        if within(step, kept):
+            for _ in range(self._loop_iter_limit):
+                if step == kept:
+                    break
+                for phi, fmt in zip(phis, step, strict=True):
+                    self._set_def_bound(phi, fmt)
+                run_body()
+                after = [self._incoming(phi) for phi in phis]
+                if not within(after, step):
+                    break
+                kept, step = step, after
+        for phi, fmt in zip(phis, kept, strict=True):
             self._set_def_bound(phi, fmt)
 
     def _fixpoint(self, phis: Iterable[PhiDef], run_body: Callable[[], None]) -> None:
@@ -3325,8 +3315,8 @@ class _FormatInferInstance(Visitor):
         self._widen = saved_widen
 
         # Narrow what widening overshot, then record the body once more under
-        # the phis kept; the last widened pass also read stores through
-        # aliases widened.  (Skip when an outer loop is still widening -- it
+        # the phis kept; the last widened pass also widened stores through
+        # aliases.  (Skip when an outer loop is still widening -- it
         # wants the coarse bounds.)
         if not saved_widen and iter_count >= self._loop_iter_limit:
             self._narrow(phis, run_body)

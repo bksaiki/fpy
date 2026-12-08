@@ -1413,13 +1413,72 @@ def _arm_inf_same(x: fp.Real, c: fp.Real):
 @fp.fpy
 def _abs_arm(x: fp.Real, z: fp.Real):
     s = 0
-    if abs(x) >= 1 and abs(z) >= 1:
+    with fp.FP32:
+        t = abs(x) >= 1 and abs(z) >= 1
+    if t:
         with fp.FP16:
             y = fp.round(x)
             w = fp.round(z)
         with fp.REAL:
             s = y + w
     return s
+
+
+@fp.fpy
+def _abs_rounds(x: fp.Real, z: fp.Real):
+    # `abs(z)` rounds 2 ** -24 up to 1, so the test says nothing of `z`
+    s = 0
+    with fp.MPFixedContext(-1, fp.RM.RTP):
+        t = abs(x) >= 1 and abs(z) >= 1
+    if t:
+        with fp.FP16:
+            y = fp.round(x)
+            w = fp.round(z)
+        with fp.REAL:
+            s = y + w
+    return s
+
+
+@fp.fpy
+def _overflow_to_largest(x: fp.Real):
+    # FP16 rounds 2 ** 20 toward zero to 65504, below the operand's binade
+    with fp.MPFixedContext(19, fp.RM.RTZ):
+        x1 = fp.round(x)
+    with fp.IEEEContext(5, 16, fp.RM.RTZ):
+        y = fp.round(x1)
+    with fp.REAL:
+        s = y + 1
+    return s
+
+
+@fp.fpy
+def _pairs_through_alias(x: fp.Real, y: fp.Real, c: fp.Real, d: fp.Real):
+    # `qs[0] = ...` writes `ps[0]` too: its fields are not `(a, b)`'s
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    ps = [(a, b), (a, b)]
+    qs = ps
+    qs[0] = (c, d)
+    u, v = ps[0]
+    with fp.REAL:
+        s = u + v
+    return s
+
+
+@fp.fpy
+def _counter_maybe_empty(xs: list[fp.Real], z: fp.Real):
+    # over an empty list, `n` leaves the loop as it entered
+    with fp.SINT8:
+        n = 0
+        for x in xs:
+            n = n + 1
+        k = n - 1
+    with fp.MPFixedContext(k):
+        r = fp.round(z)
+    return r
 
 
 @fp.fpy
@@ -1571,7 +1630,7 @@ def _returned_pairs_merged(x: fp.Real, y: fp.Real, c: fp.Real):
 @fp.fpy(ctx=fp.REAL)
 def _nested_write_two_carries(xs, ys):
     # `l0`, written in a nested loop, is a summary of values read from `ys`;
-    # each carried value below draws copies over `ys` too (generated seed 233)
+    # each carried value below draws copies over `ys` too
     l0 = fp.empty(4)
     for r in range(4):
         for i in range(4):
@@ -1766,6 +1825,10 @@ SHAPES = {
     'arm-inf-other': (_arm_inf_other, [*_F32, *_F32]),
     'arm-inf-same': (_arm_inf_same, [*_F32, *_F32]),
     'abs-arm': (_abs_arm, [*_F32, *_F32]),
+    'abs-rounds': (_abs_rounds, [*_F32, *_F32]),
+    'overflow-to-largest': (_overflow_to_largest, _F32),
+    'pairs-through-alias': (_pairs_through_alias, _F32 * 4),
+    'counter-maybe-empty': (_counter_maybe_empty, [ListType(_F32[0], 0), *_F32]),
     'abs-below': (_abs_below, _F32),
     'abs-at-least-tiny': (_abs_at_least_tiny, _F32),
     'finite-sources': (_finite_sources, [_FINITE, ListType(_FINITE, 4), *_F32]),

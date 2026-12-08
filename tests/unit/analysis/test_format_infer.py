@@ -2322,7 +2322,7 @@ class TestSelfAnchoredRounding:
         assert bound.pmax == 1
         assert bound.representable_in(actual), (k, bound)
 
-    def test_an_unrelated_position_stays_unbounded(self):
+    def test_an_unrelated_position_keeps_only_the_operand_s_digits(self):
         """The counterweight: without the `logb` tie there is nothing to
         cancel, so nothing places the result's digits -- only `x`'s own: a
         truncation keeps at most its 24, down to its finest."""
@@ -4009,12 +4009,9 @@ class TestPartialFramesBoundAFilledList:
 
     def test_a_concatenation_carries_its_operands_reach(self):
         """`zs` holds `xs` twice, so a rounding ten binades below the widest
-        element leaves ten digits, and the sum of eight, thirteen.  That
-        relation runs through a copy of a copy -- the sum's worst element is
-        read through `zs`'s summary -- which the store does not make
-        (digit-bound.md, "Open question: values across iterations").  So the
-        sum keeps its reach, eight times the largest term, but not its
-        digits: FP16's finest stays its last."""
+        element leaves ten digits.  The sum keeps its reach, eight times the
+        largest term, but not its digits: the relation runs through a copy of
+        a copy, which the store does not make."""
 
         @fp.fpy(ctx=fp.REAL)
         def f(xs):
@@ -4915,7 +4912,7 @@ _ZEROS = RealType(fp.MPBFixedContext(-8, fp.RealFloat.from_int(0)))
 
 
 class TestAValueThatCanOnlyBeZero:
-    """A value that can only be zero is the set of its zeros (#375)."""
+    """A value that can only be zero is the set of its zeros."""
 
     @staticmethod
     def _def(fn, args, name: str):

@@ -727,6 +727,12 @@ class Specialize:
                 worklist.append(key)
 
         seen: set[_SpecKey] = set(worklist)
+
+        def _split(k: _SpecKey) -> _SpecKey:
+            """*k* at a new call site: a spec of its own."""
+            sites[k] += 1
+            return k._replace(inst=k.inst._replace(site=sites[k]))
+
         while worklist:
             key = worklist.pop(0)
             atypes = arg_types_for.get(key)
@@ -797,18 +803,22 @@ class Specialize:
                 params = None
                 if db is not None and call in db.by_call:
                     params = replace(db.by_call[call].params, assume=db.assume_at(call))
-                if callee_key in seen and _terms(params_for.get(callee_key)) != _terms(params):
+                # A spec analyzed under its relations derived its own callees'
+                # from them, so it keeps them: a call proving less gets its own.
+                first = params_for.get(callee_key)
+                analyzed = first if callee_key in monos else None
+                if callee_key in seen and _terms(first) != _terms(params):
                     if plain is None:
                         plain = FormatInfer.analyze(mono, value_classes=classes)
-                    if _bounds_key(plain.by_call[call]) == callee_key.inst.bounds:
+                    if analyzed is None and _bounds_key(plain.by_call[call]) == callee_key.inst.bounds:
                         # the relations derive nothing a format does not, so
                         # the spec does without them
                         params_for.pop(callee_key, None)
                         params = None
                     else:
-                        sites[callee_key] += 1
-                        callee_key = callee_key._replace(
-                            inst=callee_key.inst._replace(site=sites[callee_key]))
+                        callee_key = _split(callee_key)
+                elif analyzed is not None and (params is None or not analyzed.assume <= params.assume):
+                    callee_key = _split(callee_key)
 
                 site_map[call] = callee_key
                 if callee_key not in local_seen:

@@ -790,3 +790,39 @@ class TestARelationReachesEveryLevel:
     @pytest.mark.parametrize('callee', [_mid, _mid2], ids=['two', 'three'])
     def test_deeper(self, callee: fp.Function) -> None:
         assert self._leaf_prec(callee) <= 11
+
+
+@fp.fpy
+def _unrelated(x: fp.Real, y: fp.Real, e: fp.Real):
+    return _mid(x, y, e)
+
+
+@fp.fpy
+def _two_paths(x: fp.Real, y: fp.Real, z: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+        f = max(fp.logb(z), fp.logb(z))
+    s = _mid(x, y, e)
+    t = _unrelated(x, y, f)
+    return s + t
+
+
+class TestAnAnalyzedSpecKeepsItsRelations:
+    """`_mid`, reached first with `e` bounding its operands, derives its leaf
+    from that; reached again through `_unrelated`, whose `f` bounds nothing,
+    it cannot serve that call, nor can its leaf."""
+
+    def test_the_other_path_gets_its_own_leaf(self) -> None:
+        module = fp.Module()
+        module.add(_two_paths, name='outer', arg_types=[RealType(fp.FP32)] * 3)
+        params: dict = {}
+        specs = CppCompiler().specialize(module, params)
+        precs = []
+        for leaf in [f for f in specs if f.name.startswith('_leaf')]:
+            info = FormatInfer.analyze(
+                leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
+            assert info.digit_bound is not None
+            (b,) = [info.digit_bound.bounds(e) for e in info.digit_bound.by_expr if e.format() == '(a + b)']
+            precs.append(math.inf if b is None else b.prec)
+        # `2 ** 100 + 2 ** -100` rounded at `2 ** -160` through `_unrelated`
+        assert len(precs) == 2 and max(precs) > 201

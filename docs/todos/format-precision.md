@@ -547,6 +547,33 @@ records it.  `TestACopyDoesNotDuplicateADuplicate` holds the reduced program
 under 1,000 variables (without the fix it exhausts 3 GB), and it is an
 oracle shape.
 
+### PR review
+
+The correctness review found five unsound rules this branch added, each
+confirmed by a run the store contradicts; each is now a regression test that
+fails on the unfixed code (an oracle shape, or a unit test where no run
+shows the false claim).
+
+| rule | the false claim | fix |
+|---|---|---|
+| `abs(x) >= c` bounds `logb(x)` (Phase 6) | `abs` rounds: under `MPFixedContext(-1, RTP)`, `abs(2**-24) >= 1` | only where format inference proves the `abs` exact (`_Fact.EXACT`) |
+| a rounding's grid is its operand's, and a float's is `msb(x) - p + 1` (Phase 11) | an overflow under `RTZ` lands on the largest finite value: FP16 rounds `2**20` to 65504 | neither where an overflow can land finite (`_overflow_lands_finite`, which rounds twice the largest value) |
+| tuple fields of a list's element (Phase 8) | a list written through an alias keeps the fields it was built with | none from a region summary or mid-build, as for scalars |
+| a monotone carried value is at least every iteration's (Phase 5) | a loop that never runs has only a virtual iteration: over `[]`, the counter is 0, not at least 1 | only for a `for` over a list of known non-zero length; a `while`'s value is bounded by the one before only |
+| a spec analyzed under its call's relations (Phase 10) | a second call proving less shares it, and its callees' specs: one `_leaf` spec, claimed 22 digits, also served a path needing 201 | a spec already analyzed keeps its relations; a call proving less gets its own |
+
+The `while` running max loses its store bound (`test_a_while_loop` asserts
+that now); format inference's narrowing (Phase 5) still bounds it.
+
+Found while fixing, and left alone: format inference refines `|x| <= c`
+from `abs(x) <= c` even where the `abs` rounds (`_implied_magnitude`), so
+it claims `|x * 1| <= 1` where a run gives 1.9.  It predates this branch.
+
+Structure: `store.finite`, `CompareOp.negate` (shared with format
+inference's table), `_alias_fields`; `_same_fields` is `==`; the store marks
+a replay's additions by index range rather than a flag; `_narrow` runs the
+body once per step.
+
 ### After the last phase
 
 **Measured after Phase 10** (`compile_times.py -j 4`, exported trees back

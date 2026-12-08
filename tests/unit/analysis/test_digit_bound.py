@@ -38,6 +38,7 @@ from .test_digit_bound_oracle import (
     _arm_inf_same,
     _carried,
     _counter,
+    _counter_maybe_empty,
     _nested_write_two_carries,
     _either_way,
     _destructured,
@@ -553,8 +554,8 @@ class TestARefinedBoundStaysOnItsPath:
 class TestRoundingAwayFromZeroLeavesTheBinade:
     """Every rule states the reach of the *exact* result, but an expression
     denotes that result rounded at its context -- and all but `trunc` can
-    carry out of the binade the exact bound implies.  A rounding format
-    inference proves exact carries nothing: `x * exp2(-15)` stays below 2."""
+    carry out of the binade the exact bound implies.  A rounding that format
+    inference proves exact does not carry: `x * exp2(-15)` stays below 2."""
 
     @staticmethod
     def _max_logb(fn, text):
@@ -573,9 +574,8 @@ class TestRoundingAwayFromZeroLeavesTheBinade:
                 p = abs(a)
             return z + p
 
-        # at x = y = 57344 the operands are 1.75, bounded at 2: the sum
-        # rounds a binade past its own exact bound and the absolute value
-        # does not
+        # at x = y = 57344 the operands are 1.75: quantum 2 carries both the
+        # sum (3.5 to 4) and `abs(a)` (to 2) a binade
         assert self._max_logb(f, '(x * fp.exp2(-15))') == 0
         assert self._max_logb(f, '(a + b)') == 2
         assert self._max_logb(f, 'abs(a)') == 1
@@ -1478,7 +1478,7 @@ class TestAFactHoldsWhereItsValueRuns:
         assert Special.POS_INF in fmt.values
 
 
-# -- precision the store should reach (#375) ---------------------------------
+# -- precision the store should reach ---------------------------------------
 #
 # Each bound is what a straight-line equivalent already reaches; the programs
 # are shapes in `test_digit_bound_oracle`, which holds the store sound on them.
@@ -1539,9 +1539,10 @@ def _never_above(info: FormatAnalysis, lo: Term, hi: Term) -> bool:
 
 
 class TestAMonotoneCarriedValue:
-    """A carried value its body never lowers leaves the loop at least every
-    iteration's -- so a running max bounds what every iteration saw, as
-    `max(xs)` does; dually a running min."""
+    """A carried value its body never lowers leaves a loop that surely runs at
+    least every iteration's -- so a running max bounds what every iteration
+    saw, as `max(xs)` does; dually a running min.  A loop that may not run
+    leaves it at least the value before only."""
 
     def test_a_running_max(self) -> None:
         # `max([logb(x) for x in xs])` in its place: 9
@@ -1552,10 +1553,20 @@ class TestAMonotoneCarriedValue:
         assert _prec(_product(_running_min, [_L4]), 'fp.round(m)') <= 10
 
     def test_a_while_loop(self) -> None:
-        """No copy moves a `while`'s iterations, but the bound holds of each."""
+        """Its iterations may not run, so they bound nothing past it."""
         info = _product(_running_max_while, [_L4])
         out = _value(info, '(e - 8)') + 8
-        assert _never_above(info, _value(info, 'fp.logb(xs[i])'), out)
+        assert not _never_above(info, _value(info, 'fp.logb(xs[i])'), out)
+        assert _never_above(info, _value(info, 'fp.logb(xs[0])'), out)
+
+    def test_an_empty_list(self) -> None:
+        """Over no elements, `n` leaves the loop at 0."""
+        info = _product(_counter_maybe_empty, [ListType(_F32, 0), _F32])
+        db = info.digit_bound
+        assert db is not None
+        (n,) = [t.value for d, t in db.by_def.items()
+                if isinstance(d, PhiDef) and d.name.base == 'n' and t.value is not None]
+        assert db.store.reaches([(-n, 0)])
 
     def test_a_max_under_a_branch(self) -> None:
         info = _product(_running_max_branch, [_L4])
@@ -1658,6 +1669,5 @@ class TestACopyDoesNotDuplicateADuplicate:
     def test_the_store_stays_the_program_s_size(self) -> None:
         with solver_factory(Z3Solver) as solvers:
             _product(_nested_write_two_carries, [_L4, _L4])
-        # duplicating duplicates, this exhausted 2.5 GB
         assert sum(s.stats.variables for s in solvers) < 1000
 
