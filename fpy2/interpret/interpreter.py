@@ -6,7 +6,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
 
-from ..ast.fpyast import Expr, FuncDef, NamedId
+from ..ast.fpyast import (
+    AnyTypeAnn,
+    Argument,
+    Expr,
+    FuncDef,
+    FuncMeta,
+    NamedId,
+    ReturnStmt,
+    StmtBlock,
+)
+from ..env import ForeignEnv
 from ..fpc_context import FPCoreContext
 from ..function import Function, set_default_function_call
 from ..number import FP64, Context
@@ -63,6 +73,14 @@ class Interpreter(ABC):
                 return func.ctx.to_context()
             case _:
                 raise RuntimeError('unreachable', func.ctx)
+
+def expr_to_func(expr: Expr, names: Sequence[NamedId]) -> FuncDef:
+    """A function of *names* returning *expr*."""
+    loc = expr.loc
+    args = [Argument(name, AnyTypeAnn(loc), loc) for name in names]
+    body = StmtBlock([ReturnStmt(expr, loc)])
+    meta = FuncMeta(set(), None, None, None, {}, ForeignEnv.default())
+    return FuncDef(name='<expr>', args=args, body=body, meta=meta, loc=loc)
 
 ###########################################################
 # Default interpreter

@@ -11,6 +11,7 @@ import fpy2 as fp
 from fpy2.analysis import PartialEval
 from fpy2.ast import ContextStmt, ReturnStmt
 from fpy2.interpret.value import to_value
+from fpy2.interpret.byte import BytecodeCompiler
 
 
 def _return_expr(fd):
@@ -480,6 +481,51 @@ def test_fold_agrees_with_interpreter(f):
     e = _return_expr(f.ast)
     assert e in info.by_expr
     assert info.by_expr[e] == to_value(f())
+
+
+class TestShapes:
+    """A fold compiles once per shape: its operation over parameters."""
+
+    def test_second_fold_of_a_shape_compiles_nothing(self, monkeypatch):
+        @fp.fpy
+        def f():
+            with fp.FP64:
+                return 1.0 + 2.0
+
+        @fp.fpy
+        def g():
+            with fp.FP64:
+                return 5.0 + 7.0
+
+        PartialEval.apply(f.ast)
+        compiled = []
+        compile_ = BytecodeCompiler.compile
+        monkeypatch.setattr(
+            BytecodeCompiler, 'compile', lambda self: compiled.append(self) or compile_(self))
+        info = PartialEval.apply(g.ast)
+        assert not compiled
+        assert info.by_expr[_return_expr(g.ast)] == 12
+
+    def test_compare_ops_do_not_share(self):
+        @fp.fpy
+        def f():
+            with fp.FP64:
+                return (1.0 < 2.0, 1.0 > 2.0)
+
+        info = PartialEval.apply(f.ast)
+        assert info.by_expr[_return_expr(f.ast)] == (True, False)
+
+    def test_keyword_names_do_not_share(self):
+        @fp.fpy
+        def f():
+            with fp.FP64:
+                return (
+                    fp.MPFixedContext(-8, enable_nan=True),
+                    fp.MPFixedContext(-8, enable_inf=True),
+                )
+
+        info = PartialEval.apply(f.ast)
+        assert info.by_expr[_return_expr(f.ast)] == to_value(f())
 
 
 class TestRobustness:
