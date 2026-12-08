@@ -411,12 +411,13 @@ def test_a_power_of_two_product_is_ldexp():
     assert 'libdevice.ldexp(' in src.source
 
 
-def test_ldexp_is_refused_where_the_context_would_round():
+def test_ldexp_does_not_stand_in_where_the_context_would_round():
     """It stands in for the multiply only where the context would not round
-    it -- otherwise it would skip a rounding the program asked for."""
-    with pytest.raises(TritonEmitError, match='no signatures for op: Pow'):
-        TritonCompiler(drop_asserts=True).compile(
-            _scaled_rounding, ctx=fp.FP32, arg_types=_SCALE_ARGS)
+    it -- otherwise it would skip a rounding the program asked for.  The power
+    itself is exact, so it is still emitted, and multiplied."""
+    src = TritonCompiler(drop_asserts=True).compile(
+        _scaled_rounding, ctx=fp.FP32, arg_types=_SCALE_ARGS).source
+    assert 'ldexp' not in src
 
 
 def _round_to_int(mode: str) -> str:

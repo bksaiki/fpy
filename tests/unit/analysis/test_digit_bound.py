@@ -552,14 +552,8 @@ class TestARefinedBoundStaysOnItsPath:
 class TestRoundingAwayFromZeroLeavesTheBinade:
     """Every rule states the reach of the *exact* result, but an expression
     denotes that result rounded at its context -- and all but `trunc` can
-    carry out of the binade the exact bound implies.
-
-    The absolute numbers carry slack: a carry is charged at every operation
-    under a rounding context, including one whose result is exact, and
-    `x * exp2(-15)` collects two that way.  What the rule contributes is the
-    *difference* between a carrying mode and `trunc`, which is what these
-    assert.
-    """
+    carry out of the binade the exact bound implies.  A rounding format
+    inference proves exact carries nothing: `x * exp2(-15)` stays below 2."""
 
     @staticmethod
     def _max_logb(fn, text):
@@ -581,9 +575,9 @@ class TestRoundingAwayFromZeroLeavesTheBinade:
         # at x = y = 57344 the operands are 1.75, bounded at 2: the sum
         # rounds a binade past its own exact bound and the absolute value
         # does not
-        assert self._max_logb(f, '(x * fp.exp2(-15))') == 2
-        assert self._max_logb(f, '(a + b)') == 4
-        assert self._max_logb(f, 'abs(a)') == 3
+        assert self._max_logb(f, '(x * fp.exp2(-15))') == 0
+        assert self._max_logb(f, '(a + b)') == 2
+        assert self._max_logb(f, 'abs(a)') == 1
 
     def test_ceil_leaves_the_binade_and_trunc_does_not(self):
 
@@ -596,8 +590,8 @@ class TestRoundingAwayFromZeroLeavesTheBinade:
             return fp.trunc(x * fp.exp2(-15)) + y * 0
 
         # the one binade between them is the whole claim
-        assert self._max_logb(up, 'fp.ceil((x * fp.exp2(-15)))') == 4
-        assert self._max_logb(down, 'fp.trunc((x * fp.exp2(-15)))') == 3
+        assert self._max_logb(up, 'fp.ceil((x * fp.exp2(-15)))') == 2
+        assert self._max_logb(down, 'fp.trunc((x * fp.exp2(-15)))') == 1
 
 
 class TestAPowerOfTwoThroughAName:
@@ -1215,6 +1209,9 @@ class _RefinedView:
     def has_digits(self, loc):
         return loc not in self._no_digits and self._refined.has_digits(loc)
 
+    def rounds_exactly(self, e):
+        return self._refined.rounds_exactly(e)
+
 
 class TestTheWalkIsIndependentOfItsView:
     """Two views agreeing on which terms exist give one walk: walking with
@@ -1619,7 +1616,6 @@ class TestFinitenessFollowsTheOperands:
 class TestRescaling:
     """`2 ** k * round(2 ** -k * x)` stays within a binade of `x`."""
 
-    @pytest.mark.xfail(strict=True, reason='#375: the exact FP32 product is assumed to carry')
     def test_it_keeps_x_s_range(self) -> None:
         # FP16's largest is below `2 ** 16`; the rounding may carry it there once
         assert _mag(_product(_rescaled, [RealType(fp.FP16)]), '((2 ** k) * q)') <= 16

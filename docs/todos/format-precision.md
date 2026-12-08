@@ -383,6 +383,31 @@ Item 7.  The store: a float rounding format inference proves exact
 (`rounds_exactly`) does not carry -- a fact literal like `EXACT_INT`, for
 reals.  Format inference: see Open items.  `TESTS`.
 
+**Done.**  `_Fact.EXACT` holds where format inference proves a rounding
+leaves its result as it is (`FormatView.rounds_exactly`, `RoundElim`'s
+test); under it `_no_carry_where_exact` drops the carry, in `_active`'s
+carrying branches (a single rounding, not a fold) and an explicit
+`round`/`cast`'s.  The FP32 product was not the only carry: `2 ** k` had no
+unrounded format, so it never rounded exactly either; `unrounded_format` now
+gives `Exp2` and a base-two `Pow` theirs (`exact_exp2`).  Store: `mag` 18 to
+16, `msb(x) + 1`, the truth (65504 rounds to 65536).
+
+Format inference does not read the store's magnitude (Open items, closed):
+here the store's bound is the looser -- `mag = 16` is `|y| < 2 ** 17`, the
+format's is `+-122880` (from `+-491520`, the MX rounding's own format having
+narrowed) -- since the store counts binades.  The value bound `65536` needs
+`k` related to `x`, which no format states.
+
+Three tests pinned the old carries: `TestRoundingAwayFromZeroLeavesTheBinade`
+asserted values with a carry charged on an exact `x * exp2(-15)` (its
+docstring said so); the differences it claims hold (`a + b` 2 against
+`abs(a)` 1, `ceil` 2 against `trunc` 1).  Triton's
+`test_ldexp_is_refused_where_the_context_would_round` expected a refusal
+that existed only because `2 ** n` was never exact outside `REAL`; it now
+compiles, the power from exponent bits and the product an FP32 multiply,
+and the test asserts no `ldexp` stands in for it.  Mutation check: no carry
+anywhere fails five shapes, among them `underflow-mul` and `stochastic`.
+
 ### Phase 10 - Relations through `Specialize`
 
 Item 10: `Specialize.apply`'s spec loop passes `params_for.get(key)` to
@@ -439,16 +464,6 @@ generation back to back with Phase 11, C++ and Triton, models identical.
       make lint
 
 ## Open items
-
-### Should format inference read the store's magnitude?
-
-After Phase 9 the store bounds item 7's result at `msb(x) + 1`, but format
-inference reports `+-491520` because it reads the store's bounds for a
-rounding under a symbolic context, not for an FP32 product.  Reading them
-for every expression is the general fix and may cost solver queries on
-every value; reading them only where the format is wider than the store's
-bound needs that bound first.  Provisional: measure the query cost in
-Phase 9 before deciding; until then item 7's test asserts the store's bound.
 
 ### Can `model.compact` be turned off for the digit-bound solver alone?
 

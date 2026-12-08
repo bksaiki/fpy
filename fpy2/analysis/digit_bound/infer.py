@@ -181,6 +181,8 @@ class _Fact(Enum):
     EXACT_INT = auto()
     """The integer result is represented exactly by its context, as its
     integer range shows (:func:`_range_exact`)."""
+    EXACT = auto()
+    """The rounding leaves the exact result as it is."""
 
     def holds(self, view: 'FormatView', loc: Expr | Definition) -> bool:
         match self:
@@ -195,6 +197,9 @@ class _Fact(Enum):
             case _Fact.EXACT_INT:
                 assert isinstance(loc, Expr)
                 return _range_exact(_resolved_ctx(view, loc), view.int_range(loc))
+            case _Fact.EXACT:
+                assert isinstance(loc, Expr)
+                return view.rounds_exactly(loc)
             case _:
                 raise RuntimeError(f'unreachable: {self}')
 
@@ -396,6 +401,10 @@ class FormatView(FixedView, Protocol):
 
     def has_digits(self, loc: Expr | Definition) -> bool:
         """Does *loc*'s format hold a finite non-zero value?"""
+        ...
+
+    def rounds_exactly(self, e: Expr) -> bool:
+        """Does *e*'s rounding leave its exact result as it is?"""
         ...
 
     def view_of_call(self, e: Call) -> 'FormatView | None':
@@ -1419,6 +1428,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
             steps = 0 if n is None else math.ceil(math.log2(n))
             self._where_rules_hold(
                 e, logb, lambda guard: self.store.le_max(logb, [exact + 1, pos + 1 + steps], guard=guard))
+            if n is None:
+                self._no_carry_where_exact(e, logb, exact)
             return exact, grid
         if isinstance(ctx, RealContext):
             return logb, grid
@@ -1436,6 +1447,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 floor = [] if expmin is None or rm in _NEAREST else [expmin]
                 self._where_rules_hold(
                     e, logb, lambda guard: self.store.le_max(logb, [exact + 1, *floor], guard=guard))
+                self._no_carry_where_exact(e, logb, exact)
                 return exact, grid
             # A fold's `n - 1` roundings grow it by at most a factor
             # `(1 + 2 ** (1 - p)) ** (n - 1)`, under 2 while `n - 1 <= 2 ** (p - 2)`,
@@ -1551,6 +1563,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
                         # quantum however coarse the grid is -- the larger of
                         # the two once the grid passes the value's own reach.
                         store.le_max(t, [src + 1, pos + 1])
+                        self._no_carry_where_exact(e, t, src)
                     else:
                         store.le(t, src)
                 elif src is not None:
@@ -1565,8 +1578,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
                             store.le(t, src)
                         elif rm not in _NEAREST and expmin is not None:
                             store.le_max(t, [src + 1, expmin])
+                            self._no_carry_where_exact(e, t, src)
                         else:
                             store.le(t, src + 1)
+                            self._no_carry_where_exact(e, t, src)
             case Exp2() | Pow():
                 k = self._exp2_arg(e)
                 if k is not None:
@@ -1644,6 +1659,13 @@ class _DigitBoundInferInstance(DefaultVisitor):
         is not only because an operand is not -- then its `logb` is `+inf` and
         so is the rule's bound."""
         return self._total_operands(e) is not None and self._never_overflows(e)
+
+    def _no_carry_where_exact(self, e: Expr, logb: Term, exact: Term) -> None:
+        """A rounding format inference proves leaves its result as it is does
+        not carry: *logb*, the rounded result's, is the exact one's."""
+        def same(guard: tuple[int, ...]) -> None:
+            self.store.le(logb, exact, guard=guard)
+        self._when(((_Fact.EXACT, e),), same)
 
     def _where_rules_hold(self, e: Expr, logb: Term, state: Callable[[tuple[int, ...]], None]) -> None:
         """Make *state*, one of *e*'s exact rules: unguarded where

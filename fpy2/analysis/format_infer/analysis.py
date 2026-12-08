@@ -1509,6 +1509,10 @@ def unrounded_format(
             return exact_unop(by_expr.get(e.arg), abs)
         case Neg():
             return exact_unop(by_expr.get(e.arg), operator.neg)
+        case Exp2():
+            return exact_exp2(by_expr.get(e.arg))
+        case Pow() if _is_two_set(by_expr.get(e.first)):
+            return exact_exp2(by_expr.get(e.second))
         case Round() | Cast():
             arg_fmt = by_expr.get(e.arg)
             if isinstance(arg_fmt, SetFormat):
@@ -1895,6 +1899,14 @@ class FormatAnalysis:
     def has_digits(self, loc: Expr | Definition) -> bool:
         """Does *loc*'s format hold a finite non-zero value?"""
         return _has_digits(self._bound(loc))
+
+    def rounds_exactly(self, e: Expr) -> bool:
+        """Does *e*'s rounding leave its exact result as it is?"""
+        if e not in self.ctx_use.use_to_scope:
+            return False
+        scope = self.ctx_use.find_scope_from_use(e)
+        ctx = self.scopes.get(scope, scope.ctx)
+        return isinstance(ctx, Context) and rounds_exactly(e, self.by_expr, ctx)
 
     def has_non_finite(self, loc: Expr | Definition) -> bool:
         """Can *loc*, or an element of it, be an infinity or NaN?  Yes, where
