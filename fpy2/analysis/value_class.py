@@ -1468,7 +1468,21 @@ class _ValueClassInstance(DefaultVisitor):
         scope = self.ctx_use.use_to_scope.get(e)
         if scope is None or not isinstance(scope.ctx, Context):
             return _TOP
-        return exact if scope.ctx is REAL else representable_classes(scope.ctx)
+        if scope.ctx is REAL:
+            return exact
+        if exact and not exact & (_ZERO | _FINITE):
+            # infinities and NaN round to what the context makes of them, and
+            # one that raises makes nothing
+            out = _BOT
+            for probe in _PROBES:
+                if exact & class_of(probe):
+                    try:
+                        out |= class_of(scope.ctx.round(probe))
+                    except ValueError:
+                        pass
+            if out:
+                return out
+        return representable_classes(scope.ctx)
 
     def _visit_list_ref(self, e: ListRef, ctx: None) -> ValueClass:
         """``xs[i]``: whatever every element of ``xs`` currently is."""

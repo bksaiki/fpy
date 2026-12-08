@@ -252,6 +252,22 @@ green; the existing widening tests (`test_loop_iter_limit_zero_widens_immediatel
 end.  `TESTS`, then `.venv/bin/python -m tests.infra.backend.cpp`, since any
 loop's formats may change.
 
+**Done**, with narrowing.  Per-phi widening alone regressed every rounded
+accumulator (`x += 1` under `INTEGER`; five unit tests and the C++ suite's
+`while` programs failed storage selection): the old widening's bail-out to
+the scope's format had happened to bound it, and widening to the top does
+not.  So `_narrow` follows the widening (Cousot and Cousot): the body runs
+on the widened bound and the phi takes the join of what comes back, kept
+only where it lies inside the bound it ran on -- a post-fixpoint, so sound
+-- for at most `_loop_iter_limit` steps (none at a limit of 0, which keeps
+`test_loop_iter_limit_zero_widens_immediately`).  The body is evaluated
+without widening throughout: `_join` and an indexed store no longer widen,
+and `_bound_if_fits` has no bail-out; the store record still widens past the
+limit, as no phi holds it.  `test_nested_loop_widen_propagates_inward`
+asserted the old propagation and is now `..._widens_only_what_grows`.  Unit
+suites (analysis at 128 oracle seeds, transform, strategies, backend) and
+the C++ suite pass.
+
 ### Phase 6 - What an arm proves
 
 Items 3 and 4, in `_visit_branches` and the arm literals:
@@ -268,6 +284,36 @@ Items 3 and 4, in `_visit_branches` and the arm literals:
   `ceil(log2 c) - 1`, not `ceil(log2 c)`.
 
 `TESTS`.
+
+**Done**, with five departures:
+
+- Format inference cannot say `abs(x) < 1` bounds `logb(x)` by `-1`: its
+  bounds straddle zero by convention (`pos_bound >= 0 >= neg_bound`), so
+  `[-149, -1]` has no format.  The store needs no rule for it: `x`'s refined
+  format reaches a rounding on the arm (`mag = -1`), now a passing test.  So
+  `_bound_by_test` states the lower side alone, from the test's syntax,
+  under the arm's literal (no format reading, keeping the walk independent
+  of its view).
+- Item 4's bound needs a float rounding to carry its operand's binade:
+  `lsb(y) >= msb(x) - p + 1` (`_emit_grid`), sound for a normal, subnormal,
+  zero or infinite result, not under saturation, which lands below.
+- `inf()` under FP32 was `TOP` to value classes too: `_rounded` named any
+  concrete context's every class.  A value that can only be infinite or NaN
+  now rounds to what the context makes of it.
+- A merge with an only-infinite arm had no value, so `MPFixedContext(d - 30)`
+  had no position: `_finite_arm_value` gives it the other arm's, where its
+  value is finite.  The arm is untaken under `d`'s `msb` literal and, for an
+  arm only infinite, under its value's finiteness, which is what a `with`
+  establishes (`_left_non_finite`).
+- Mutation checks: the grid rule a digit too strong fails `rescaled`; the
+  test's bound a binade too strong fails the new `abs-at-least-tiny`, whose
+  threshold is FP32's least value -- no other input sits on a test's
+  binade.  The merge value's guard is not observable: the oracle reads a
+  value only where it is an integer, and an infinite merge's is not.
+
+Suites: unit (analysis at 128 oracle seeds, transform, strategies,
+backend) and C++ pass.  Three slow oracle shapes analyze in 2.1/2.2/1.8 s,
+from 1.5/1.6/1.7 s on `main`.
 
 ### Phase 7 - Finiteness from the operands
 

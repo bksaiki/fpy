@@ -3427,17 +3427,6 @@ class TestMagnitudeRefinement:
         assert float(self._af(defs['d']).neg_bound) == -14.0
         assert float(self._af(defs['e']).neg_bound) == -149.0
 
-    @pytest.mark.xfail(strict=True, reason='#375: `abs(x) < 1` bounds `logb(x)` by 0')
-    def test_a_strict_upper_test_bounds_logb(self):
-        """``abs(x) < 1``, so ``logb(x) <= -1``."""
-        @fp.fpy(ctx=fp.REAL)
-        def f(x: fp.Real) -> fp.Real:
-            if abs(x) < 1:
-                e = fp.logb(x)
-            return x
-
-        assert float(self._af(self._defs(f)['e']).pos_bound) == -1.0
-
     def test_a_signed_test_bounds_logb(self):
         """``x >= 2 ** -14``, ``x <= -2 ** -14``, and the else arms of their
         converses, say as much of ``abs(x)``; ``x <= 2 ** -14`` nothing."""

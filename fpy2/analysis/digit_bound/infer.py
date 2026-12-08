@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
+from fractions import Fraction
 from typing import Any, Protocol
 
 from ...ast.accessors import subblocks, subexprs
@@ -475,6 +476,18 @@ def _all[T](ts: Iterable[T | None]) -> list[T] | None:
 def _size(bound: ArraySizeBound) -> int | None:
     """*bound*'s length, when it is statically known."""
     return concrete_size(bound.size) if isinstance(bound, ListSize) else None
+
+
+_NEGATED = {CompareOp.LT: CompareOp.GE, CompareOp.GE: CompareOp.LT,
+            CompareOp.LE: CompareOp.GT, CompareOp.GT: CompareOp.LE}
+"""An ordering's negation, for an arm its test is false on: a NaN makes
+either false, which the callers account for."""
+
+
+def _binade_of(c: Fraction) -> int:
+    """`floor(log2 c)`, for ``c > 0``."""
+    k = c.numerator.bit_length() - c.denominator.bit_length()
+    return k - 1 if Fraction(2) ** k > c else k
 
 
 def _resolved_ctx(view: FixedView, e: Expr) -> object:
@@ -1609,6 +1622,16 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 if found is not None:
                     self._grid_ge(g, found[0] + 1)
                     self._format_bound(g, e.arg, _BoundKind.LOGB_LOWER)
+                ctx = _resolved_ctx(self.fixed, e)
+                src = self._msb_of(e.args[0])
+                if found is None and src is not None and isinstance(ctx, _FLOAT_CTXS) \
+                        and isinstance(ctx.pmax, int) and (
+                            isinstance(ctx, MPFloatContext | MPSFloatContext)
+                            or ctx.overflow is not OverflowMode.SATURATE):
+                    # rounding leaves the operand's binade only upward, to an
+                    # infinity, or among the subnormals, whose digits are all
+                    # above it; saturating lands below it
+                    self._grid_ge(g, src - (ctx.pmax - 1))
             case Exp2() | Pow():
                 k = self._exp2_arg(e)
                 if k is not None:
@@ -1979,16 +2002,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
         phis = self.def_use.phis[stmt]
         if not phis:
             return
-        then_lits = self._arm_non_finite(stmt, 0)
-        else_lits = self._arm_non_finite(stmt, 1)
         then_fin = self._arm_finite(stmt, 0)
         else_fin = self._arm_finite(stmt, 1)
         for phi in phis:
-            # `lhs` is the `then` arm of an `if`/`else`, but the *untaken*
-            # path of a one-armed `if`, where the body is `rhs`.
-            ift, iff = self.def_use.defs[phi.rhs], self.def_use.defs[phi.lhs]
-            if isinstance(stmt, IfStmt):
-                ift, iff = iff, ift
+            ift, iff = self._arm_defs(stmt, phi)
             self._unify_elements(phi, ift)
             self._unify_elements(phi, iff)
             self._finite_backward(phi, (then_fin | self._implied_by(ift)) & (else_fin | self._implied_by(iff)))
@@ -2016,18 +2033,68 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 self._when(((_Fact.NO_DIGITS, gone), (_Fact.FINITE, gone)), kept_finite)
             if unwritten:
                 value = next((self._def_value(d) for d in (ift, iff) if d not in unwritten), None)
+            elif not self._one_space(phi, ift, iff):
+                value = None
             else:
-                value = self._merge_arms(
-                    f'V{len(self.out.by_def)}', cond,
-                    self._def_value(ift), self._def_value(iff),
-                ) if self._one_space(phi, ift, iff) else None
+                arms = self._def_value(ift), self._def_value(iff)
+                value = self._merge_arms(f'V{len(self.out.by_def)}', cond, *arms)
+                if value is None:
+                    value = self._finite_arm_value(phi, (ift, iff), arms)
             if value is not None:
                 self.out.by_def.setdefault(phi, Terms()).value = value
                 self._mark_elt(phi, value)
-            for literal in then_lits:
-                self._untaken(phi, iff, (literal,))
-            for literal in else_lits:
-                self._untaken(phi, ift, (literal,))
+        # the guards under which each arm did not run
+        untaken: tuple[list[tuple[int, ...]], list[tuple[int, ...]]] = (
+            [(literal,) for literal in self._arm_non_finite(stmt, 0)],
+            [(literal,) for literal in self._arm_non_finite(stmt, 1)],
+        )
+        for phi in phis:
+            for arm_def, guards in zip(self._arm_defs(stmt, phi), untaken, strict=True):
+                guards += self._left_non_finite(phi, arm_def)
+        for phi in phis:
+            ift, iff = self._arm_defs(stmt, phi)
+            for guard in untaken[0]:
+                self._untaken(phi, iff, guard)
+            for guard in untaken[1]:
+                self._untaken(phi, ift, guard)
+
+    def _finite_arm_value(
+        self, phi: PhiDef, defs: tuple[Definition, Definition], values: tuple[Term | None, Term | None],
+    ) -> Term | None:
+        """*phi*'s value where one arm leaves it only infinite, so with no
+        value, and the other has one: that one, wherever *phi*'s value is
+        finite -- an infinity's is past every bound."""
+        for gone, kept in ((0, 1), (1, 0)):
+            cls = self._classes.by_def.get(defs[gone])
+            u = values[kept]
+            if values[gone] is None and u is not None and isinstance(cls, ValueClass) \
+                    and cls and not cls & ~ValueClass.INF:
+                v = self._fresh_value(phi)
+                guard = (*self.store.not_neg_inf(v), *self.store.high(v))
+                self._one_of(Terms(value=v), [Terms(value=u)], guard)
+                return v
+        return None
+
+    def _left_non_finite(self, phi: PhiDef, d: Definition) -> list[tuple[int, ...]]:
+        """Guards under which the arm defining *phi* as *d* did not run, where
+        *d* is never finite: *phi* finite, and, where *d* is only ever
+        infinite, *phi*'s value finite -- an infinity's is past every bound,
+        and a NaN's is unconstrained."""
+        cls = self._classes.by_def.get(d)
+        if not isinstance(cls, ValueClass) or cls & (ValueClass.ZERO | ValueClass.FINITE):
+            return []
+        out: list[tuple[int, ...]] = [(self._lit(phi),)]
+        value = self.out.by_def[phi].value if phi in self.out.by_def else None
+        if value is not None and value.coeffs and not cls & ValueClass.NAN:
+            out.append((*self.store.not_neg_inf(value), *self.store.high(value)))
+        return out
+
+    def _arm_defs(self, stmt: If1Stmt | IfStmt, phi: PhiDef) -> tuple[Definition, Definition]:
+        """*phi*'s definitions on the `then` path and the other."""
+        # `lhs` is the `then` arm of an `if`/`else`, but the *untaken* path of
+        # a one-armed `if`, where the body is `rhs`
+        ift, iff = self.def_use.defs[phi.rhs], self.def_use.defs[phi.lhs]
+        return (iff, ift) if isinstance(stmt, IfStmt) else (ift, iff)
 
     def _arm_finite(self, stmt: If1Stmt | IfStmt, arm: int) -> frozenset[int]:
         """The literals "*d* is finite" for each *d* that arm *arm* of *stmt*
@@ -2435,21 +2502,59 @@ class _DigitBoundInferInstance(DefaultVisitor):
 
     def _visit_if1(self, stmt: If1Stmt, ctx: Any) -> None:
         self._visit_expr(stmt.cond, ctx)
-        self._visit_arm(stmt.body, ctx)
+        self._visit_arm(stmt.body, ctx, stmt.cond, True)
         self._visit_branches(stmt, stmt.cond)
 
     def _visit_if(self, stmt: IfStmt, ctx: Any) -> None:
         self._visit_expr(stmt.cond, ctx)
-        self._visit_arm(stmt.ift, ctx)
-        self._visit_arm(stmt.iff, ctx)
+        self._visit_arm(stmt.ift, ctx, stmt.cond, True)
+        self._visit_arm(stmt.iff, ctx, stmt.cond, False)
         self._visit_branches(stmt, stmt.cond)
 
-    def _visit_arm(self, block: StmtBlock, ctx: Any) -> None:
+    def _visit_arm(self, block: StmtBlock, ctx: Any, cond: Expr, truth: bool) -> None:
         """*block* under a literal "this arm runs", which guards what holds
-        only there and every expression in it assumes."""
+        only there and every expression in it assumes, and where *cond* is
+        *truth*."""
         with self._scoped():
-            self._arms = (*self._arms, self.store.literal(self._binders))
+            arm = self.store.literal(self._binders)
+            self._arms = (*self._arms, arm)
+            self._bound_by_test(cond, truth, arm)
             self._visit_block(block, ctx)
+
+    def _bound_by_test(self, cond: Expr, truth: bool, arm: int) -> None:
+        """What `abs(x) >= c`, *truth* on the arm *arm*, says of `logb(x)`
+        there: at least `c`'s binade, which no format states -- it has no
+        "away from zero".  A NaN fails every comparison, so reaches a negated
+        test's arm, but its `logb` is `+inf`.  An upper bound is the refined
+        format's."""
+        match cond:
+            case Not():
+                self._bound_by_test(cond.arg, not truth, arm)
+            case And() if truth:
+                for a in cond.args:
+                    self._bound_by_test(a, True, arm)
+            case Or() if not truth:
+                for a in cond.args:
+                    self._bound_by_test(a, False, arm)
+            case Var():
+                d = self.def_use.find_def_from_use(cond)
+                if isinstance(d, AssignDef) and isinstance(d.site, Assign):
+                    self._bound_by_test(d.site.expr, truth, arm)
+            case Compare() if len(cond.ops) == 1:
+                op = cond.ops[0] if truth else _NEGATED.get(cond.ops[0])
+                if op is None:
+                    return
+                a, b = cond.args
+                for x, y, o in ((a, b, op), (b, a, op.invert())):
+                    if o not in (CompareOp.GE, CompareOp.GT) or not (
+                        isinstance(x, Abs) and isinstance(x.arg, Var) and isinstance(y, RationalVal)
+                    ) or y.as_rational() <= 0:
+                        continue
+                    t = self._def(self.def_use.find_def_from_use(x.arg)).msb
+                    if t is not None:
+                        self.store.ge(t, _binade_of(y.as_rational()), guard=(arm,))
+            case _:
+                pass
 
     @contextmanager
     def _scoped(self) -> Iterator[None]:

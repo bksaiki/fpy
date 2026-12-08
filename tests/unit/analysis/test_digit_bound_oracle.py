@@ -1423,6 +1423,25 @@ def _abs_arm(x: fp.Real, z: fp.Real):
 
 
 @fp.fpy
+def _abs_at_least_tiny(x: fp.Real):
+    # the least FP32 value sits on the test's own binade
+    s = 0
+    if abs(x) >= fp.digits(1, -149, 2):
+        with fp.FP16:
+            s = fp.round(x)
+    return s
+
+
+@fp.fpy
+def _abs_below(x: fp.Real):
+    r = 0
+    if abs(x) < 1:
+        with fp.MPFixedContext(-30):
+            r = fp.round(x)
+    return r
+
+
+@fp.fpy
 def _finite_sources(x: fp.Real, xs: list[fp.Real], c: fp.Real):
     a = 1.5
     if c > 0:
@@ -1644,6 +1663,8 @@ SHAPES = {
     'arm-inf-other': (_arm_inf_other, [*_F32, *_F32]),
     'arm-inf-same': (_arm_inf_same, [*_F32, *_F32]),
     'abs-arm': (_abs_arm, [*_F32, *_F32]),
+    'abs-below': (_abs_below, _F32),
+    'abs-at-least-tiny': (_abs_at_least_tiny, _F32),
     'finite-sources': (_finite_sources, [_FINITE, ListType(_FINITE, 4), *_F32]),
     'rescaled': (_rescaled, [RealType(fp.FP16)]),
     'destructured': (_destructured, [*_F32, *_F32]),

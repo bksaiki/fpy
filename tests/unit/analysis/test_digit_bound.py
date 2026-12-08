@@ -33,6 +33,7 @@ from .digit_bound_oracle import L4
 from .test_digit_bound_oracle import (
     _FINITE,
     _abs_arm,
+    _abs_below,
     _arm_inf_other,
     _arm_inf_same,
     _carried,
@@ -1580,21 +1581,24 @@ class TestAMonotoneCarriedValue:
 class TestAnArmLeavingAValueNonFinite:
     """Where a value is finite, the arm that made it infinite did not run."""
 
-    @pytest.mark.xfail(strict=True, reason='#375: an arm making another value infinite runs')
     def test_another_value(self) -> None:
         # the kept arm alone: 11
         assert _prec(_product(_arm_inf_other, [_F32, _F32]), '(y * 1)') <= 11
 
-    @pytest.mark.xfail(strict=True, reason='#375: an arm making the value infinite runs')
     def test_the_value_itself(self) -> None:
         assert _prec(_product(_arm_inf_same, [_F32, _F32]), '(y * 1)') <= 11
 
 
 class TestAnAbsTestBoundsTheExponent:
-    @pytest.mark.xfail(strict=True, reason='#375: the store does not read the test')
     def test_below_on_its_arm(self) -> None:
         """Each FP16 rounding of a value at least 1 is on a grid of `2 ** -10`."""
         assert _prec(_product(_abs_arm, [_F32, _F32]), '(y + w)') <= 27
+
+    def test_above_on_its_arm(self) -> None:
+        """`abs(x) < 1`: `logb(x) <= -1`, which no format states -- its bounds
+        straddle zero -- but the refined bound on `x` reaches the store."""
+        (b,) = _bounds(_product(_abs_below, [_F32]), 'fp.round(x)')
+        assert b is not None and b.mag <= -1
 
 
 class TestFinitenessFollowsTheOperands:
