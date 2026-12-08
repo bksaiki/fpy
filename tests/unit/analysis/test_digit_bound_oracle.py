@@ -1535,6 +1535,40 @@ def _returned_pair_fst(x: fp.Real, y: fp.Real):
 
 
 @fp.fpy
+def _pairs_at_index(xs: list[fp.Real]):
+    # a comprehension's fields vary with its element: index 2's are not the
+    # representative's
+    with fp.FP32:
+        e = max([fp.logb(x) for x in xs])
+    with fp.MPFixedContext(e - 8):
+        ps = [(fp.round(x), fp.logb(x)) for x in xs]
+    u, v = ps[2]
+    with fp.REAL:
+        s = u * 2 ** -v
+    return s
+
+
+@fp.fpy
+def _pair_either(x: fp.Real, y: fp.Real, c: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    if c > 0:
+        return (a, e)
+    return (b * 1024, e)
+
+
+@fp.fpy
+def _returned_pairs_merged(x: fp.Real, y: fp.Real, c: fp.Real):
+    u, v = _pair_either(x, y, c)
+    with fp.REAL:
+        s = u * 2 ** -v
+    return s
+
+
+@fp.fpy
 def _rounded_again(x: fp.Real, y: fp.Real):
     with fp.FP32:
         e = max(fp.logb(x), fp.logb(y))
@@ -1673,6 +1707,8 @@ SHAPES = {
     'returned-pair': (_returned_pair, [*_F32, *_F32]),
     'returned-pair-fst': (_returned_pair_fst, [*_F32, *_F32]),
     'rounded-again': (_rounded_again, [*_F32, *_F32]),
+    'pairs-at-index': (_pairs_at_index, [L4]),
+    'returned-pairs-merged': (_returned_pairs_merged, [*_F32, *_F32, *_F32]),
 }
 
 PENDING: dict[str, str] = {}

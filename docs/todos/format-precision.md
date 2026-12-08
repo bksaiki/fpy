@@ -361,6 +361,22 @@ them per element.  A returned tuple keeps them across the call:
 gives the call's result those fields.  Phase 1's oracle shapes cover each
 probe.  `TESTS`.
 
+**Done.**  `_fields` (a tuple's) and `_elt_fields` (a list of tuples'
+element's) hold each field's terms, flat: a nested tuple stays
+format-bounded.  Made by a `TupleExpr` -- each element's value named first,
+since `value_of` is lazy and a field can be a position -- a `Var`, an
+assignment, a list literal whose elements name the same terms, a one-clause
+comprehension whose element corresponds with its clause, and a call (the
+callee's `ret_fields`).  Read by destructuring, `fst`/`snd`, iteration
+(`_bind_iter`, as `_element` reads: the representative or a copy), and an
+element read: at a covering index, or at any where the fields do not vary
+with the list's elements.  Several returns merge field by field
+(`_merge_return_fields`, `_one_of`).  Probes: 279 and 554 digits to 10 and
+9.  New oracle shapes `pairs-at-index` and `returned-pairs-merged`: reading
+a varying field as the representative fails the first, keeping one return's
+fields the second.  Suites: unit (analysis at 128 oracle seeds, transform,
+strategies, backend) and C++ pass.
+
 ### Phase 9 - Rescaling
 
 Item 7.  The store: a float rounding format inference proves exact

@@ -49,7 +49,7 @@ from ..alias import Alias, Region
 from ..array_size import ArraySizeAnalysis, ArraySizeBound, ListSize, concrete_size
 from ..context_use import ContextScope, ContextUseAnalysis, PartialContext
 from ..define_use import DefineUse, DefineUseAnalysis
-from ..reaching_defs import AssignDef, Definition, PhiDef
+from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis
 from ..value_class import ValueClass, ValueClassAnalysis, ValueClassInfer
 from .spaces import Binder, Elements, IndexSpaces, Key
@@ -310,6 +310,8 @@ class DigitBoundAnalysis:
     ret_elements: tuple[Key, ...] = ()
     """The element spaces of a list it returns."""
     ret: Terms = field(default_factory=Terms)
+    ret_fields: tuple[Terms | None, ...] | None = None
+    """The result's fields, where it is a tuple."""
     assume_at: Callable[[Expr], frozenset[int]] = lambda _e: frozenset()
     """The guard literals that hold wherever an expression is evaluated."""
     refine: Callable[['FormatView'], bool] = lambda _v: False
@@ -484,6 +486,14 @@ _NEGATED = {CompareOp.LT: CompareOp.GE, CompareOp.GE: CompareOp.LT,
 either false, which the callers account for."""
 
 
+def _same_fields(a: tuple['Terms | None', ...], b: tuple['Terms | None', ...]) -> bool:
+    """Do *a* and *b* name the same terms, field for field?"""
+    return len(a) == len(b) and all(
+        x is y or (x is not None and y is not None and (x.msb, x.lsb, x.value) == (y.msb, y.lsb, y.value))
+        for x, y in zip(a, b)
+    )
+
+
 def _binade_of(c: Fraction) -> int:
     """`floor(log2 c)`, for ``c > 0``."""
     k = c.numerator.bit_length() - c.denominator.bit_length()
@@ -553,6 +563,11 @@ class _DigitBoundInferInstance(DefaultVisitor):
     have terms of their own: the list along one path of one iteration."""
     _built_stores: dict[Region, list[IndexedAssign]]
     _built_fields: dict[Region, tuple[Terms | None, ...]]
+    _fields: dict[Expr | Definition, tuple[Terms | None, ...]]
+    """Each field's terms, of a tuple-valued expression or definition."""
+    _elt_fields: dict[Expr | Definition, tuple[Terms | None, ...]]
+    """Each field's terms, of a list of tuples' element."""
+    _return_fields: list[tuple[Terms | None, ...] | None]
     """A built list of tuples' element, field by field."""
     _built_expr: dict[Region, Expr]
     """A built list's element, where one store writes it."""
@@ -640,6 +655,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._in_build = set()
         self._built_stores = {}
         self._built_fields = {}
+        self._fields = {}
+        self._elt_fields = {}
+        self._return_fields = []
         self._built_expr = {}
         self._lsb_vars = set()
         self._index_sets = {}
@@ -703,6 +721,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
             # list, still holds of the part
             self._replay_all()
             self.out.ret = self._merge_returns()
+            self.out.ret_fields = self._merge_return_fields()
             self.out.ret_elements = self._return_elements()
             self._summaries = self._summary_vars()
             self.out.assume_at = self._assumed
@@ -884,6 +903,48 @@ class _DigitBoundInferInstance(DefaultVisitor):
         every list read apart there shares."""
         around = (*self.store.spaces.around(binder), binder)
         return self._copy(t, (self._elements(d_lst),), _Read(binder), around)
+
+    def _note_fields(self, e: Expr) -> None:
+        """Record *e*'s fields, where it is a tuple, or a list of tuples whose
+        elements have them."""
+        match e:
+            case TupleExpr():
+                # a field can be a rounding position, and `value_of` is lazy, so
+                # its value is named before the tuple is taken apart
+                for el in e.elts:
+                    self.value_of(el)
+                self._fields[e] = tuple(self.out.by_expr.get(el) for el in e.elts)
+            case Var():
+                d = self.def_use.find_def_from_use(e)
+                for table in (self._fields, self._elt_fields):
+                    if d in table:
+                        table[e] = table[d]
+            case ListExpr() if e.elts and all(el in self._fields for el in e.elts):
+                # one element's where every element's are the same terms
+                first = self._fields[e.elts[0]]
+                if all(_same_fields(self._fields[el], first) for el in e.elts):
+                    self._elt_fields[e] = first
+            case ListComp() if len(e.targets) == 1 and e.elt in self._fields:
+                # element `k` is the clause's `k`-th, where the two are one index
+                if self.store.spaces.correspond(self._elements(e), self._binder(e)):
+                    self._elt_fields[e] = self._fields[e.elt]
+            case _:
+                pass
+
+    def _fields_at(self, d_lst: Definition, binder: Key | None) -> tuple[Terms | None, ...] | None:
+        """The list *d_lst*'s element's fields at *binder*'s index, as
+        :meth:`_element` reads its terms."""
+        fields = self._elt_fields.get(d_lst)
+        if fields is None or self._reads_summary(d_lst, binder):
+            return fields
+        assert binder is not None
+        return tuple(None if f is None else self._read_apart(f, d_lst, binder) for f in fields)
+
+    def _share_fields(self, site: DefSite, target: TupleBinding, fields: tuple[Terms | None, ...]) -> None:
+        """Destructure *fields* into *target*'s names."""
+        for sub, f in zip(target.elts, fields):
+            if isinstance(sub, NamedId) and f is not None:
+                self._share(self.def_use.find_def_from_site(sub, site), f)
 
     def _element(self, d_lst: Definition, binder: Key | None) -> Terms:
         """The list *d_lst*'s element at *binder*'s index: its representative, or
@@ -1188,6 +1249,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._loops_of_expr[e] = self._loops
         self._established_at[e] = self._established
         super()._visit_expr(e, ctx)
+        self._note_fields(e)
         if not isinstance(self.type_info.by_expr.get(e), RealType | ListType):
             return
         terms = self.out.by_expr.setdefault(e, Terms())
@@ -1207,7 +1269,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
             case _:
                 pass
         src: Terms | None
+        field = self._fields.get(e.arg) if isinstance(e, Fst | Snd) else None
         match e:
+            case Fst() | Snd() if field is not None:
+                src = field[0 if isinstance(e, Fst) else 1]
             case Var() | ListRef(value=Var()) if self._mid_build(e):
                 src = None      # what other iterations wrote, or nothing yet: format-bounded alone
             case Var() if self._is_unvalued(self.def_use.find_def_from_use(e)):
@@ -2913,6 +2978,11 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _bind_iter(self, target: Id | TupleBinding, iterable: Expr, site: ListComp | ForStmt, binder: Key) -> None:
         """What iterating *iterable* as *target* binds, at *site*: shared by a
         comprehension and the loop it lowers to."""
+        if isinstance(target, TupleBinding) and isinstance(iterable, Var):
+            fields = self._fields_at(self.def_use.find_def_from_use(iterable), binder)
+            if fields is not None:
+                self._share_fields(site, target, fields)
+            return
         if not isinstance(target, NamedId):
             return
         d = self.def_use.find_def_from_site(target, site)
@@ -3032,6 +3102,12 @@ class _DigitBoundInferInstance(DefaultVisitor):
     def _visit_assign(self, stmt: Assign, ctx: Any) -> None:
         self._visit_expr(stmt.expr, ctx)
         if isinstance(stmt.target, TupleBinding):
+            fields = self._fields.get(stmt.expr)
+            if fields is None and isinstance(stmt.expr, ListRef) and isinstance(stmt.expr.value, Var):
+                fields = self._read_fields(stmt.expr)
+            if fields is not None:
+                self._share_fields(stmt, stmt.target, fields)
+                return
             # Unpacking an element of a materialized `zip` is what puts the
             # names back in touch with the lists they came from -- comprehension
             # elimination leaves exactly this behind.
@@ -3040,6 +3116,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
         if not isinstance(stmt.target, NamedId):
             return
         d = self.def_use.find_def_from_site(stmt.target, stmt)
+        for table in (self._fields, self._elt_fields):
+            if stmt.expr in table:
+                table[d] = table[stmt.expr]
         if isinstance(stmt.expr, Zip):
             # a `zip`'s element `k` holds each operand's element `k`
             for a in stmt.expr.args:
@@ -3077,6 +3156,22 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 if terms.lsb is not None and src.lsb is not None:
                     self._grid_ge(terms.lsb, src.lsb)
                 terms.value = terms.value if terms.value is not None else src.value
+
+    def _read_fields(self, e: ListRef) -> tuple[Terms | None, ...] | None:
+        """The fields of the element *e* reads: at the index a covering read
+        names, or, where they do not vary with the list's elements, at any."""
+        assert isinstance(e.value, Var)
+        d_lst = self.def_use.find_def_from_use(e.value)
+        if isinstance(e.index, Var) and self._covers(e.index, self._len_of(e.value)):
+            return self._fields_at(d_lst, self._index_of(e.index))
+        fields = self._elt_fields.get(d_lst)
+        own = self.store.spaces.find(self._elements(d_lst))
+        if fields is None or any(
+            own in {self.store.spaces.find(k) for k in self._varies(t)}
+            for f in fields if f is not None for t in (f.msb, f.lsb, f.value) if t is not None
+        ):
+            return None
+        return fields
 
     def _zip_fields(self, d: Definition) -> tuple[Terms | None, ...] | None:
         """A `zip`'s element field by field, each an element of one operand.
@@ -3145,9 +3240,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
         # the result is this return's value at the iterations it ran at,
         # which do not vary with the binders it ran in
         inner = self._binders[len(self.params.outer):]
+        fields = self._fields.get(stmt.expr)
         if inner:
             t = self._copy(t, inner, _Witness(id(stmt)), self.params.outer)
+            if fields is not None:
+                fields = tuple(None if f is None else self._copy(f, inner, _Witness(id(stmt)), self.params.outer)
+                               for f in fields)
         self._returns.append((stmt.expr, t))
+        self._return_fields.append(fields)
 
     def _merge_returns(self) -> Terms:
         """The result is one of the returns: as far as the widest reaches, no
@@ -3186,6 +3286,35 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for literal in self._finite_lits(d):
                     self._one_of(merged, taken, (literal,))
         return merged
+
+    def _merge_return_fields(self) -> tuple[Terms | None, ...] | None:
+        """The result's fields, where every return is a tuple with them: one
+        return's, or each field one of the returns' (:meth:`_merge_returns`
+        does the rest for the whole)."""
+        if not self._return_fields or any(f is None for f in self._return_fields):
+            return None
+        each = [f for f in self._return_fields if f is not None]
+        if len(each) == 1:
+            return each[0]
+        if len({len(f) for f in each}) != 1:
+            return None
+        out: list[Terms | None] = []
+        for k, srcs in enumerate(zip(*each, strict=True)):
+            known = _all(srcs)
+            if known is None:
+                out.append(None)
+                continue
+            tag = f'{len(self.out.by_expr)}F{k}'
+            merged = Terms(
+                self._var(f'msbF{tag}') if _all(t.msb for t in known) is not None else None,
+                self._var(f'lsbF{tag}') if _all(t.lsb for t in known) is not None else None,
+                self._var(f'VF{tag}') if _all(t.value for t in known) is not None else None,
+            )
+            if merged.lsb is not None:
+                self._lsb_vars.update(v.index for v, _ in merged.lsb.coeffs)
+            self._one_of(merged, known, ())
+            out.append(merged)
+        return tuple(out)
 
     def _skip_non_finite(
         self, merged: Terms,
@@ -3298,6 +3427,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
         assert e not in self._callees, f'call walked twice: {e.format()}'
         self._callees[e] = walk
         self.out.by_call[e] = sub
+        if sub.ret_fields is not None:
+            self._fields[e] = sub.ret_fields
         if sub.ret.msb is not None or sub.ret.value is not None:
             # The result's terms are the callee's, so a bound this site knows
             # and the callee does not -- a branch refined away here -- is

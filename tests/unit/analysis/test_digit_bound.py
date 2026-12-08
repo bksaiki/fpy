@@ -1627,7 +1627,6 @@ class TestRescaling:
 
 class TestTupleFieldsKeepTheirRelations:
 
-    @pytest.mark.xfail(strict=True, reason='#375: a tuple loses its fields')
     @pytest.mark.parametrize('fn, text', [
         (_destructured, '(u + v)'),
         (_tuple_from_list, '(u + v)'),
@@ -1638,7 +1637,6 @@ class TestTupleFieldsKeepTheirRelations:
         # `a + b` in its place: 10
         assert _prec(_product(fn, [_F32, _F32]), text) <= 10
 
-    @pytest.mark.xfail(strict=True, reason='#375: iterating pairs loses their fields')
     def test_iterated_pairs(self) -> None:
         # `q * 2 ** -e` with `q` direct: 9
         assert _prec(_product(_iterated_pairs, [_L4]), '(q * (2 ** -k))') <= 9
