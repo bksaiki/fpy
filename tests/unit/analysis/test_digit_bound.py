@@ -11,6 +11,7 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import FormatInfer
+from fpy2.analysis.format_infer import FormatAnalysis
 from fpy2.analysis.digit_bound import (
     DigitBoundAnalysis,
     DigitBoundInfer,
@@ -21,15 +22,43 @@ from fpy2.analysis.digit_bound import (
     solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
-from fpy2.analysis.define_use import AssignDef
-from fpy2.ast.fpyast import Expr
+from fpy2.analysis.define_use import AssignDef, PhiDef
+from fpy2.ast.fpyast import Expr, If1Stmt
 from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
 from fpy2.transform import CompToLoop
 from fpy2.types import ListType, RealType
 
 from .digit_bound_oracle import L4
-from .test_digit_bound_oracle import _carried, _outer_max, _paired_sums, _reversed_write
+from .test_digit_bound_oracle import (
+    _FINITE,
+    _abs_arm,
+    _abs_below,
+    _arm_inf_other,
+    _arm_inf_same,
+    _carried,
+    _counter,
+    _counter_maybe_empty,
+    _nested_write_two_carries,
+    _either_way,
+    _destructured,
+    _finite_sources,
+    _int_max,
+    _iterated_pairs,
+    _outer_max,
+    _paired_sums,
+    _rescaled,
+    _returned_pair,
+    _returned_pair_fst,
+    _reversed_write,
+    _rounded_again,
+    _running_max,
+    _running_max_branch,
+    _running_max_while,
+    _running_min,
+    _selections,
+    _tuple_from_list,
+)
 
 
 def _analyze(fn, args, lower=None):
@@ -525,14 +554,8 @@ class TestARefinedBoundStaysOnItsPath:
 class TestRoundingAwayFromZeroLeavesTheBinade:
     """Every rule states the reach of the *exact* result, but an expression
     denotes that result rounded at its context -- and all but `trunc` can
-    carry out of the binade the exact bound implies.
-
-    The absolute numbers carry slack: a carry is charged at every operation
-    under a rounding context, including one whose result is exact, and
-    `x * exp2(-15)` collects two that way.  What the rule contributes is the
-    *difference* between a carrying mode and `trunc`, which is what these
-    assert.
-    """
+    carry out of the binade the exact bound implies.  A rounding that format
+    inference proves exact does not carry: `x * exp2(-15)` stays below 2."""
 
     @staticmethod
     def _max_logb(fn, text):
@@ -551,12 +574,11 @@ class TestRoundingAwayFromZeroLeavesTheBinade:
                 p = abs(a)
             return z + p
 
-        # at x = y = 57344 the operands are 1.75, bounded at 2: the sum
-        # rounds a binade past its own exact bound and the absolute value
-        # does not
-        assert self._max_logb(f, '(x * fp.exp2(-15))') == 2
-        assert self._max_logb(f, '(a + b)') == 4
-        assert self._max_logb(f, 'abs(a)') == 3
+        # at x = y = 57344 the operands are 1.75: quantum 2 carries both the
+        # sum (3.5 to 4) and `abs(a)` (to 2) a binade
+        assert self._max_logb(f, '(x * fp.exp2(-15))') == 0
+        assert self._max_logb(f, '(a + b)') == 2
+        assert self._max_logb(f, 'abs(a)') == 1
 
     def test_ceil_leaves_the_binade_and_trunc_does_not(self):
 
@@ -569,8 +591,8 @@ class TestRoundingAwayFromZeroLeavesTheBinade:
             return fp.trunc(x * fp.exp2(-15)) + y * 0
 
         # the one binade between them is the whole claim
-        assert self._max_logb(up, 'fp.ceil((x * fp.exp2(-15)))') == 4
-        assert self._max_logb(down, 'fp.trunc((x * fp.exp2(-15)))') == 3
+        assert self._max_logb(up, 'fp.ceil((x * fp.exp2(-15)))') == 2
+        assert self._max_logb(down, 'fp.trunc((x * fp.exp2(-15)))') == 1
 
 
 class TestAPowerOfTwoThroughAName:
@@ -1188,6 +1210,9 @@ class _RefinedView:
     def has_digits(self, loc):
         return loc not in self._no_digits and self._refined.has_digits(loc)
 
+    def rounds_exactly(self, e):
+        return self._refined.rounds_exactly(e)
+
 
 class TestTheWalkIsIndependentOfItsView:
     """Two views agreeing on which terms exist give one walk: walking with
@@ -1451,3 +1476,198 @@ class TestAFactHoldsWhereItsValueRuns:
         fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(y)')
         assert _round_never_finite(fp.FP32.round(1.0)).isinf
         assert Special.POS_INF in fmt.values
+
+
+# -- precision the store should reach ---------------------------------------
+#
+# Each bound is what a straight-line equivalent already reaches; the programs
+# are shapes in `test_digit_bound_oracle`, which holds the store sound on them.
+
+_F32 = RealType(fp.FP32)
+_L4 = ListType(_F32, 4)
+
+
+def _product(fn, args) -> FormatAnalysis:
+    """*fn* monomorphized at *args*, through the reduced product."""
+    ast = monomorphize(fn, args=args).ast
+    return FormatInfer.analyze(ast, use_digit_bounds=True)
+
+
+def _bounds(info: FormatAnalysis, text: str) -> list:
+    db = info.digit_bound
+    assert db is not None
+    found = [db.bounds(e) for e in db.by_expr if e.format() == text]
+    assert found, f'no expression {text}'
+    return found
+
+
+def _prec(info: FormatAnalysis, text: str) -> float:
+    """The most digits the store allows any expression printing as *text*."""
+    return max(math.inf if b is None else b.prec for b in _bounds(info, text))
+
+
+def _mag(info: FormatAnalysis, text: str) -> float:
+    return max(math.inf if b is None else b.mag for b in _bounds(info, text))
+
+
+class TestASelectionIsOneOfItsOperands:
+    """No finer than the finest operand, and an integer one no greater than
+    the greatest (no less than the least)."""
+
+    @pytest.mark.parametrize('text', ['max(a, b)', 'min(a, b)'])
+    def test_a_real_one_keeps_its_operands_digits(self, text: str) -> None:
+        # `a + b` at this position: 11
+        assert _prec(_product(_selections, [_F32, _F32]), text) <= 11
+
+    def test_an_integer_max_is_at_most_the_greater(self) -> None:
+        # `d = i + 3 - i` in its place: 4
+        assert _prec(_product(_int_max, [_F32, _F32]), 'fp.round(y)') <= 4
+
+
+def _value(info: FormatAnalysis, text: str) -> Term:
+    """The value of the one expression printing as *text*."""
+    db = info.digit_bound
+    assert db is not None
+    (t,) = [ts.value for e, ts in db.by_expr.items() if e.format() == text and ts.value is not None]
+    return t
+
+
+def _never_above(info: FormatAnalysis, lo: Term, hi: Term) -> bool:
+    """Does the store prove *lo* at most *hi*?"""
+    assert info.digit_bound is not None
+    return not info.digit_bound.store.reaches([(lo - hi, 1)])
+
+
+class TestAMonotoneCarriedValue:
+    """A carried value its body never lowers leaves a loop that surely runs at
+    least every iteration's -- so a running max bounds what every iteration
+    saw, as `max(xs)` does; dually a running min.  A loop that may not run
+    leaves it at least the value before only."""
+
+    def test_a_running_max(self) -> None:
+        # `max([logb(x) for x in xs])` in its place: 9
+        assert _prec(_product(_running_max, [_L4]), 'fp.round(x)') <= 9
+
+    def test_a_running_min(self) -> None:
+        # `min([logb(x) for x in xs])` in its place: 10
+        assert _prec(_product(_running_min, [_L4]), 'fp.round(m)') <= 10
+
+    def test_a_while_loop(self) -> None:
+        """Its iterations may not run, so they bound nothing past it."""
+        info = _product(_running_max_while, [_L4])
+        out = _value(info, '(e - 8)') + 8
+        assert not _never_above(info, _value(info, 'fp.logb(xs[i])'), out)
+        assert _never_above(info, _value(info, 'fp.logb(xs[0])'), out)
+
+    def test_an_empty_list(self) -> None:
+        """Over no elements, `n` leaves the loop at 0."""
+        info = _product(_counter_maybe_empty, [ListType(_F32, 0), _F32])
+        db = info.digit_bound
+        assert db is not None
+        (n,) = [t.value for d, t in db.by_def.items()
+                if isinstance(d, PhiDef) and d.name.base == 'n' and t.value is not None]
+        assert db.store.reaches([(-n, 0)])
+
+    def test_a_max_under_a_branch(self) -> None:
+        info = _product(_running_max_branch, [_L4])
+        db = info.digit_bound
+        assert db is not None
+        (merged,) = [t.value for d, t in db.by_def.items()
+                     if isinstance(d, PhiDef) and d.name.base == 'e' and isinstance(d.site, If1Stmt)]
+        assert merged is not None
+        assert _never_above(info, merged, _value(info, '(e - 8)') + 8)
+
+    def test_a_counter(self) -> None:
+        info = _product(_counter, [_L4])
+        assert _never_above(info, _value(info, '(n + 1)'), _value(info, '(n - 1)') + 1)
+
+    def test_a_body_either_way_states_nothing(self) -> None:
+        info = _product(_either_way, [_L4])
+        out = _value(info, '(e - 8)') + 8
+        assert not _never_above(info, _value(info, '(e + fp.logb(x))'), out)
+
+
+class TestAnArmLeavingAValueNonFinite:
+    """Where a value is finite, the arm that made it infinite did not run."""
+
+    def test_another_value(self) -> None:
+        # the kept arm alone: 11
+        assert _prec(_product(_arm_inf_other, [_F32, _F32]), '(y * 1)') <= 11
+
+    def test_the_value_itself(self) -> None:
+        assert _prec(_product(_arm_inf_same, [_F32, _F32]), '(y * 1)') <= 11
+
+
+class TestAnAbsTestBoundsTheExponent:
+    def test_below_on_its_arm(self) -> None:
+        """Each FP16 rounding of a value at least 1 is on a grid of `2 ** -10`."""
+        assert _prec(_product(_abs_arm, [_F32, _F32]), '(y + w)') <= 27
+
+    def test_above_on_its_arm(self) -> None:
+        """`abs(x) < 1`: `logb(x) <= -1`, which no format states -- its bounds
+        straddle zero -- but the refined bound on `x` reaches the store."""
+        (b,) = _bounds(_product(_abs_below, [_F32]), 'fp.round(x)')
+        assert b is not None and b.mag <= -1
+
+
+class TestFinitenessFollowsTheOperands:
+    """A value whose every source is finite is finite to the store."""
+
+    @pytest.mark.parametrize('name', ['x', 'a', 'm', 'l'])
+    def test_the_store_knows(self, name: str) -> None:
+        info = _product(_finite_sources, [_FINITE, ListType(_FINITE, 4), _F32])
+        db = info.digit_bound
+        assert db is not None
+        defs = {d: t for d, t in db.by_def.items() if d.name.base == name}
+        # a merge's own definition, where the name has one
+        (t,) = [t for d, t in defs.items() if isinstance(d, PhiDef)] or defs.values()
+        assert t.msb is not None
+        assert all(db.store.holds(lit) for lit in db.store.high(t.msb))
+
+
+class TestRescaling:
+    """`2 ** k * round(2 ** -k * x)` stays within a binade of `x`."""
+
+    def test_it_keeps_x_s_range(self) -> None:
+        # FP16's largest is below `2 ** 16`; the rounding may carry it there once
+        assert _mag(_product(_rescaled, [RealType(fp.FP16)]), '((2 ** k) * q)') <= 16
+
+
+class TestTupleFieldsKeepTheirRelations:
+
+    @pytest.mark.parametrize('fn, text', [
+        (_destructured, '(u + v)'),
+        (_tuple_from_list, '(u + v)'),
+        (_returned_pair, '(u + v)'),
+        (_returned_pair_fst, '(fp.fst(p) + fp.snd(p))'),
+    ], ids=['destructured', 'list', 'returned', 'fst-snd'])
+    def test_a_pair(self, fn, text: str) -> None:
+        # `a + b` in its place: 10
+        assert _prec(_product(fn, [_F32, _F32]), text) <= 10
+
+    def test_iterated_pairs(self) -> None:
+        # `q * 2 ** -e` with `q` direct: 9
+        assert _prec(_product(_iterated_pairs, [_L4]), '(q * (2 ** -k))') <= 9
+
+
+class TestARoundingKeepsItsOperandsDigits:
+    """Rounding a value already on a grid keeps it there."""
+
+    @pytest.mark.parametrize('text, bound', [
+        ('fp.round(a)', 11),          # `a * 1` in its place: 11
+        ('fp.round((a + b))', 10),    # `a + b` under REAL: 10
+    ], ids=['fixed', 'real'])
+    def test_a_rounding(self, text: str, bound: int) -> None:
+        assert _prec(_product(_rounded_again, [_F32, _F32]), text) <= bound
+
+
+class TestACopyDoesNotDuplicateADuplicate:
+    """A copy duplicates the constraints describing the program, not the ones
+    other copies made: those would make each copy grow with every one before
+    it, exponentially in the copies a list written in a nested loop draws."""
+
+    def test_the_store_stays_the_program_s_size(self) -> None:
+        with solver_factory(Z3Solver) as solvers:
+            _product(_nested_write_two_carries, [_L4, _L4])
+        assert sum(s.stats.variables for s in solvers) < 1000
+

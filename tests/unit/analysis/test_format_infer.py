@@ -464,22 +464,11 @@ class TestFormatInfer:
             f"expected REAL_FORMAT among y bounds with limit=0, got {y_bounds}"
         )
 
-    def test_nested_loop_widen_propagates_inward(self):
+    def test_nested_loop_widens_only_what_grows(self):
         """
-        When an outer loop's fixpoint enters widen-mode (its iteration
-        count crosses ``loop_iter_limit``), the inner loop's joins also
-        widen — the ``saved_widen or iter >= limit`` plumbing in
-        ``_iterate_to_fixpoint`` must propagate the outer state through
-        nested ``while``/``for``.
-
-        The probe: an outer ``while`` whose body diverges (``x = x + x``
-        under REAL starting from a non-zero constant) and contains an
-        inner ``while`` whose body merges two distinct constants that
-        would normally produce a stable ``SetFormat``.  With a small
-        outer limit, the outer enters widen-mode quickly; because that
-        state propagates inward, the inner loop's phi must also widen
-        to ``REAL_FORMAT`` rather than settling on the precise
-        ``SetFormat`` join.
+        Widening is per phi: an outer ``while`` whose ``x = x + x`` diverges
+        widens ``x``, but the inner loop's ``z``, which merges two constants
+        and holds after one step, keeps its set.
         """
         @fp.fpy
         def f(n: fp.Real, m: fp.Real, c: bool) -> fp.Real:
@@ -498,16 +487,19 @@ class TestFormatInfer:
                             z = fp.round(2)
             return x + z
 
-        # outer limit small → outer widens, propagates to inner.
         info = FormatInfer.analyze(f.ast, loop_iter_limit=2)
         z_bounds = [b for d, b in info.by_def.items() if d.name.base == 'z']
-        # The inner loop's z-phi (which merges FP32 and FP64) must reach
-        # REAL_FORMAT once the outer loop's widen state propagates in.
-        assert REAL_FORMAT in z_bounds, (
-            f"expected outer widen-mode to propagate into inner loop, got {z_bounds}"
-        )
+        assert REAL_FORMAT not in z_bounds, z_bounds
         x_bounds = [b for d, b in info.by_def.items() if d.name.base == 'x']
         assert REAL_FORMAT in x_bounds
+
+    @pytest.mark.parametrize('f', ['_max_const_beside_counter', '_max_logb_beside_counter'])
+    def test_a_counter_does_not_widen_what_holds(self, f: str):
+        """A counter grows until the limit; a running `max` beside it holds."""
+        g = globals()[f]
+        info = FormatInfer.analyze(monomorphize(g, args=[ListType(RealType(fp.FP32), 4)]).ast)
+        e_bounds = [b for d, b in info.by_def.items() if d.name.base == 'e']
+        assert REAL_FORMAT not in e_bounds, e_bounds
 
     # ------------------------------------------------------------------
     # Bounded-iteration mode for for-loops with statically known length
@@ -2116,7 +2108,8 @@ class TestOverlapKeepsTheScopeSpecials:
         return FormatInfer.analyze(h.ast).fn_fmt.ret_fmt
 
     def test_a_negative_underflow_keeps_the_scope_s_neg_zero(self):
-        scope = fp.MPFixedContext(127)          # quantum 2**128
+        # quantum 2**11: -1 rounds to -0, FP16's largest does not round to 0
+        scope = fp.MPFixedContext(10)
         fmt = self._ret_fmt(fp.FP16, scope)
         assert fmt.representable_in(scope.round(fp.Float(-1.0)))
 
@@ -2329,9 +2322,10 @@ class TestSelfAnchoredRounding:
         assert bound.pmax == 1
         assert bound.representable_in(actual), (k, bound)
 
-    def test_an_unrelated_position_stays_unbounded(self):
+    def test_an_unrelated_position_keeps_only_the_operand_s_digits(self):
         """The counterweight: without the `logb` tie there is nothing to
-        cancel, and the answer is the one this analysis always gave."""
+        cancel, so nothing places the result's digits -- only `x`'s own: a
+        truncation keeps at most its 24, down to its finest."""
         from fpy2.ast.fpyast import Round
         from fpy2.transform import Monomorphize
 
@@ -2345,7 +2339,8 @@ class TestSelfAnchoredRounding:
         )
         info = FormatInfer.analyze(mono, use_digit_bounds=True)
         bound = next(b for e, b in info.by_expr.items() if isinstance(e, Round))
-        assert bound == REAL_FORMAT
+        af = AbstractFormat.from_format(bound)
+        assert (af.prec, af.exp) == (24, -149)
 
 
 class TestElementWiseFrames:
@@ -4014,8 +4009,9 @@ class TestPartialFramesBoundAFilledList:
 
     def test_a_concatenation_carries_its_operands_reach(self):
         """`zs` holds `xs` twice, so a rounding ten binades below the widest
-        element leaves ten digits.  Only the relation says so -- the absolute
-        positions alone leave room for 52."""
+        element leaves ten digits.  The sum keeps its reach, eight times the
+        largest term, but not its digits: the relation runs through a copy of
+        a copy, which the store does not make."""
 
         @fp.fpy(ctx=fp.REAL)
         def f(xs):
@@ -4032,8 +4028,8 @@ class TestPartialFramesBoundAFilledList:
 
         g = monomorphize(f, args=[ListType(RealType(fp.FP16), 4)])
         fmt = _fmt_of(FormatInfer.analyze(g.ast, use_digit_bounds=True), 'sum(ts)')
-        # ten digits per term, and eight of them reach three binades higher
-        assert fmt.pmax == 13
+        af = AbstractFormat.from_format(fmt)
+        assert (af.exp, float(af.pos_bound)) == (-24, 8 * 65472)
 
 
 class TestAZeroGuardDischargesABranch:
@@ -4819,6 +4815,134 @@ def test_the_returned_format_holds_a_run(fn, arg_types, args, digit_bounds):
     v = fn(*args)
     for x in (v if isinstance(v, list) else [v]):
         assert (fmt.elt if isinstance(fmt, ListFormat) else fmt).representable_in(x), (fmt, x)
+
+
+@fp.fpy
+def _max_const_beside_counter(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        i = 1
+        while i < len(xs):
+            e = max(e, 3)
+            i += 1
+    return e
+
+
+@fp.fpy
+def _max_logb_beside_counter(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        i = 1
+        while i < len(xs):
+            e = max(e, fp.logb(xs[i]))
+            i += 1
+    return e
+
+
+@fp.fpy
+def _plus_zero(x: fp.Real, z: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_neg_zero(x: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    z = -0.0
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_zeros(x: fp.Real, c: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    if c > 0:
+        z = 0
+    else:
+        z = -0.0
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_zero_or_nan(x: fp.Real, y: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    with fp.FP32:
+        z = 0 * y
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _logb_of_zeros(c: fp.Real):
+    if c > 0:
+        z = 0
+    else:
+        z = -0.0
+    with fp.FP32:
+        k = fp.logb(z)
+    return k
+
+
+@fp.fpy
+def _logb_of(z: fp.Real):
+    with fp.FP32:
+        k = fp.logb(z)
+    return k
+
+
+@fp.fpy
+def _truncated_to_zero(x: fp.Real):
+    with fp.FixedContext(True, 17, 8, fp.RM.RTZ):
+        z = fp.round(x)
+    return z
+
+
+_ZEROS = RealType(fp.MPBFixedContext(-8, fp.RealFloat.from_int(0)))
+"""A format holding only zeros."""
+
+
+class TestAValueThatCanOnlyBeZero:
+    """A value that can only be zero is the set of its zeros."""
+
+    @staticmethod
+    def _def(fn, args, name: str):
+        """The format of the one assignment to *name*."""
+        info = FormatInfer.analyze(monomorphize(fn, args=args).ast, use_digit_bounds=True)
+        (fmt,) = [f for d, f in info.by_def.items() if isinstance(d, AssignDef) and d.name.base == name]
+        return fmt
+
+    @pytest.mark.parametrize('fn, args', [
+        (_plus_neg_zero, [RealType(fp.FP32)]),
+        (_plus_zeros, [RealType(fp.FP32), RealType(fp.FP32)]),
+        (_plus_zero_or_nan, [RealType(fp.FP32), RealType(fp.FP32)]),
+        (_plus_zero, [RealType(fp.FP32), _ZEROS]),
+    ], ids=['-0', '+-0', '+-0-nan', 'zero-format'])
+    def test_adding_it_gives_the_other_operand(self, fn, args) -> None:
+        s, a = self._def(fn, args, 's'), self._def(fn, args, 'a')
+        assert AbstractFormat.from_format(s) == AbstractFormat.from_format(a)
+
+    @pytest.mark.parametrize('fn, args', [
+        (_logb_of_zeros, [RealType(fp.FP32)]),
+        (_logb_of, [_ZEROS]),
+    ], ids=['set', 'format'])
+    def test_its_logb_is_minus_infinity(self, fn, args) -> None:
+        assert self._def(fn, args, 'k') == SetFormat.from_value(Special.NEG_INF)
+
+    def test_a_rounding_to_it(self) -> None:
+        """An FP16 value, below `2 ** 16`, truncated at `2 ** 17`."""
+        fmt = self._def(_truncated_to_zero, [RealType(fp.FP16)], 'z')
+        assert isinstance(fmt, SetFormat)
+        assert fmt.values <= {Fraction(0), NEG_ZERO}
 
 
 class TestMeet:

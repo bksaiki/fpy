@@ -230,13 +230,6 @@ __all__ = [
 #####################################################################
 # Branch refinement
 
-_NEGATE = {
-    CompareOp.LT: CompareOp.GE, CompareOp.GE: CompareOp.LT,
-    CompareOp.LE: CompareOp.GT, CompareOp.GT: CompareOp.LE,
-}
-"""`not (a op b)`, for the orderings.  `EQ`/`NE` are absent: neither negation
-bounds a magnitude."""
-
 _INF = float('inf')
 
 
@@ -907,8 +900,6 @@ def _wraps_signed(ctx: Context | PartialContext | None) -> bool:
     return isinstance(ctx, FixedContext) and ctx.signed and ctx.overflow is OverflowMode.WRAP
 
 
-_ZERO_SET: SetFormat = SetFormat.from_value(Fraction(0))
-
 def _set_as_fraction(v: SetValue) -> Fraction:
     """*v*'s magnitude-and-sign as a rational: :data:`NEG_ZERO` becomes ``0``.
 
@@ -1067,13 +1058,39 @@ _SET_UNOPS: dict[Any, Callable[[SetValue], SetValue]] = {
 """Exact unary arithmetic over :data:`SetValue`; see :data:`_SET_BINOPS`."""
 
 
-def _is_zero_set(f: FormatBound) -> bool:
-    """``f`` is the precise singleton ``{0}`` — and therefore exactly ``+0.0``.
+def _zeros(f: FormatBound) -> SetFormat | None:
+    """*f* as a set, where it holds a zero and nothing else but a NaN.
 
-    Callers use this to apply algebraic identities that hold for ``+0.0`` and
-    not for ``-0.0``; a negative zero is :data:`NEG_ZERO`, a different element.
+    No :class:`Format` says "only zero", so a format bounded at zero on both
+    sides comes back as the set it means.
     """
-    return isinstance(f, SetFormat) and f.values == _ZERO_SET.values
+    if isinstance(f, SetFormat):
+        if f.values <= {Fraction(0), NEG_ZERO, Special.NAN} and not f.values <= {Special.NAN}:
+            return f
+        return None
+    af = to_abstract(f)
+    if af is None or af.has_pos_inf or af.has_neg_inf \
+            or not all(isinstance(b, RealFloat) and b.is_zero() for b in (af.pos_bound, af.neg_bound)):
+        return None
+    return SetFormat(frozenset({Fraction(0)}
+                               | ({NEG_ZERO} if af.has_neg_zero else set())
+                               | ({Special.NAN} if af.has_nan else set())))
+
+
+def _times_zeros(zs: frozenset[SetValue], af: AbstractFormat) -> SetFormat:
+    """``z * x`` for each ``z`` in *zs*, zeros and maybe a NaN, and every ``x``
+    in *af*: a zero signed by the XOR of the signs (IEEE 754 §6.3), whatever
+    ``x``'s magnitude, and a NaN from an infinite or NaN ``x``.  Every format
+    holds ``+0``, which keeps ``z``'s sign."""
+    negative = af.neg_bound != 0 or af.has_neg_zero
+    out: set[SetValue] = set()
+    for z in zs:
+        out.add(z)
+        if negative and z is not Special.NAN:
+            out.add(_set_neg(z))
+    if af.has_nan or af.has_pos_inf or af.has_neg_inf:
+        out.add(Special.NAN)
+    return SetFormat(frozenset(out))
 
 
 def _is_two_set(f: FormatBound) -> bool:
@@ -1098,12 +1115,11 @@ def exact_binop(
     operand isn't abstractable (e.g. ``None``, ``TupleFormat``,
     non-dyadic ``SetFormat``).
 
-    When one operand is the precise zero singleton ``SetFormat({0})``,
-    the abstract path would produce a zero-bounded ``AbstractFormat``
-    that loses the singleton precision and can drive subsequent
-    ``prec`` computations to ``0``.  Short-circuit instead: ``0 + x`` and
-    ``x - 0`` are ``x``, and ``0 * x`` is the set of the results IEEE 754
-    allows -- the two zeros, plus a NaN where *x* can be infinite or NaN.
+    When one operand can only be zero (and NaN), as a set or a format, the
+    abstract path would bound the result by zero and drive a later ``prec``
+    to ``0``.  Short-circuit instead: ``x + z``, ``x - z`` and ``z - x`` are
+    ``x`` or ``-x``, and ``z * x`` is the set of the zeros IEEE 754 allows --
+    each with a NaN where ``z`` or ``x`` can be one.
 
     Used by :meth:`_FormatInferInstance._visit_binaryop` to compute
     the candidate ``F`` that :meth:`_bound_if_fits` then checks
@@ -1123,6 +1139,8 @@ def exact_binop(
         and isinstance(rhs, AbstractableFormatBound)
     ):
         return None
+    lhs_zeros, rhs_zeros = _zeros(lhs), _zeros(rhs)
+    lhs, rhs = lhs_zeros or lhs, rhs_zeros or rhs
     if isinstance(lhs, SetFormat) and isinstance(rhs, SetFormat):
         # Exact arithmetic over `SetValue`, which carries the sign of a zero --
         # so the result set says which zero it holds and nothing has to widen.
@@ -1136,31 +1154,18 @@ def exact_binop(
             # collapse an over-large set to its covering AbstractFormat
             return _setformat_to_abstract(SetFormat(result))
         return SetFormat(result)
-    lhs_zero = _is_zero_set(lhs)
-    rhs_zero = _is_zero_set(rhs)
-    if op is operator.mul and (lhs_zero or rhs_zero):
-        # `0 * x` is not `{0}`: IEEE-754 gives `-0.0` for a negative *x* and
-        # NaN for an infinite or NaN one.  Naming those three is still far
-        # tighter than the abstract path, which would bound the product by
-        # zero on both sides and drive a later add/sub's `prec` to 0.  The
-        # other operand is a `Format` here — the set/set case returned above.
-        other = to_abstract(rhs if lhs_zero else lhs)
+    zeros = lhs_zeros or rhs_zeros
+    if zeros is not None and op in (operator.add, operator.sub, operator.mul):
+        # the other operand is a `Format` -- the set/set case returned above
+        other = to_abstract(rhs if lhs_zeros else lhs)
         if other is None:
             return None
-        values: set[SetValue] = {Fraction(0)}
-        if other.neg_bound != 0:
-            values.add(NEG_ZERO)
-        if other.has_nan or other.has_pos_inf or other.has_neg_inf:
-            values.add(Special.NAN)
-        return SetFormat(frozenset(values))
-    # the other operand is a `Format` -- the set/set case returned above
-    if op is operator.add:
-        if lhs_zero:
-            return to_abstract(rhs)
-        if rhs_zero:
-            return to_abstract(lhs)
-    if op is operator.sub and rhs_zero:
-        return to_abstract(lhs)
+        if op is operator.mul:
+            return _times_zeros(zeros.values, other)
+        if op is operator.sub and lhs_zeros:
+            other = -other
+        # a zero leaves a sum as it is, and a NaN joins it
+        return other.replace(has_nan=other.has_nan or Special.NAN in zeros.values)
     af_a = to_abstract(lhs)
     af_b = to_abstract(rhs)
     if af_a is None or af_b is None:
@@ -1300,7 +1305,7 @@ def _logb_range(fmt: FormatBound) -> tuple[int | None, int | None]:
     return lo, hi
 
 
-def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | None:
+def exact_logb(arg: FormatBound, least: int | None = None) -> SetFormat | AbstractFormat | None:
     """The exact format of ``logb(x)`` for ``x`` in *arg*; with *least*, where
     ``|x| >= 2 ** least`` is known, ``logb(x) >= least`` and ``x`` is non-zero.
 
@@ -1317,6 +1322,9 @@ def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | N
     Returns ``None`` for an argument unbounded in either direction, where the
     exponent it would report is unbounded too.
     """
+    zeros = _zeros(arg)
+    if zeros is not None:
+        return SetFormat(frozenset({Special.NEG_INF} | (zeros.values & {Special.NAN})))
     af = to_abstract(arg)
     if af is None or not isinstance(af.exp, int):
         return None
@@ -1325,7 +1333,7 @@ def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | N
         return None     # unbounded, so the exponent it reports is unbounded too
     mags = _nonzero_bounds(af)
     if not mags:
-        return None     # the zero-only format, whose `logb` is `-inf` alone
+        return None     # no finite non-zero value: zeros and infinities
     lo, hi = af.exp, max(b.e for b in mags)
     if least is not None and least <= hi:
         # past `hi`, no `x` qualifies: keep the unrefined (sound) range
@@ -1492,6 +1500,10 @@ def unrounded_format(
             return exact_unop(by_expr.get(e.arg), abs)
         case Neg():
             return exact_unop(by_expr.get(e.arg), operator.neg)
+        case Exp2():
+            return exact_exp2(by_expr.get(e.arg))
+        case Pow() if _is_two_set(by_expr.get(e.first)):
+            return exact_exp2(by_expr.get(e.second))
         case Round() | Cast():
             arg_fmt = by_expr.get(e.arg)
             if isinstance(arg_fmt, SetFormat):
@@ -1563,9 +1575,8 @@ def _join_bounds(
             return None
         case SetFormat(values=a), SetFormat(values=b):
             # SetFormat unions have unbounded height -- each iteration can
-            # add a value -- so a naive phi-join never converges.  Under a
-            # saturated fixpoint, collapse so the next iteration takes the
-            # abstract path.  Equal sets are already the fixed point, as the
+            # add a value -- so a naive phi-join never converges: a widening
+            # join jumps to the top.  Equal sets are already the fixed point, as the
             # `Format(), Format()` case below also short-circuits.
             if a == b:
                 return s1
@@ -1598,6 +1609,17 @@ def _join_bounds(
             raise RuntimeError(
                 f'unreachable: cannot join incompatible formats {s1!r}, {s2!r}'
             )
+
+
+def _set_value(v: Float) -> SetValue:
+    """*v* as a member of a :class:`SetFormat`."""
+    if v.isnan:
+        return Special.NAN
+    if v.isinf:
+        return Special.NEG_INF if v.s else Special.POS_INF
+    if v.is_zero():
+        return NEG_ZERO if v.s else Fraction(0)
+    return v.as_rational()
 
 
 def _literal_bound(e: Decnum | Hexnum) -> FormatBound:
@@ -1646,8 +1668,8 @@ def _set_widen(
     index.  The result's format is the original joined with *insert_fmt* at
     the end of the path.
 
-    *widen* propagates to the leaf-level :func:`_join_bounds` call so that
-    indexed assignments inside a saturated loop iteration also widen.
+    *widen* passes to the leaf :func:`_join_bounds`, for a store through an
+    alias past a loop's iteration limit.
     """
     if not path:
         return _join_bounds(value_fmt, insert_fmt, widen=widen)
@@ -1868,6 +1890,14 @@ class FormatAnalysis:
         """Does *loc*'s format hold a finite non-zero value?"""
         return _has_digits(self._bound(loc))
 
+    def rounds_exactly(self, e: Expr) -> bool:
+        """Does *e*'s rounding leave its exact result as it is?"""
+        if e not in self.ctx_use.use_to_scope:
+            return False
+        scope = self.ctx_use.find_scope_from_use(e)
+        ctx = self.scopes.get(scope, scope.ctx)
+        return isinstance(ctx, Context) and rounds_exactly(e, self.by_expr, ctx)
+
     def has_non_finite(self, loc: Expr | Definition) -> bool:
         """Can *loc*, or an element of it, be an infinity or NaN?  Yes, where
         its format does not say."""
@@ -1940,6 +1970,9 @@ class _FormatInferInstance(Visitor):
     _range_set_threshold: int
     _set_format_threshold: int
     _widen: bool
+    """Past a loop's iteration limit: a store through an alias widens what it
+    inserts (:meth:`_record_region_insert`), the one loop-carried state no
+    phi holds."""
 
     def __init__(
         self,
@@ -2121,9 +2154,7 @@ class _FormatInferInstance(Visitor):
     def _implied_compare(
         self, cond: Compare, truth: bool
     ) -> list[tuple[Definition, _Fact]]:
-        op = cond.ops[0] if truth else _NEGATE.get(cond.ops[0])
-        if op is None:
-            return []
+        op = cond.ops[0] if truth else cond.ops[0].negate()
         a, b = cond.args
         out: list[tuple[Definition, _Fact]] = []
         for x, y, o in ((a, b, op), (b, a, op.invert())):
@@ -2220,8 +2251,7 @@ class _FormatInferInstance(Visitor):
         return self._at_least(self.def_use.find_def_from_use(v), math.floor(c))
 
     def _join(self, s1: FormatBound, s2: FormatBound) -> FormatBound:
-        """Join two formats, respecting the visitor's current widen state."""
-        return self._cap_set(_join_bounds(s1, s2, widen=self._widen))
+        return self._cap_set(_join_bounds(s1, s2))
 
     def _cap_set(self, fmt: FormatBound) -> FormatBound:
         """Collapse an over-large :class:`SetFormat` to its covering
@@ -2425,13 +2455,6 @@ class _FormatInferInstance(Visitor):
             return None
         resolved = self._resolve_active_ctx(e)
         if resolved is None:
-            return None
-        # Under loop-fixpoint widening, bail to the scope format via
-        # :meth:`_op_bound`: both branches below grow the inferred format
-        # every iteration as the unrounded chain grows, so neither
-        # converges.  Same intent as the widen-to-REAL branches in
-        # :func:`_join_bounds`.
-        if self._widen:
             return None
         if resolved is REAL:
             return exact if isinstance(exact, SetFormat) else exact.format()
@@ -2713,6 +2736,9 @@ class _FormatInferInstance(Visitor):
                     f'expected ListFormat for argument of {type(e).__name__}, got {arg_fmt!r}'
                 return arg_fmt.elt
             case Round() | Cast():
+                zeros = self._rounds_to_zero(e, arg_fmt)
+                if zeros is not None:
+                    return zeros
                 # Identity-when-fits: where the scope's format contains the
                 # argument's, the result keeps the argument's format.
                 fitted = self._bound_if_fits(e, unrounded_format(e, self.by_expr))
@@ -2756,6 +2782,39 @@ class _FormatInferInstance(Visitor):
 
         return self._op_bound(e)
 
+
+    def _rounds_to_zero(self, e: Round | Cast, arg_fmt: FormatBound) -> SetFormat | None:
+        """What rounding *arg_fmt* at *e* gives, where every finite value
+        rounds to zero.  Rounding is monotone short of an overflow, so where
+        both ends of the range do, so does everything between; a stochastic
+        context may round up, so it is left out.  A special value adds what it
+        rounds to, or nothing where rounding it raises."""
+        active = self._resolve_active_ctx(e)
+        af = to_abstract(arg_fmt)
+        if active is None or active.is_stochastic() or af is None \
+                or _may_overflow(active, af.replace(has_pos_inf=False, has_neg_inf=False)):
+            return None
+        ends = [af.pos_bound, af.neg_bound]
+        if af.has_neg_zero:
+            ends.append(RealFloat(s=True))
+        if not all(isinstance(b, RealFloat) for b in ends):
+            return None
+        try:
+            rounded = [active.round(b) for b in ends]
+        except (ValueError, OverflowError):
+            return None
+        if not all(v.is_zero() for v in rounded):
+            return None
+        values = {Fraction(0), *map(_set_value, rounded)}
+        for has, x in ((af.has_pos_inf, Float(isinf=True)),
+                       (af.has_neg_inf, Float(s=True, isinf=True)),
+                       (af.has_nan, Float(isnan=True))):
+            if has:
+                try:
+                    values.add(_set_value(active.round(x)))
+                except ValueError:
+                    pass
+        return SetFormat(frozenset(values))
 
     def _sum_bound(self, e: Sum, arg_fmt: ListFormat) -> FormatBound:
         """Format of ``Sum(xs)``: a left fold from an unrounded ``xs[0]``, each
@@ -3130,9 +3189,7 @@ class _FormatInferInstance(Visitor):
         for s in stmt.indices:
             self._visit_expr(s, ctx)
         insert_fmt = self._visit_expr(stmt.expr, ctx)
-        new_fmt = _set_widen(
-            value_fmt, (ELTS,) * len(stmt.indices), insert_fmt, widen=self._widen
-        )
+        new_fmt = _set_widen(value_fmt, (ELTS,) * len(stmt.indices), insert_fmt)
         d_def = self.def_use.find_def_from_site(stmt.var, stmt)
         self._set_def_bound(d_def, new_fmt)
         self._record_region_insert(
@@ -3188,12 +3245,47 @@ class _FormatInferInstance(Visitor):
             self._visit_block(stmt.iff, ctx)
         self._join_phis(self.def_use.phis[stmt])
 
-    def _join_phis(self, phis: Iterable[PhiDef]) -> None:
-        """Join each phi's two incoming definitions into it."""
+    def _incoming(self, phi: PhiDef) -> FormatBound:
+        """The join of *phi*'s two incoming definitions."""
+        lhs = self._bound_of_def(self.def_use.defs[phi.lhs])
+        rhs = self._bound_of_def(self.def_use.defs[phi.rhs])
+        return self._join(lhs, rhs)
+
+    def _join_phis(self, phis: Iterable[PhiDef], widen: bool = False) -> None:
+        """Join each phi's two incoming definitions into it.  With *widen*,
+        a phi whose bound changes jumps to the top; one that holds keeps its
+        bound."""
         for phi in phis:
-            lhs = self._bound_of_def(self.def_use.defs[phi.lhs])
-            rhs = self._bound_of_def(self.def_use.defs[phi.rhs])
-            self._set_def_bound(phi, self._join(lhs, rhs))
+            fmt = self._incoming(phi)
+            if widen:
+                fmt = _join_bounds(self.by_def[phi], fmt, widen=True)
+            self._set_def_bound(phi, fmt)
+
+    def _narrow(self, phis: list[PhiDef], run_body: Callable[[], None]) -> None:
+        """Narrow widened *phis* (Cousot and Cousot): widening jumps to the
+        top, and a body that rounds brings it back -- `x += 1` under
+        `INTEGER` is `INTEGER`'s.  A step is kept only where it lies inside
+        the bound it ran on, which is then a post-fixpoint, so sound; at most
+        `_loop_iter_limit` steps."""
+        def within(xs: list[FormatBound], ys: list[FormatBound]) -> bool:
+            return all(_join_bounds(x, y) == y for x, y in zip(xs, ys, strict=True))
+
+        kept = [self.by_def[phi] for phi in phis]
+        run_body()
+        step = [self._incoming(phi) for phi in phis]
+        if within(step, kept):
+            for _ in range(self._loop_iter_limit):
+                if step == kept:
+                    break
+                for phi, fmt in zip(phis, step, strict=True):
+                    self._set_def_bound(phi, fmt)
+                run_body()
+                after = [self._incoming(phi) for phi in phis]
+                if not within(after, step):
+                    break
+                kept, step = step, after
+        for phi, fmt in zip(phis, kept, strict=True):
+            self._set_def_bound(phi, fmt)
 
     def _fixpoint(self, phis: Iterable[PhiDef], run_body: Callable[[], None]) -> None:
         """
@@ -3201,12 +3293,13 @@ class _FormatInferInstance(Visitor):
 
         Initialises each phi from its pre-loop (lhs) definition, then
         repeatedly runs *run_body* and joins the post-body (rhs) into each
-        phi.  After ``_loop_iter_limit`` iterations without convergence,
-        switches joins to widen-mode (``self._widen = True``) to force
-        termination on infinite-height AbstractFormat chains (e.g., from
-        exact arithmetic in the body).  Save/restore semantics mean an
-        outer loop already in widen-mode propagates that into nested
-        iterations.
+        phi.  After ``_loop_iter_limit`` iterations without convergence, a
+        phi that still changes widens to the top, which forces termination on
+        infinite-height AbstractFormat chains (e.g., from exact arithmetic in
+        the body): each step past the limit widens another phi or is the
+        last.  One that holds keeps its bound, and the body is evaluated
+        precisely throughout.  The store record, which no phi holds, widens
+        past the limit too, and an outer loop's widening reaches it.
         """
         phis = list(phis)
         for phi in phis:
@@ -3214,23 +3307,19 @@ class _FormatInferInstance(Visitor):
         saved_widen = self._widen
         iter_count = 0
         while True:
-            self._widen = saved_widen or iter_count >= self._loop_iter_limit
-            if not self._step(phis, run_body):
+            past = iter_count >= self._loop_iter_limit
+            self._widen = saved_widen or past
+            if not self._step(phis, run_body, widen=past):
                 break
             iter_count += 1
         self._widen = saved_widen
 
-        # Widening is only a device to converge the phi fixpoint.  If it had
-        # to engage (the loop hit the iteration limit), the body's recorded
-        # ``by_expr`` came from a *widened* pass, which collapses every
-        # rounding/exact chain — including loop-invariant ones that don't
-        # depend on a widened phi — to the scope format.  Re-run the body
-        # once with widening off, using the now-fixed phi bounds: a single
-        # pass terminates (the phis are constants) and records precise
-        # formats for everything that isn't genuinely tied to a widened phi.
-        # (Skip when an outer loop is still widening — it wants the coarse
-        # bounds.)
+        # Narrow what widening overshot, then record the body once more under
+        # the phis kept; the last widened pass also widened stores through
+        # aliases.  (Skip when an outer loop is still widening -- it
+        # wants the coarse bounds.)
         if not saved_widen and iter_count >= self._loop_iter_limit:
+            self._narrow(phis, run_body)
             run_body()
 
     def _unroll(
@@ -3271,14 +3360,15 @@ class _FormatInferInstance(Visitor):
             if not self._step(phis, run_body):
                 break
 
-    def _step(self, phis: list[PhiDef], run_body: Callable[[], None]) -> bool:
-        """Run the body once and join each phi's back edge into it; whether
-        anything the next iteration reads changed: a phi, or the store record
-        (:meth:`_record_region_insert`), which widens other defs."""
+    def _step(self, phis: list[PhiDef], run_body: Callable[[], None], widen: bool = False) -> bool:
+        """Run the body once and join each phi's back edge into it, widening
+        with *widen*; whether anything the next iteration reads changed: a
+        phi, or the store record (:meth:`_record_region_insert`), which
+        widens other defs."""
         prev = [self.by_def[phi] for phi in phis]
         inserts = self._insert_count()
         run_body()
-        self._join_phis(phis)
+        self._join_phis(phis, widen)
         return (self._insert_count() != inserts
                 or any(self.by_def[phi] != p for phi, p in zip(phis, prev)))
 

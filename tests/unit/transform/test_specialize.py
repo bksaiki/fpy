@@ -7,6 +7,7 @@ caller's analysis derived inside it.  Types and values are separate axes: a
 type says what a value may be, a pin says which value it is.
 """
 
+import math
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import titanfp.fpbench.fpcast as fpc
 
 import fpy2 as fp
 from fpy2 import CppCompiler, FPCoreCompiler, Module
+from fpy2.analysis import FormatInfer
 from fpy2.analysis.digit_bound import Z3Solver, solver_factory
 from fpy2.transform import Specialize
 from fpy2.types import ListType, RealType
@@ -730,3 +732,97 @@ class TestDigitBoundsOnlyWhereACallReadsThem:
 
         l8 = ListType(RealType(fp.FP16), 8)
         assert self._stores(_module((caller, [l8, RealType(fp.FP32)]))) > 0
+
+
+@fp.fpy
+def _leaf(a: fp.Real, b: fp.Real, e: fp.Real):
+    with fp.MPFixedContext(e - 20):
+        r = a + b
+    return r
+
+
+@fp.fpy
+def _mid(a: fp.Real, b: fp.Real, e: fp.Real):
+    return _leaf(a, b, e)
+
+
+@fp.fpy
+def _mid2(a: fp.Real, b: fp.Real, e: fp.Real):
+    return _mid(a, b, e)
+
+
+def _calling(callee: fp.Function) -> fp.Function:
+    @fp.fpy
+    def outer(x: fp.Real, y: fp.Real):
+        with fp.FP32:
+            e = max(fp.logb(x), fp.logb(y))
+        with fp.MPFixedContext(e - 8):
+            a = fp.round(x)
+            b = fp.round(y)
+        s = callee(a, b, e)
+        return s
+    return outer
+
+
+class TestARelationReachesEveryLevel:
+    """What the entry knows of its arguments to a call reaches the callee's
+    callees too: each spec is analyzed under its caller's binding."""
+
+    @staticmethod
+    def _leaf_prec(callee: fp.Function) -> float:
+        """The leaf's `a + b` as the C++ backend analyzes it."""
+        module = fp.Module()
+        module.add(_calling(callee), name='outer', arg_types=[RealType(fp.FP32)] * 2)
+        params: dict = {}
+        specs = CppCompiler().specialize(module, params)
+        (leaf,) = [f for f in specs if f.name.startswith('_leaf')]
+        info = FormatInfer.analyze(
+            leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
+        db = info.digit_bound
+        assert db is not None
+        (b,) = [db.bounds(e) for e in db.by_expr if e.format() == '(a + b)']
+        return math.inf if b is None else b.prec
+
+    def test_one_level(self) -> None:
+        # `a + b` in the entry: 11
+        assert self._leaf_prec(_leaf) <= 11
+
+    @pytest.mark.parametrize('callee', [_mid, _mid2], ids=['two', 'three'])
+    def test_deeper(self, callee: fp.Function) -> None:
+        assert self._leaf_prec(callee) <= 11
+
+
+@fp.fpy
+def _unrelated(x: fp.Real, y: fp.Real, e: fp.Real):
+    return _mid(x, y, e)
+
+
+@fp.fpy
+def _two_paths(x: fp.Real, y: fp.Real, z: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+        f = max(fp.logb(z), fp.logb(z))
+    s = _mid(x, y, e)
+    t = _unrelated(x, y, f)
+    return s + t
+
+
+class TestAnAnalyzedSpecKeepsItsRelations:
+    """`_mid`, reached first with `e` bounding its operands, derives its leaf
+    from that; reached again through `_unrelated`, whose `f` bounds nothing,
+    it cannot serve that call, nor can its leaf."""
+
+    def test_the_other_path_gets_its_own_leaf(self) -> None:
+        module = fp.Module()
+        module.add(_two_paths, name='outer', arg_types=[RealType(fp.FP32)] * 3)
+        params: dict = {}
+        specs = CppCompiler().specialize(module, params)
+        precs = []
+        for leaf in [f for f in specs if f.name.startswith('_leaf')]:
+            info = FormatInfer.analyze(
+                leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
+            assert info.digit_bound is not None
+            (b,) = [info.digit_bound.bounds(e) for e in info.digit_bound.by_expr if e.format() == '(a + b)']
+            precs.append(math.inf if b is None else b.prec)
+        # `2 ** 100 + 2 ** -100` rounded at `2 ** -160` through `_unrelated`
+        assert len(precs) == 2 and max(precs) > 201

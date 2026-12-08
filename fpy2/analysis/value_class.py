@@ -1468,7 +1468,18 @@ class _ValueClassInstance(DefaultVisitor):
         scope = self.ctx_use.use_to_scope.get(e)
         if scope is None or not isinstance(scope.ctx, Context):
             return _TOP
-        return exact if scope.ctx is REAL else representable_classes(scope.ctx)
+        if scope.ctx is REAL:
+            return exact
+        if exact and not exact & (_ZERO | _FINITE):
+            # infinities and NaN round to what the context makes of them, and
+            # one that raises makes nothing
+            out = _BOT
+            for probe in _PROBES:
+                if exact & class_of(probe):
+                    out |= _rounded_class(scope.ctx, probe)
+            if out:
+                return out
+        return representable_classes(scope.ctx)
 
     def _visit_list_ref(self, e: ListRef, ctx: None) -> ValueClass:
         """``xs[i]``: whatever every element of ``xs`` currently is."""
@@ -1646,6 +1657,14 @@ class _ValueClassInstance(DefaultVisitor):
                 if self._one_list(region):
                     self._elt[region] = _BOT
                     self._stored[region] = _BOT
+                self._touch(region)
+        elif isinstance(stmt.expr, ListComp):
+            # every element is the comprehension's body, as with a fill's stores
+            region = self._region_of_def(stmt.target, stmt)
+            cls = self.by_expr.get(stmt.expr.elt)
+            if region is not None and self._one_list(region) and isinstance(cls, ValueClass):
+                self._elt[region] = cls
+                self._stored[region] = cls
                 self._touch(region)
 
     def _seed_params(self, func: FuncDef) -> None:

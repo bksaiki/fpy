@@ -1806,6 +1806,14 @@ def _scaled_fill(xs, ys, s):
 
 
 class TestFiniteSources:
+    def test_a_comprehension_of_literals(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs):
+            ys = [1.5 for x in xs]
+            return ys[0]
+
+        assert _cls(f, 'ys[0]', [_L4]) == FINITE
+
     def test_through_a_join_only_one_side_can_be_finite(self):
         """An overflow lowered to a branch: the other arm is an infinity, so a
         finite join is the product, and its operands are finite."""

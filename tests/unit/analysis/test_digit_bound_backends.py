@@ -30,8 +30,26 @@ def _checks(solver) -> list:
     return made
 
 
+class _Compacting(Z3Solver):
+    """The backend with z3's own default, compacting each model it reads."""
+
+    def _new(self):
+        s = super()._new()
+        s.set('model.compact', True)
+        return s
+
+
 class TestAnswers:
     """The answers, on the shapes the store builds."""
+
+    def test_an_uncompacted_model_answers_alike(self):
+        """`model.compact` is off for speed; the values read are the same."""
+        answers = []
+        for make in (Z3Solver, _Compacting):
+            with solver_factory(make):
+                s, v = TestFusedSum._store(24)
+                answers.append((s.prec(v['lp'], v['n'] + 1), s.prec(v['lc'], v['n'] + 1)))
+        assert answers[0] == answers[1] == (26, 25)
 
     def test_a_guard_binds_only_when_assumed(self):
         s = _store()

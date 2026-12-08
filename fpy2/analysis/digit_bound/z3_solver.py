@@ -57,6 +57,9 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
     def _new(self) -> z3.Solver:
         s = z3.Solver()
         s.set('timeout', self.timeout_ms)
+        # a model is read for a few values, and compacting it first costs more
+        # than it saves; per solver, so no other z3 user's models change
+        s.set('model.compact', False)
         return s
 
     def _encode(self, into: z3.Solver, constraint: Constraint) -> None:

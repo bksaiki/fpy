@@ -34,6 +34,25 @@ class CompareOp(Enum):
             case _:
                 raise RuntimeError('unreachable')
 
+    def negate(self) -> 'CompareOp':
+        """Returns `op` such that `a op b` is `not (a self b)`, for operands
+        that are not NaN: a NaN fails every ordering, and its negation too."""
+        match self:
+            case CompareOp.LT:
+                return CompareOp.GE
+            case CompareOp.LE:
+                return CompareOp.GT
+            case CompareOp.GE:
+                return CompareOp.LT
+            case CompareOp.GT:
+                return CompareOp.LE
+            case CompareOp.EQ:
+                return CompareOp.NE
+            case CompareOp.NE:
+                return CompareOp.EQ
+            case _:
+                raise RuntimeError('unreachable')
+
 
 _symbol_table = {
     CompareOp.LT: '<',

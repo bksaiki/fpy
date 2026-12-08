@@ -91,6 +91,10 @@ class DigitBoundStore:
     _walking: int
     """How many walks are in progress (:meth:`stating`)."""
 
+    _replayed: set[int]
+    """The constraints a replay added (:meth:`instance`), and as `-1 - k`
+    the implications `k`."""
+
     def __init__(self, solver: Solver | None = None) -> None:
         self._solver = solver if solver is not None else default_solver()
         self._constraints = []
@@ -111,6 +115,7 @@ class DigitBoundStore:
         self._naming = {}
         self.spaces = IndexSpaces()
         self._walking = 0
+        self._replayed = set()
 
     def _add(self, c: Constraint) -> None:
         guard = tuple(g for g in c.guard if g not in self._holding)
@@ -147,9 +152,11 @@ class DigitBoundStore:
         aggregate's upper bound is stated only on a copy of its own -- so it
         holds at an index drawn from any subset.  One naming this instance's
         own copies is skipped: it already holds pointwise, and replaying it
-        would copy the copy.  A literal is renamed with its variable -- copied
-        where its literal is met first -- or, where it varies with a class in
-        *moved*, to a fresh one kept in *literals*.  Skipping only weakens.
+        would copy the copy.  So is one a replay added: it already holds at
+        another index, and copying it again grows each replay with every one
+        before it.  A literal is renamed with its variable -- copied where its
+        literal is met first -- or, where it varies with a class in *moved*, to
+        a fresh one kept in *literals*.  Skipping only weakens.
 
         A variable met only through a literal is copied, and its implications
         replayed, but not its constraints: a literal is a free Boolean, which
@@ -200,10 +207,11 @@ class DigitBoundStore:
                 literals[literal] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
             return literals[literal]
 
+        start, rstart = len(self._constraints), len(self._implications)
         while frontier or implied_only:
             v0 = frontier.pop() if frontier else implied_only.pop()
             for i in tuple(self._naming.get(v0, ()) if v0 not in through_literal else ()):
-                if i in done:
+                if i in done or i >= start or i in self._replayed:
                     continue
                 done.add(i)
                 c = self._constraints[i]
@@ -218,13 +226,15 @@ class DigitBoundStore:
                     tuple(t.rename(subst) for t in c.rhs), tuple(map(rename, c.guard)),
                 ))
             for k in tuple(self._imp_naming.get(v0, ())):
-                if -1 - k in done:
+                if -1 - k in done or k >= rstart or -1 - k in self._replayed:
                     continue
                 done.add(-1 - k)
                 premises, b = self._implications[k]
                 if any(self._owner.get(a, (None,))[0] in own for a in (*premises, b)):
                     continue
                 self.imply(map(rename, premises), rename(b))
+        self._replayed.update(range(start, len(self._constraints)))
+        self._replayed.update(-1 - k for k in range(rstart, len(self._implications)))
 
     def literal(self, keys: Iterable[Key] = ()) -> int:
         """A fresh guard literal, for a constraint that holds only where it
@@ -261,6 +271,11 @@ class DigitBoundStore:
         infinity or NaN has `logb` `+inf` (digit-bound.md), so an upper bound on one
         that may be holds only under these."""
         return tuple(self._own_literal(v.index, c > 0) for v, c in t.coeffs)
+
+    def finite(self, t: Term) -> tuple[int, ...]:
+        """The literals saying *t* is finite: :meth:`high` and
+        :meth:`not_neg_inf`."""
+        return (*self.high(t), *self.not_neg_inf(t))
 
     def imply(self, premises: int | Iterable[int], b: int) -> None:
         """Wherever every literal in *premises* holds, *b* does, at the same

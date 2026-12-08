@@ -309,6 +309,35 @@ Obligation: each pass's formats contain every value, so each restated bound
 and fact is true; the meet keeps the passes descending, so every pass is a
 sound place to stop.
 
+## Open question: values across iterations
+
+One set of variables stands for every iteration of a loop, and every
+element of a list, so a constraint over them compares values within one
+iteration.  A fact relating two iterations or elements -- a value carried
+from the iteration before, a list read where another loop wrote it, an
+aggregate over every element -- needs a second set: a copy, which
+duplicates the constraints describing the value at the other index
+(section 6).
+
+That is materialization, as in the summary domains this design follows.
+What differs is that nothing removes a copy: those domains project a
+materialized element away after its use, and joins and fixpoints keep their
+state a fixed size, while this store only grows, solved at query time.  So
+every copy stays, and each costs what it duplicates.  A copy duplicates
+only constraints that describe the program, not ones other copies made --
+duplicating those too made copies grow with every earlier one, exponentially
+in a list written in a nested loop whose values another loop also copies --
+but the store still grows with each copy.  It costs a relation that runs
+through a copy of a copy: an aggregate over a list read as a summary keeps
+its reach but not its grid (`test_a_concatenation_carries_its_operands_reach`).
+
+Alternatively, a fact across iterations can be proved once, as an invariant,
+instead of copied: a monotone carried value is (`_bound_carried`).  If every
+loop-carried fact were, copies would remain only for list reads, which could
+be projected away after use.  Open: which facts the copies give that no
+invariant does, and whether a store of invariants and projected reads keeps
+the precision the copies give.
+
 ## Status
 
 Checked by `tests/unit/analysis/digit_bound_oracle.py`, which runs each program
