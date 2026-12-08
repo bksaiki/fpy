@@ -1561,7 +1561,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
                         store.le(t, src)
                 elif src is not None:
                     ctx = _resolved_ctx(self.fixed, e)
-                    if isinstance(ctx, _FLOAT_CTXS):
+                    if isinstance(ctx, RealContext):
+                        store.le(t, src)    # the identity
+                    elif isinstance(ctx, _FLOAT_CTXS):
                         # a float format keeps the binade, or carries out of it --
                         # a tiny value as far as the least subnormal; an overflow
                         # is an infinity, or the bound, which is smaller
@@ -1725,12 +1727,14 @@ class _DigitBoundInferInstance(DefaultVisitor):
                     self._grid_ge(g, lhs + rhs)
             case Round() | Cast():
                 # a multiple of the quantum it rounded at, and of its operand's:
-                # a value already on the grid rounds to itself.  The operand's
-                # format floor, not its term, which can vary with a list index
+                # a value already on the grid rounds to itself
                 found = self._rounding(e)
                 if found is not None:
                     self._grid_ge(g, found[0] + 1)
                     self._format_bound(g, e.arg, _BoundKind.LOGB_LOWER)
+                lsb = self._lsb_of(e.args[0])
+                if lsb is not None:
+                    self._grid_ge(g, lsb)
                 ctx = _resolved_ctx(self.fixed, e)
                 src = self._msb_of(e.args[0])
                 if found is None and src is not None and isinstance(ctx, _FLOAT_CTXS) \

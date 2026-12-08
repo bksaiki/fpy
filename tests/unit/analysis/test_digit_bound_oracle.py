@@ -1568,6 +1568,42 @@ def _returned_pairs_merged(x: fp.Real, y: fp.Real, c: fp.Real):
     return s
 
 
+@fp.fpy(ctx=fp.REAL)
+def _round_at_constant(xs):
+    # each element on its own grid: index 2's is not the representative's
+    with fp.MPFixedContext(-200, fp.RM.RTZ):
+        r = fp.round(xs[2])
+    return r + xs[0]
+
+
+@fp.fpy(ctx=fp.REAL)
+def _round_at_affine(xs):
+    out = fp.empty(2)
+    for k in range(2):
+        with fp.MPFixedContext(-200, fp.RM.RTZ):
+            out[k] = fp.round(xs[2 * k + 1])
+    return out
+
+
+@fp.fpy(ctx=fp.REAL)
+def _round_in_builder(xs):
+    out = fp.empty(4)
+    for i in range(4):
+        with fp.MPFixedContext(-200, fp.RM.RTZ):
+            out[i] = fp.round(xs[i] * 2)
+    return out[3] + out[0]
+
+
+@fp.fpy(ctx=fp.REAL)
+def _round_refused_index(xs):
+    out = fp.empty(4)
+    for i in range(4):
+        for j in range(4):
+            with fp.MPFixedContext(-200, fp.RM.RTZ):
+                out[i] = fp.round(xs[j])
+    return out
+
+
 @fp.fpy
 def _rounded_again(x: fp.Real, y: fp.Real):
     with fp.FP32:
@@ -1707,6 +1743,10 @@ SHAPES = {
     'returned-pair': (_returned_pair, [*_F32, *_F32]),
     'returned-pair-fst': (_returned_pair_fst, [*_F32, *_F32]),
     'rounded-again': (_rounded_again, [*_F32, *_F32]),
+    'round-at-constant': (_round_at_constant, [L4]),
+    'round-at-affine': (_round_at_affine, [L4]),
+    'round-in-builder': (_round_in_builder, [L4]),
+    'round-refused-index': (_round_refused_index, [L4]),
     'pairs-at-index': (_pairs_at_index, [L4]),
     'returned-pairs-merged': (_returned_pairs_merged, [*_F32, *_F32, *_F32]),
 }
