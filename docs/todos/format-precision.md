@@ -350,6 +350,12 @@ oracle reads finite values only, and the exclusion matters where a caller's
 argument is infinite.  Suites: unit (analysis at 128 oracle seeds,
 transform, strategies, backend) and C++ pass.
 
+Fixed after Phase 10, when the benchmark found every Triton store 5.5 times
+larger (bisected to this phase): `_finite_params` minted terms for every
+parameter before the walk, which the store otherwise mints only for one it
+reads -- a Triton kernel has many it does not.  The rule now attaches where a
+parameter's terms are minted (`_def`), and the stores are `main`'s size.
+
 ### Phase 8 - Tuple fields
 
 Item 8: a tuple-valued definition keeps one `Terms` per field, as a built
@@ -455,6 +461,21 @@ the same with it on and off.  Measure z3 time (checks, model reads) and
 generation back to back with Phase 11, C++ and Triton, models identical.
 
 ### After the last phase
+
+**Measured after Phase 10** (`compile_times.py -j 4`, exported trees back
+to back with `main`; 56 designs each backend compile, the same 2 refused):
+
+| | C++ `main` | C++ branch | Triton `main` | Triton branch |
+|---|---|---|---|---|
+| generation | 81.8 s | 87.2 s (+6.6%) | 151.8 s | 152.8 s (+0.7%) |
+| solver | 19.4 s | 21.2 s (+9.6%) | 21.2 s | 21.8 s (+2.7%) |
+| z3 checks | 7,161 | 7,308 (+2.1%) | 7,757 | 8,222 (+6.0%) |
+| constraints | 121,707 | 131,102 (+7.7%) | 117,126 | 127,535 (+8.9%) |
+| variables | 67,551 | 67,551 | 65,832 | 65,832 |
+
+All 112 models are identical: no gap #375 lists arises in MMA-Sim's
+designs.  An earlier run of the same C++ code measured +4.2% generation and
++2.1% solver, so the C++ differences are within run-to-run noise.
 
 - `digit-bound.md`: section 4's selection rule and monotone carried values, the arm rules,
   finiteness's base cases, tuple fields, a rounding's grid; section "Calls

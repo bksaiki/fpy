@@ -721,8 +721,6 @@ class _DigitBoundInferInstance(DefaultVisitor):
                 for k, key in enumerate(keys):
                     self.store.spaces.unify(self._elements(d, k), key)
         with self.store.stating():
-            if not args:
-                self._finite_params()
             self._unvalued_regions = self._unvalued()    # and which loops build index functions
             self._visit_block(self.func.body, None)
             self._bound_summaries()
@@ -737,27 +735,20 @@ class _DigitBoundInferInstance(DefaultVisitor):
             self.out.refine = self._refine
         return self.out
 
-    def _finite_params(self) -> None:
+    def _finite_param(self, d: Definition, msb: Term) -> None:
         """A parameter format inference proves finite -- every element, for a
         list -- is finite to the store: unlike a fact about a computed value,
         which holds only where it runs, a parameter runs everywhere and is
         computed from nothing here.  Not in a callee's walk, whose parameters
         are its caller's terms."""
-        for arg in self.func.args:
-            if not isinstance(arg.name, NamedId):
-                continue
-            d = self.def_use.find_def_from_site(arg.name, arg)
-            if not isinstance(self._type_of(d), RealType | ListType):
-                continue
-            msb = self._def(d).msb
-            if msb is None:
-                continue
+        if self.params.args or not isinstance(self._type_of(d), RealType | ListType):
+            return
 
-            def finite(guard: tuple[int, ...], msb: Term = msb) -> None:
-                for literal in self.store.high(msb):
-                    self.store.imply(guard, literal)
+        def finite(guard: tuple[int, ...]) -> None:
+            for literal in self.store.high(msb):
+                self.store.imply(guard, literal)
 
-            self._when(((_Fact.FINITE, d),), finite)
+        self._when(((_Fact.FINITE, d),), finite)
 
     def _all_merges(self) -> Iterator[tuple[Term, Term, Term, frozenset[int]]]:
         yield from self._merges
@@ -1098,6 +1089,8 @@ class _DigitBoundInferInstance(DefaultVisitor):
             with self._scoped():
                 self._binders = self._def_binders(d)
                 self._fresh_interval(terms, d, f'd{len(self.out.by_def)}')
+            if isinstance(d.site, Argument) and terms.msb is not None:
+                self._finite_param(d, terms.msb)
         return terms
 
     def _built_of(self, d: Definition) -> Region | None:
