@@ -1569,6 +1569,39 @@ def _returned_pairs_merged(x: fp.Real, y: fp.Real, c: fp.Real):
 
 
 @fp.fpy(ctx=fp.REAL)
+def _nested_write_two_carries(xs, ys):
+    # `l0`, written in a nested loop, is a summary of values read from `ys`;
+    # each carried value below draws copies over `ys` too (generated seed 233)
+    l0 = fp.empty(4)
+    for r in range(4):
+        for i in range(4):
+            l0[i] = xs[i] * ys[r]
+    a = [x * 0 for x in xs]
+    for i in range(4):
+        acc = fp.digits(1, -140, 2)
+        for j in range(4):
+            p = acc
+            a[i] = ys[j] * 2
+            t = a[i]
+            e = fp.logb(t)
+            with fp.MPFixedContext(e - 24, fp.RM.RTZ):
+                r = fp.round(p)
+            acc = t
+    b = [x * 0 for x in xs]
+    for i in range(4):
+        acc2 = fp.digits(1, -140, 2)
+        for j in range(4):
+            p2 = acc2
+            b[i] = ys[j] * 2
+            t2 = b[i]
+            e2 = fp.logb(t2)
+            with fp.MPFixedContext(e2 - 24, fp.RM.RTZ):
+                r2 = fp.round(p2)
+            acc2 = t2
+    return l0
+
+
+@fp.fpy(ctx=fp.REAL)
 def _round_at_constant(xs):
     # each element on its own grid: index 2's is not the representative's
     with fp.MPFixedContext(-200, fp.RM.RTZ):
@@ -1744,6 +1777,7 @@ SHAPES = {
     'returned-pair-fst': (_returned_pair_fst, [*_F32, *_F32]),
     'rounded-again': (_rounded_again, [*_F32, *_F32]),
     'round-at-constant': (_round_at_constant, [L4]),
+    'nested-write-two-carries': (_nested_write_two_carries, [L4, L4]),
     'round-at-affine': (_round_at_affine, [L4]),
     'round-in-builder': (_round_in_builder, [L4]),
     'round-refused-index': (_round_refused_index, [L4]),

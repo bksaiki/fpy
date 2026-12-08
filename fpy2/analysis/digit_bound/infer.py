@@ -1733,7 +1733,10 @@ class _DigitBoundInferInstance(DefaultVisitor):
                     self._grid_ge(g, found[0] + 1)
                     self._format_bound(g, e.arg, _BoundKind.LOGB_LOWER)
                 lsb = self._lsb_of(e.args[0])
-                if lsb is not None:
+                if lsb is not None and not self._varies(lsb):
+                    # not a term varying with a list's index: the grid would
+                    # vary with it too, and an aggregate over the results loses
+                    # the grid they share
                     self._grid_ge(g, lsb)
                 ctx = _resolved_ctx(self.fixed, e)
                 src = self._msb_of(e.args[0])

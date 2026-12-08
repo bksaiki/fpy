@@ -8,7 +8,7 @@ out of the constraints and the store decidable.  What the variables mean is
 """
 
 import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 
 from .backends import default_solver
@@ -91,6 +91,14 @@ class DigitBoundStore:
     _walking: int
     """How many walks are in progress (:meth:`stating`)."""
 
+    _replayed: set[int]
+    """The constraints a replay added (:meth:`instance`)."""
+
+    _replayed_rules: set[int]
+    """The implications a replay added."""
+
+    _replaying: bool
+
     def __init__(self, solver: Solver | None = None) -> None:
         self._solver = solver if solver is not None else default_solver()
         self._constraints = []
@@ -111,12 +119,17 @@ class DigitBoundStore:
         self._naming = {}
         self.spaces = IndexSpaces()
         self._walking = 0
+        self._replayed = set()
+        self._replayed_rules = set()
+        self._replaying = False
 
     def _add(self, c: Constraint) -> None:
         guard = tuple(g for g in c.guard if g not in self._holding)
         if guard != c.guard:
             c = Constraint(c.op, c.lhs, c.rhs, guard)
         self._constraints.append(c)
+        if self._replaying:
+            self._replayed.add(len(self._constraints) - 1)
         for t in (c.lhs, *c.rhs):
             for v, _ in t.coeffs:
                 self._naming.setdefault(v.index, []).append(len(self._constraints) - 1)
@@ -147,7 +160,10 @@ class DigitBoundStore:
         aggregate's upper bound is stated only on a copy of its own -- so it
         holds at an index drawn from any subset.  One naming this instance's
         own copies is skipped: it already holds pointwise, and replaying it
-        would copy the copy.  A literal is renamed with its variable -- copied
+        would copy the copy.  So is one a replay added: it is a constraint
+        already stated, at another index, and replaying it again would make
+        each replay grow with every one before it -- exponentially in the
+        copies a list written in a nested loop draws.  A literal is renamed with its variable -- copied
         where its literal is met first -- or, where it varies with a class in
         *moved*, to a fresh one kept in *literals*.  Skipping only weakens.
 
@@ -200,10 +216,22 @@ class DigitBoundStore:
                 literals[literal] = self.literal(k for k in keys if self.spaces.find(k) not in moved)
             return literals[literal]
 
+        saved, self._replaying = self._replaying, True
+        try:
+            self._replay(frontier, implied_only, own, done, through_literal, subst, moves, copy, rename)
+        finally:
+            self._replaying = saved
+
+    def _replay(
+        self, frontier: list[int], implied_only: list[int], own: set[int], done: set[int],
+        through_literal: set[int], subst: dict[int, Term],
+        moves: Callable[[int], bool], copy: Callable[..., None], rename: Callable[[int], int],
+    ) -> None:
+        """:meth:`instance`'s worklist."""
         while frontier or implied_only:
             v0 = frontier.pop() if frontier else implied_only.pop()
             for i in tuple(self._naming.get(v0, ()) if v0 not in through_literal else ()):
-                if i in done:
+                if i in done or i in self._replayed:
                     continue
                 done.add(i)
                 c = self._constraints[i]
@@ -218,7 +246,7 @@ class DigitBoundStore:
                     tuple(t.rename(subst) for t in c.rhs), tuple(map(rename, c.guard)),
                 ))
             for k in tuple(self._imp_naming.get(v0, ())):
-                if -1 - k in done:
+                if -1 - k in done or k in self._replayed_rules:
                     continue
                 done.add(-1 - k)
                 premises, b = self._implications[k]
@@ -276,6 +304,8 @@ class DigitBoundStore:
         self._rules.add(rule)
         k = len(self._implications)
         self._implications.append(rule)
+        if self._replaying:
+            self._replayed_rules.add(k)
         for a in ps:
             self._premised.setdefault(a, []).append(k)
         for literal in (*ps, b):

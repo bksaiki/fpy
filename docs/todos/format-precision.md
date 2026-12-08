@@ -467,6 +467,16 @@ At 256 seeds the oracle needs memory: with `-n 8` the two seeds exhausted
 WSL's 7 GB.  Run it capped, a process at a time per seed (`ulimit -v`,
 two workers).
 
+Fixed after Phase 12, when the full suites ran (the crash had cut them
+short): an operand term varying with a list's index -- `round(z)` over
+`zs` -- made the grid vary with it (`_grid_ge`), and a `sum` over the
+results lost the grid they share: `TestPartialFramesBoundAFilledList`'s sum
+went from 13 digits to 43.  So the original caution was right about
+precision, if not soundness.  The term is used only where it varies with
+nothing (`_varies`), which keeps both probes; `test_an_unrelated_position_
+stays_unbounded` now finds `x`'s own 24 digits, and asserts that, not the
+top.  The two probe tests had kept their xfail marks.
+
 ### Phase 12 - Faster model extraction
 
 Not a precision gap: the closed-source report on v0.3.1 put 40% of
@@ -511,6 +521,31 @@ Then fix it in the store, or record why a program of that shape is
 inherently that large.  Test: the reduced program as an oracle shape, its
 variable count asserted near its size, and seeds 209 and 233 under the
 memory cap.  `TESTS`, and the oracle at 256 seeds, capped.
+
+**Done.**  The construct: a list written in place in a nested loop (`for r:
+for i: l0[i] = xs[i] * ys[r]`), which makes it a region summary of values
+read from `ys`, beside loops that draw copies over `ys` too.  Each copy
+duplicated every constraint naming what it renamed -- the ones earlier copies
+had made included -- so seed 233's eight copies duplicated 345, 557, 945,
+... 19,648 constraints, each about twice the last.  Alone each part is
+small (76, 65, 164 variables); with `l0` built by one loop instead, 235.
+Scaled, the nested `l0` with 1, 2, 3 carried blocks: 31,800 variables, then
+out of memory; without it, 200, 424, 704, 1,040.
+
+The fix (`store.instance`): a copy does not duplicate a constraint another
+copy made.  Sound -- leaving a constraint out only weakens.  A narrower rule
+(duplicate one when every copy variable in it is renamed too) kept more but
+not the blowup: a copy's variables share what they copy's index spaces, so
+the store cannot tell a chain of copies from a mixture.  The 1-3 blocks:
+168, 327, 514 variables.  Precision: MMA-Sim's 112 models are identical,
+and against `main` its stores are a quarter smaller (constraints -24% C++,
+-27% Triton) and the solver a fifth faster (-19%, -26%).  One relation is
+lost, one that runs through a copy of a copy:
+`test_a_concatenation_carries_its_operands_reach`'s sum, 13 digits to 43,
+keeping its reach; it asserts that now, and `digit-bound.md`'s open question
+records it.  `TestACopyDoesNotDuplicateADuplicate` holds the reduced program
+under 1,000 variables (without the fix it exhausts 3 GB), and it is an
+oracle shape.
 
 ### After the last phase
 

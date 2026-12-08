@@ -38,6 +38,7 @@ from .test_digit_bound_oracle import (
     _arm_inf_same,
     _carried,
     _counter,
+    _nested_write_two_carries,
     _either_way,
     _destructured,
     _finite_sources,
@@ -1641,10 +1642,22 @@ class TestTupleFieldsKeepTheirRelations:
 class TestARoundingKeepsItsOperandsDigits:
     """Rounding a value already on a grid keeps it there."""
 
-    @pytest.mark.xfail(strict=True, reason="#375: a rounding takes its operand's format floor")
     @pytest.mark.parametrize('text, bound', [
         ('fp.round(a)', 11),          # `a * 1` in its place: 11
         ('fp.round((a + b))', 10),    # `a + b` under REAL: 10
     ], ids=['fixed', 'real'])
     def test_a_rounding(self, text: str, bound: int) -> None:
         assert _prec(_product(_rounded_again, [_F32, _F32]), text) <= bound
+
+
+class TestACopyDoesNotDuplicateADuplicate:
+    """A copy duplicates the constraints describing the program, not the ones
+    other copies made: those would make each copy grow with every one before
+    it, exponentially in the copies a list written in a nested loop draws."""
+
+    def test_the_store_stays_the_program_s_size(self) -> None:
+        with solver_factory(Z3Solver) as solvers:
+            _product(_nested_write_two_carries, [_L4, _L4])
+        # duplicating duplicates, this exhausted 2.5 GB
+        assert sum(s.stats.variables for s in solvers) < 1000
+

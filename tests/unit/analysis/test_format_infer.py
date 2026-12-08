@@ -2324,7 +2324,8 @@ class TestSelfAnchoredRounding:
 
     def test_an_unrelated_position_stays_unbounded(self):
         """The counterweight: without the `logb` tie there is nothing to
-        cancel, and the answer is the one this analysis always gave."""
+        cancel, so nothing places the result's digits -- only `x`'s own: a
+        truncation keeps at most its 24, down to its finest."""
         from fpy2.ast.fpyast import Round
         from fpy2.transform import Monomorphize
 
@@ -2338,7 +2339,8 @@ class TestSelfAnchoredRounding:
         )
         info = FormatInfer.analyze(mono, use_digit_bounds=True)
         bound = next(b for e, b in info.by_expr.items() if isinstance(e, Round))
-        assert bound == REAL_FORMAT
+        af = AbstractFormat.from_format(bound)
+        assert (af.prec, af.exp) == (24, -149)
 
 
 class TestElementWiseFrames:
@@ -4007,8 +4009,12 @@ class TestPartialFramesBoundAFilledList:
 
     def test_a_concatenation_carries_its_operands_reach(self):
         """`zs` holds `xs` twice, so a rounding ten binades below the widest
-        element leaves ten digits.  Only the relation says so -- the absolute
-        positions alone leave room for 52."""
+        element leaves ten digits, and the sum of eight, thirteen.  That
+        relation runs through a copy of a copy -- the sum's worst element is
+        read through `zs`'s summary -- which the store does not make
+        (digit-bound.md, "Open question: values across iterations").  So the
+        sum keeps its reach, eight times the largest term, but not its
+        digits: FP16's finest stays its last."""
 
         @fp.fpy(ctx=fp.REAL)
         def f(xs):
@@ -4025,8 +4031,8 @@ class TestPartialFramesBoundAFilledList:
 
         g = monomorphize(f, args=[ListType(RealType(fp.FP16), 4)])
         fmt = _fmt_of(FormatInfer.analyze(g.ast, use_digit_bounds=True), 'sum(ts)')
-        # ten digits per term, and eight of them reach three binades higher
-        assert fmt.pmax == 13
+        af = AbstractFormat.from_format(fmt)
+        assert (af.exp, float(af.pos_bound)) == (-24, 8 * 65472)
 
 
 class TestAZeroGuardDischargesABranch:
