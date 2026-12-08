@@ -1968,6 +1968,9 @@ class _FormatInferInstance(Visitor):
     _range_set_threshold: int
     _set_format_threshold: int
     _widen: bool
+    """Past a loop's iteration limit: a store through an alias widens what it
+    inserts (:meth:`_record_region_insert`), the one loop-carried state no
+    phi holds."""
 
     def __init__(
         self,
@@ -2248,8 +2251,7 @@ class _FormatInferInstance(Visitor):
         return self._at_least(self.def_use.find_def_from_use(v), math.floor(c))
 
     def _join(self, s1: FormatBound, s2: FormatBound) -> FormatBound:
-        """Join two formats, respecting the visitor's current widen state."""
-        return self._cap_set(_join_bounds(s1, s2, widen=self._widen))
+        return self._cap_set(_join_bounds(s1, s2))
 
     def _cap_set(self, fmt: FormatBound) -> FormatBound:
         """Collapse an over-large :class:`SetFormat` to its covering
@@ -2453,13 +2455,6 @@ class _FormatInferInstance(Visitor):
             return None
         resolved = self._resolve_active_ctx(e)
         if resolved is None:
-            return None
-        # Under loop-fixpoint widening, bail to the scope format via
-        # :meth:`_op_bound`: both branches below grow the inferred format
-        # every iteration as the unrounded chain grows, so neither
-        # converges.  Same intent as the widen-to-REAL branches in
-        # :func:`_join_bounds`.
-        if self._widen:
             return None
         if resolved is REAL:
             return exact if isinstance(exact, SetFormat) else exact.format()
@@ -3194,9 +3189,7 @@ class _FormatInferInstance(Visitor):
         for s in stmt.indices:
             self._visit_expr(s, ctx)
         insert_fmt = self._visit_expr(stmt.expr, ctx)
-        new_fmt = _set_widen(
-            value_fmt, (ELTS,) * len(stmt.indices), insert_fmt, widen=self._widen
-        )
+        new_fmt = _set_widen(value_fmt, (ELTS,) * len(stmt.indices), insert_fmt)
         d_def = self.def_use.find_def_from_site(stmt.var, stmt)
         self._set_def_bound(d_def, new_fmt)
         self._record_region_insert(
@@ -3252,12 +3245,45 @@ class _FormatInferInstance(Visitor):
             self._visit_block(stmt.iff, ctx)
         self._join_phis(self.def_use.phis[stmt])
 
-    def _join_phis(self, phis: Iterable[PhiDef]) -> None:
-        """Join each phi's two incoming definitions into it."""
+    def _incoming(self, phi: PhiDef) -> FormatBound:
+        """The join of *phi*'s two incoming definitions."""
+        lhs = self._bound_of_def(self.def_use.defs[phi.lhs])
+        rhs = self._bound_of_def(self.def_use.defs[phi.rhs])
+        return self._join(lhs, rhs)
+
+    def _join_phis(self, phis: Iterable[PhiDef], widen: bool = False) -> None:
+        """Join each phi's two incoming definitions into it.  With *widen*,
+        a phi whose bound that changes jumps to the top instead (the widening
+        operator, one phi at a time): one that holds keeps its bound."""
         for phi in phis:
-            lhs = self._bound_of_def(self.def_use.defs[phi.lhs])
-            rhs = self._bound_of_def(self.def_use.defs[phi.rhs])
-            self._set_def_bound(phi, self._join(lhs, rhs))
+            fmt = self._incoming(phi)
+            if widen:
+                fmt = _join_bounds(self.by_def[phi], fmt, widen=True)
+            self._set_def_bound(phi, fmt)
+
+    def _narrow(self, phis: list[PhiDef], run_body: Callable[[], None]) -> None:
+        """Narrow widened *phis* (Cousot and Cousot): widening jumps to the
+        top, and a body that rounds brings it back -- `x += 1` under
+        `INTEGER` is `INTEGER`'s.  A step is kept only where it lies inside
+        the bound it ran on, which is then a post-fixpoint, so sound; at most
+        `_loop_iter_limit` steps."""
+        checked = [self.by_def[phi] for phi in phis]
+        for _ in range(self._loop_iter_limit):
+            run_body()
+            narrowed = [self._incoming(phi) for phi in phis]
+            if narrowed == checked or not all(
+                _join_bounds(n, c) == c for n, c in zip(narrowed, checked, strict=True)
+            ):
+                break
+            for phi, fmt in zip(phis, narrowed, strict=True):
+                self._set_def_bound(phi, fmt)
+            run_body()
+            if not all(_join_bounds(self._incoming(phi), fmt) == fmt
+                       for phi, fmt in zip(phis, narrowed, strict=True)):
+                break
+            checked = narrowed
+        for phi, fmt in zip(phis, checked, strict=True):
+            self._set_def_bound(phi, fmt)
 
     def _fixpoint(self, phis: Iterable[PhiDef], run_body: Callable[[], None]) -> None:
         """
@@ -3265,12 +3291,13 @@ class _FormatInferInstance(Visitor):
 
         Initialises each phi from its pre-loop (lhs) definition, then
         repeatedly runs *run_body* and joins the post-body (rhs) into each
-        phi.  After ``_loop_iter_limit`` iterations without convergence,
-        switches joins to widen-mode (``self._widen = True``) to force
-        termination on infinite-height AbstractFormat chains (e.g., from
-        exact arithmetic in the body).  Save/restore semantics mean an
-        outer loop already in widen-mode propagates that into nested
-        iterations.
+        phi.  After ``_loop_iter_limit`` iterations without convergence, a
+        phi that still changes widens to the top, which forces termination on
+        infinite-height AbstractFormat chains (e.g., from exact arithmetic in
+        the body): each step past the limit widens another phi or is the
+        last.  One that holds keeps its bound, and the body is evaluated
+        precisely throughout.  The store record, which no phi holds, widens
+        past the limit too, and an outer loop's widening reaches it.
         """
         phis = list(phis)
         for phi in phis:
@@ -3278,23 +3305,19 @@ class _FormatInferInstance(Visitor):
         saved_widen = self._widen
         iter_count = 0
         while True:
-            self._widen = saved_widen or iter_count >= self._loop_iter_limit
-            if not self._step(phis, run_body):
+            past = iter_count >= self._loop_iter_limit
+            self._widen = saved_widen or past
+            if not self._step(phis, run_body, widen=past):
                 break
             iter_count += 1
         self._widen = saved_widen
 
-        # Widening is only a device to converge the phi fixpoint.  If it had
-        # to engage (the loop hit the iteration limit), the body's recorded
-        # ``by_expr`` came from a *widened* pass, which collapses every
-        # rounding/exact chain — including loop-invariant ones that don't
-        # depend on a widened phi — to the scope format.  Re-run the body
-        # once with widening off, using the now-fixed phi bounds: a single
-        # pass terminates (the phis are constants) and records precise
-        # formats for everything that isn't genuinely tied to a widened phi.
-        # (Skip when an outer loop is still widening — it wants the coarse
-        # bounds.)
+        # Narrow what widening overshot, then record the body once more under
+        # the phis kept; the last widened pass also read stores through
+        # aliases widened.  (Skip when an outer loop is still widening -- it
+        # wants the coarse bounds.)
         if not saved_widen and iter_count >= self._loop_iter_limit:
+            self._narrow(phis, run_body)
             run_body()
 
     def _unroll(
@@ -3335,14 +3358,15 @@ class _FormatInferInstance(Visitor):
             if not self._step(phis, run_body):
                 break
 
-    def _step(self, phis: list[PhiDef], run_body: Callable[[], None]) -> bool:
-        """Run the body once and join each phi's back edge into it; whether
-        anything the next iteration reads changed: a phi, or the store record
-        (:meth:`_record_region_insert`), which widens other defs."""
+    def _step(self, phis: list[PhiDef], run_body: Callable[[], None], widen: bool = False) -> bool:
+        """Run the body once and join each phi's back edge into it, widening
+        with *widen*; whether anything the next iteration reads changed: a
+        phi, or the store record (:meth:`_record_region_insert`), which
+        widens other defs."""
         prev = [self.by_def[phi] for phi in phis]
         inserts = self._insert_count()
         run_body()
-        self._join_phis(phis)
+        self._join_phis(phis, widen)
         return (self._insert_count() != inserts
                 or any(self.by_def[phi] != p for phi, p in zip(phis, prev)))
 

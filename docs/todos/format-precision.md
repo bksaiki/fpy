@@ -320,6 +320,20 @@ stays.  `TESTS`, and the oracle at 256 seeds:
     DIGIT_BOUND_SEEDS=256 .venv/bin/python -m pytest -n 8 \
         tests/unit/analysis/test_digit_bound_oracle.py
 
+### Phase 12 - Faster model extraction
+
+Not a precision gap: the closed-source report on v0.3.1 put 40% of
+compilation in reading values out of z3 models (333.7 s of 831 s), and the
+digit-bound branch measured that cost in `Z3_solver_get_model` (~20 ms a
+read), down to ~15 ms with `model.compact` off.  Turn it off for the
+digit-bound solver (`digit_bound/z3_solver.py`).  Compaction only shrinks
+the model's interpretation; the values read are the same, so models and
+answers must not change.
+
+See Open items: the parameter is process-wide.  Test: a store query answers
+the same with it on and off.  Measure z3 time (checks, model reads) and
+generation back to back with Phase 11, C++ and Triton, models identical.
+
 ### After the last phase
 
 - `digit-bound.md`: section 4's selection rule and monotone carried values, the arm rules,
@@ -348,6 +362,14 @@ for every expression is the general fix and may cost solver queries on
 every value; reading them only where the format is wider than the store's
 bound needs that bound first.  Provisional: measure the query cost in
 Phase 9 before deciding; until then item 7's test asserts the store's bound.
+
+### Can `model.compact` be turned off for the digit-bound solver alone?
+
+`z3.set_param('model.compact', False)` changes every z3 solver in the
+process, including a user's own.  A per-solver parameter
+(`solver.set(...)`), if z3 honors it for model construction, touches nothing
+else.  Provisional: per-solver if it measures the same; otherwise set it
+around the store's queries and restore it, never left on for the process.
 
 ### Should a read of a region summary have a value?
 

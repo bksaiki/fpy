@@ -464,22 +464,11 @@ class TestFormatInfer:
             f"expected REAL_FORMAT among y bounds with limit=0, got {y_bounds}"
         )
 
-    def test_nested_loop_widen_propagates_inward(self):
+    def test_nested_loop_widens_only_what_grows(self):
         """
-        When an outer loop's fixpoint enters widen-mode (its iteration
-        count crosses ``loop_iter_limit``), the inner loop's joins also
-        widen — the ``saved_widen or iter >= limit`` plumbing in
-        ``_iterate_to_fixpoint`` must propagate the outer state through
-        nested ``while``/``for``.
-
-        The probe: an outer ``while`` whose body diverges (``x = x + x``
-        under REAL starting from a non-zero constant) and contains an
-        inner ``while`` whose body merges two distinct constants that
-        would normally produce a stable ``SetFormat``.  With a small
-        outer limit, the outer enters widen-mode quickly; because that
-        state propagates inward, the inner loop's phi must also widen
-        to ``REAL_FORMAT`` rather than settling on the precise
-        ``SetFormat`` join.
+        Widening is per phi: an outer ``while`` whose ``x = x + x`` diverges
+        widens ``x``, but the inner loop's ``z``, which merges two constants
+        and holds after one step, keeps its set.
         """
         @fp.fpy
         def f(n: fp.Real, m: fp.Real, c: bool) -> fp.Real:
@@ -498,16 +487,19 @@ class TestFormatInfer:
                             z = fp.round(2)
             return x + z
 
-        # outer limit small → outer widens, propagates to inner.
         info = FormatInfer.analyze(f.ast, loop_iter_limit=2)
         z_bounds = [b for d, b in info.by_def.items() if d.name.base == 'z']
-        # The inner loop's z-phi (which merges FP32 and FP64) must reach
-        # REAL_FORMAT once the outer loop's widen state propagates in.
-        assert REAL_FORMAT in z_bounds, (
-            f"expected outer widen-mode to propagate into inner loop, got {z_bounds}"
-        )
+        assert REAL_FORMAT not in z_bounds, z_bounds
         x_bounds = [b for d, b in info.by_def.items() if d.name.base == 'x']
         assert REAL_FORMAT in x_bounds
+
+    @pytest.mark.parametrize('f', ['_max_const_beside_counter', '_max_logb_beside_counter'])
+    def test_a_counter_does_not_widen_what_holds(self, f: str):
+        """A counter grows until the limit; a running `max` beside it holds."""
+        g = globals()[f]
+        info = FormatInfer.analyze(monomorphize(g, args=[ListType(RealType(fp.FP32), 4)]).ast)
+        e_bounds = [b for d, b in info.by_def.items() if d.name.base == 'e']
+        assert REAL_FORMAT not in e_bounds, e_bounds
 
     # ------------------------------------------------------------------
     # Bounded-iteration mode for for-loops with statically known length
@@ -4831,6 +4823,28 @@ def test_the_returned_format_holds_a_run(fn, arg_types, args, digit_bounds):
     v = fn(*args)
     for x in (v if isinstance(v, list) else [v]):
         assert (fmt.elt if isinstance(fmt, ListFormat) else fmt).representable_in(x), (fmt, x)
+
+
+@fp.fpy
+def _max_const_beside_counter(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        i = 1
+        while i < len(xs):
+            e = max(e, 3)
+            i += 1
+    return e
+
+
+@fp.fpy
+def _max_logb_beside_counter(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        i = 1
+        while i < len(xs):
+            e = max(e, fp.logb(xs[i]))
+            i += 1
+    return e
 
 
 @fp.fpy

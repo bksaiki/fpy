@@ -1552,7 +1552,6 @@ class TestAMonotoneCarriedValue:
         # `min([logb(x) for x in xs])` in its place: 10
         assert _prec(_product(_running_min, [_L4]), 'fp.round(m)') <= 10
 
-    @pytest.mark.xfail(strict=True, reason="#375: a while loop's counter widens every value it carries")
     def test_a_while_loop(self) -> None:
         """No copy moves a `while`'s iterations, but the bound holds of each."""
         info = _product(_running_max_while, [_L4])
