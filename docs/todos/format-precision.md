@@ -1,0 +1,285 @@
+# Format precision: closing the gaps of issue #375
+
+Implementation plan.  Each item of #375 was reproduced by a probe; what
+follows is the phase breakdown, one phase per commit.  Every item and both
+gaps found along the way are fixed; where a fix's design is not settled, the
+question is under Open items, not decided in a phase.
+
+## Working policy
+
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full suites run once,
+  after the last phase.  `pytest -n 8`, never `-n auto`.
+- **Comments stay succinct.**  Process notes belong here, not in source.
+- **Design docs are synced after the last phase**; each phase records its
+  decisions here.
+- **Design docs stay succinct**: only what a reader needs to understand the
+  current implementation, without process notes.
+- **Keep this plan in sync**: a changed decision updates every section it
+  touches, not just the phase's notes.
+
+## Context
+
+Format inference (`analysis/format_infer/analysis.py`) bounds each value's
+format; the digit-bound store (`analysis/digit_bound/`, design in
+`digit-bound.md`) bounds relations between exponents, and the two run as a
+reduced product.  #375 lists ten places where they lose precision.  Probing
+each (FP32 operands unless noted; "digits" is the store's precision bound):
+
+| # | item | where it is lost | probe |
+|---|---|---|---|
+| 1 | min/max bounded on both sides | store | `max(a, b)` of two 9-digit values at one position: 278 digits (`a + b`: 11).  An integer `max` is stated `>=` each operand, never `<=` their max. |
+| 2 | a running max/min bounds every iteration | store | `e = max(e, logb(x))` over `xs`, then `MPFixedContext(e - 8)`: open (`max([logb(x) for x in xs])`: 9 digits).  `for`, `while`, and `min` alike. |
+| 3 | an arm leaving a value non-finite is ruled out where it is finite | store; format | `if c: d = inf` else `d = e`, then `with MPFixedContext(d - 30)`: open (both arms `d = e`: bounded).  `fp.inf()` under FP32 is all of FP32, not `{+inf}`. |
+| 4 | `abs(x) >= c` on an arm bounds `logb(x)` below | store | format gives `logb(x)` [0, 127] on the arm; the store bounds `msb(x)` only through an explicit `logb(x)`: two FP16 roundings there sum to 41 digits, 27 with the bound.  `abs(x) < 1` gives `logb(x) <= 0`, not `-1`. |
+| 5 | finiteness follows the operands | store; value classes | no `high(msb)` literal holds for a finite-typed parameter, a literal, a merge, a loop-built list's read.  Value classes: a comprehension's elements are `TOP` (`[1.5 for x in xs]`). |
+| 6 | `x + z` is `x` where `z` is only zeros or NaN | format | `z` in `{+0}`: FP16's shape kept.  `{-0}`, `{+0, -0}`, `{+0, -0, NaN}`: widened to fixed point over FP16's whole range. |
+| 7 | `2**k * round(2**-k * x)` stays in x's range | format; store | `x` FP16 (65504): format `+-491520`; store `mag = 18`, two binades past `x`'s: the FP32 product is exact but is assumed to carry. |
+| 8 | tuple fields keep their relations | store | `a + b`: 10 digits; after `u, v = (a, b)` or `u, v = [(a, b)][0]`: 279.  `for q, k in pairs: q * 2**-k`: 554 (an exact shift of 9 digits).  A callee returning `(a, b)`: `u + v` and `fst(p) + snd(p)` both 279. |
+| 9 | a zero-only format is `{0}`; its `logb` is `-inf` | format | `logb` of `{+0, -0}` or of an `MPBFixedFormat[0, 0]`: all of FP32.  `x + z`, `z` the `[0, 0]` format: as item 6. |
+| 10 | relations reach callees more than one level down | `Specialize` | replayed as the C++ backend does: `outer -> leaf`: 11 digits; `outer -> mid -> leaf`: open. |
+
+Two more, found probing:
+
+| | gap | probe |
+|---|---|---|
+| A | an explicit `round(v)` keeps `v`'s format floor, not its digit bound | `round(a)` at `e - 20`, `a` 9 digits at `e - 8`: 22 digits.  Under `REAL`, `round(a + b)`: 279 (`a + b`: 10). |
+| B | a rounding that can only give zero is not `{0}` | an FP16 value truncated (`RTZ`) at a `2**17` grid: `+-16.7M`. |
+
+Already right, and so not in this plan: format inference clamps `min`/`max`
+on both sides (`exact_select`: with finite operands, `max(x, y) >= -8` where
+`x >= -8`); a relation reaches three levels into format inference's own
+per-call analyses; finiteness follows the operands in format inference.
+
+## Decisions
+
+- **The probes become the regression net first**, as strict xfails, so each
+  phase turns its own green and nothing else.
+- **Every new store rule gets an oracle shape** in
+  `test_digit_bound_oracle.py`, which runs the program on adversarial inputs
+  and holds every value against the store: a rule that is too strong fails
+  there, not in a model.
+- **Zeros are one case in format inference.**  A format holding only zeros,
+  with or without NaN, is the set of those values; the arithmetic that
+  special-cases `{+0}` (`exact_binop`'s `_is_zero_set`) takes any such set,
+  under IEEE's signed-zero rules: `x + (-0)` is `x`, `x + (+0)` is `x` but
+  `-0` gives `+0`, NaN joins as NaN.  `logb` of a zero is `-inf`.
+- **A selection is one of its operands**: its grid is at least the least
+  operand grid (the rule `IfExpr` has), and an integer `max` is at most the
+  greatest operand as well as at least each (`le_max`; dually `min`).
+- **A carried value the body never decreases bounds its exit from below by
+  every iteration's.**  The store models a loop as one generic iteration,
+  so the selection rule alone gives the exit only the last iteration's
+  operand; reaching every iteration takes induction, which is monotonicity:
+  where the store proves `body >= phi` (one query), the exit is at least the
+  body's value, as a summary over the loop's binder -- every iteration's
+  (digit-bound.md, "Pointwise and summary") -- and so at least whatever the
+  body is at least there.  Dually a body that never increases.  This covers
+  `max(e, v)`, a `max` under a branch, and a counter, with no pattern.
+- **An arm that makes a value non-finite is untaken where it is finite**:
+  where format inference proves an arm's definition of `d` has no finite
+  value, `high` of `d`'s phi leaves the other arm alone for every phi of the
+  branch -- the `_untaken` the store already applies to an arm reached only
+  where `d` is non-finite (`_arm_non_finite`).
+- **`Specialize` analyzes a spec under its caller's binding**
+  (`digit_bound_params=params_for[key]`), so the params it records for its
+  own calls carry the relation one level further, and by induction every
+  level.
+
+## Phases
+
+`TESTS`:
+
+    .venv/bin/python -m pytest -n 8 tests/unit/analysis/test_format_infer.py \
+        tests/unit/analysis/test_digit_bound.py tests/unit/analysis/test_digit_bound_oracle.py \
+        tests/unit/analysis/test_value_class.py
+
+### Phase 1 - The probes as tests
+
+One test per row above, beside the tests of the analysis it is about, each
+asserting the bound the fix should give, `xfail(strict=True)` naming #375.
+Store items assert on `DigitBoundAnalysis.bounds`; format items on
+`FormatAnalysis.by_def`; item 10 on a spec's bounds replayed as
+`CppCompiler._analyze_all` does.  Each store program also joins `SHAPES` in
+`test_digit_bound_oracle.py`, which must pass now: the store is sound on
+them today, and a later phase must keep it so.
+
+Separate because every later phase is measured against it.  `TESTS`, and
+`tests/unit/transform/test_specialize.py`.
+
+**Done.**  Where each went:
+
+| file | tests |
+|---|---|
+| `test_digit_bound.py` (programs in `test_digit_bound_oracle.py`, which it already imports from) | items 1, 2, 3 (both arms), 4 (store), 5 (store), 7, 8, A |
+| `test_format_infer.py` | items 6, 9, B, `inf()` (3), 4's `abs(x) < 1` (in `TestMagnitudeRefinement`) |
+| `test_value_class.py` | 5's comprehension (in `TestFiniteSources`) |
+| `tests/unit/transform/test_specialize.py` | 10, with the one-level chain as a passing control |
+
+Each bound is what a straight-line equivalent reaches today: `a + b` in
+place of `max(a, b)` (11), `max([...])` in place of a running max (9), the
+kept arm alone (11), `a * 1` in place of `round(a)` (11).  Every xfail was
+run with `--runxfail` to check it fails on its assertion.  Sixteen store
+programs joined `SHAPES`, and the oracle passes on all of them.
+
+- The finite-typed parameter is FP4 (`MX_E2M1`), not fixed point: the
+  oracle draws inputs through `Format.zero()`, which only float formats have.
+- The call chain is no oracle shape: the oracle analyzes callees inline, so
+  it never reaches `Specialize`; Phase 9's soundness is the C++ suite's.
+- Item 5: no program was found where a missing literal costs a bound -- a
+  parameter's or constant's bound is absolute, and a query's own `high`
+  reaches the values it reads.  Phase 6's test asserts the literals.
+
+### Phase 2 - Zeros in format inference
+
+Items 6, 9 and B, and `fp.inf()` from item 3, all in
+`format_infer/analysis.py`:
+
+- a helper turning a format that holds only zeros (and NaN) into its
+  `SetFormat`, applied where a format enters arithmetic (`to_abstract`'s
+  callers in `exact_binop`/`exact_unop`/`exact_logb`);
+- `_is_zero_set` and `exact_binop`'s add/sub cases over every zero set, with
+  the signed-zero rules above;
+- `exact_logb` of a zero set: `{-inf}`;
+- a rounding whose operand's magnitude is below half a quantum (to nearest)
+  or below one (toward zero) gives the zero set (B);
+- `_visit_nullaryop`: `inf()`/`nan()` under a context that represents them
+  give `{+inf}`/`{nan}`, as under `REAL` today.
+
+Separate: format inference only, and the store's zero-arm rules
+(`NO_DIGITS`) read these formats -- later phases build on them.  `TESTS`.
+
+### Phase 3 - Selections in the store
+
+Item 1, in `digit_bound/infer.py`: `_emit_grid` takes `Min`/`Max` with
+`IfExpr`; `_value_uncached`'s selection case adds `le_max` (for `max`) or
+`ge_min` (for `min`) beside the per-operand bounds.  Phase 1's oracle
+shapes (`selections`, `int-max`) cover it.  `TESTS`.
+
+### Phase 4 - Monotone carried values
+
+Item 2.  In `_visit_for` and `_visit_while`, for each carried scalar phi:
+ask the store whether the body's term minus the phi's is at least zero
+(`store.maximum` of `phi - body`, in each channel the phi has: `value`,
+`msb`, `lsb`); where it is, state the exit term at least the body's
+representative (at most, for a body that never increases).  The query runs
+after the body is walked, so it sees the body's own constraints.  Tests:
+the running `max` and `min` probes in `for` and `while`, a `max` under a
+one-armed `if`, and a counter; oracle shapes for each, and one whose body
+can decrease, which must state nothing.  Depends on Phase 3: the body's
+`max(phi, v) >= phi` is that phase's rule.  `TESTS`.
+
+### Phase 5 - What an arm proves
+
+Items 3 and 4, in `_visit_branches` and the arm literals:
+
+- an arm whose definition of `d` has `NO_FINITE` is untaken under `high`
+  of `d`'s phi, for every phi of the branch (`_when` on the fact, as
+  `kept_alone` is);
+- on the arm of `abs(x) >= c`, `c` a positive constant, `msb(x) >=
+  floor(log2 c)` under the arm's literal; on `abs(x) < c`, `msb(x) <=
+  ceil(log2 c) - 1`;
+- `format_infer`'s `_refined`: `abs(x) < c` bounds `logb(x)` by
+  `ceil(log2 c) - 1`, not `ceil(log2 c)`.
+
+Depends on Phase 2 for `fp.inf()`'s `NO_FINITE`.  `TESTS`.
+
+### Phase 6 - Finiteness from the operands
+
+Item 5.  The store establishes `high(msb v)` where `v` exists wherever the
+function runs and is finite there: a parameter whose declared format has no
+infinity or NaN, a constant.  A phi's `high` follows from its arms', a
+loop-built element's from the values stored.  Value classes: a
+comprehension's element class is its body's.  The tests assert the
+literals hold for a parameter, a literal, a merge and a loop-built read, and
+the comprehension's class.  `TESTS`.
+
+### Phase 7 - Tuple fields
+
+Item 8: a tuple-valued definition keeps one `Terms` per field, as a built
+list of tuples does (`_built_fields`): a `TupleExpr` makes them,
+destructuring (`_visit_assign`'s `TupleBinding`, `_bind_iter`) shares them,
+`Fst`/`Snd` read them, and a literal or comprehension list of tuples keeps
+them per element.  A returned tuple keeps them across the call:
+`_merge_returns` merges each field across the returns, and `_visit_call`
+gives the call's result those fields.  Phase 1's oracle shapes cover each
+probe.  `TESTS`.
+
+### Phase 8 - Rescaling
+
+Item 7.  The store: a float rounding format inference proves exact
+(`rounds_exactly`) does not carry -- a fact literal like `EXACT_INT`, for
+reals.  Format inference: see Open items.  `TESTS`.
+
+### Phase 9 - Relations through `Specialize`
+
+Item 10: `Specialize.apply`'s spec loop passes `params_for.get(key)` to
+`FormatInfer.analyze`.  Test: the three-level chain's leaf keeps 11
+digits.  `TESTS` and `tests/unit/transform/test_specialize.py`; then the
+C++ backend suite, since spec keys may split differently:
+`.venv/bin/python -m tests.infra.backend.cpp`.
+
+### Phase 10 - A rounding keeps its operand's digits
+
+Gap A: `_emit_grid`'s `Round`/`Cast` case bounds the grid by the operand's
+term, not only its format floor, where that is sound (see Open items).
+
+A prototype first: the operand's term wherever the operand varies over the
+same index spaces as the rounding, held against the oracle on list-read
+shapes (an element read at a constant, at `a + s * k`, at a binder the
+invariant refuses, inside a builder) and on generated programs
+(`DIGIT_BOUND_SEEDS=256`).  It is kept only if the oracle finds no failure;
+otherwise this phase records the failing shape here and the format floor
+stays.  `TESTS`, and the oracle at 256 seeds:
+
+    DIGIT_BOUND_SEEDS=256 .venv/bin/python -m pytest -n 8 \
+        tests/unit/analysis/test_digit_bound_oracle.py
+
+### After the last phase
+
+- `digit-bound.md`: section 4's selection rule and monotone carried values, the arm rules,
+  finiteness's base cases, tuple fields, a rounding's grid; section "Calls
+  and returns": the replay through `Specialize`.
+- Format inference's module docstring: zero sets.
+- Measure MMA-Sim generation back to back with `main`
+  (`evaluation/compilation/compile_times.py -j 4 --dump`): solver time, and
+  every model that changes, each checked to be narrower.
+- Full suites and lint, once:
+
+      .venv/bin/python -m pytest -n 8 tests/unit
+      .venv/bin/python -m tests.infra
+      .venv/bin/python -m tests.infra.backend.cpp
+      make lint
+
+## Open items
+
+### Should format inference read the store's magnitude?
+
+After Phase 8 the store bounds item 7's result at `msb(x) + 1`, but format
+inference reports `+-491520` because it reads the store's bounds for a
+rounding under a symbolic context, not for an FP32 product.  Reading them
+for every expression is the general fix and may cost solver queries on
+every value; reading them only where the format is wider than the store's
+bound needs that bound first.  Provisional: measure the query cost in
+Phase 8 before deciding; until then item 7's test asserts the store's bound.
+
+### Can a rounding take its operand's term, not its format floor?
+
+`_emit_grid` uses the operand's format floor because its term "can vary
+with a list index": a rounding of `xs[i]` read at a copy would otherwise
+take one element's grid for another's.  Where the operand's signature is
+the rounding's own, the term is the same value at the same point.  Whether
+that test is enough -- or whether a copy can still separate them -- is not
+known.  Provisional: Phase 10's prototype decides it against the oracle;
+the format floor stays wherever the oracle finds a failure.
+
+### How far do tuple fields go?
+
+Per-field terms for a scalar tuple are local.  A list of tuples carried by a
+loop and a nested tuple each need their own case.  Provisional: Phase 7
+covers what the probes do (a tuple, a literal list of tuples, a
+comprehension of pairs, a returned tuple); the rest stay format-bounded and
+are listed here as they turn up.

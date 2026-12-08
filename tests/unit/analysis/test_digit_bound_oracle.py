@@ -1274,6 +1274,226 @@ def _returned_alias(xs):
 
 _L2x4 = ListType(L4, 2)
 
+# -- shapes test_digit_bound holds to a precision ----------------------------
+
+
+_FINITE = RealType(fp.MX_E2M1)
+"""A format with no infinity or NaN."""
+
+
+@fp.fpy
+def _selections(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    with fp.MPFixedContext(e - 20):
+        m = max(a, b)
+        n = min(a, b)
+    return (m, n)
+
+
+@fp.fpy
+def _int_max(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        i = fp.logb(x)
+        n = max(i, i + 3)
+        d = n - i
+    with fp.MPFixedContext(fp.logb(y) - d):
+        r = fp.round(y)
+    return r
+
+
+@fp.fpy
+def _running_max(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        for x in xs:
+            e = max(e, fp.logb(x))
+    with fp.MPFixedContext(e - 8):
+        ys = [fp.round(x) for x in xs]
+    return ys
+
+
+@fp.fpy
+def _running_max_while(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        i = 1
+        while i < len(xs):
+            e = max(e, fp.logb(xs[i]))
+            i += 1
+    with fp.MPFixedContext(e - 8):
+        ys = [fp.round(x) for x in xs]
+    return ys
+
+
+@fp.fpy
+def _running_min(xs: list[fp.Real]):
+    with fp.FP32:
+        e = fp.logb(xs[0])
+        for x in xs:
+            e = min(e, fp.logb(x))
+        m = 2 ** e
+    out = fp.empty(len(xs))
+    for i in range(len(xs)):
+        with fp.MPFixedContext(fp.logb(xs[i]) - 8):
+            out[i] = fp.round(m)
+    return out
+
+
+@fp.fpy
+def _arm_inf_other(x: fp.Real, c: fp.Real):
+    with fp.FP32:
+        e = fp.logb(x)
+    if c > 0:
+        with fp.FP32:
+            d = fp.inf()
+        y = x
+    else:
+        d = e
+        with fp.MPFixedContext(e - 8):
+            y = fp.round(x)
+    with fp.MPFixedContext(d - 30):
+        yy = y * 1
+    return yy
+
+
+@fp.fpy
+def _arm_inf_same(x: fp.Real, c: fp.Real):
+    with fp.FP32:
+        e = fp.logb(x)
+    if c > 0:
+        with fp.FP32:
+            y = fp.inf()
+    else:
+        with fp.MPFixedContext(e - 8):
+            y = fp.round(x)
+    with fp.MPFixedContext(e - 30):
+        yy = y * 1
+    return yy
+
+
+@fp.fpy
+def _abs_arm(x: fp.Real, z: fp.Real):
+    s = 0
+    if abs(x) >= 1 and abs(z) >= 1:
+        with fp.FP16:
+            y = fp.round(x)
+            w = fp.round(z)
+        with fp.REAL:
+            s = y + w
+    return s
+
+
+@fp.fpy
+def _finite_sources(x: fp.Real, xs: list[fp.Real], c: fp.Real):
+    a = 1.5
+    if c > 0:
+        m = x
+    else:
+        m = 2.5
+    ys = fp.empty(len(xs))
+    for i in range(len(xs)):
+        ys[i] = xs[i]
+    l = ys[0]
+    return (a, m, l)
+
+
+@fp.fpy
+def _rescaled(x: fp.Real):
+    with fp.FP32:
+        k = fp.logb(x)
+        t = 2 ** -k * x
+    with fp.MX_E4M3:
+        q = fp.round(t)
+    with fp.FP32:
+        y = 2 ** k * q
+    return y
+
+
+@fp.fpy
+def _destructured(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    p = (a, b)
+    u, v = p
+    with fp.REAL:
+        s = u + v
+    return s
+
+
+@fp.fpy
+def _tuple_from_list(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    ps = [(a, b), (a, b)]
+    u, v = ps[0]
+    with fp.REAL:
+        s = u + v
+    return s
+
+
+@fp.fpy
+def _iterated_pairs(xs: list[fp.Real]):
+    with fp.FP32:
+        e = max([fp.logb(x) for x in xs])
+    with fp.MPFixedContext(e - 8):
+        ps = [(fp.round(x), e) for x in xs]
+    with fp.REAL:
+        s = 0
+        for q, k in ps:
+            s = q * 2 ** -k
+    return s
+
+
+@fp.fpy
+def _pair(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    return (a, b)
+
+
+@fp.fpy
+def _returned_pair(x: fp.Real, y: fp.Real):
+    u, v = _pair(x, y)
+    with fp.REAL:
+        s = u + v
+    return s
+
+
+@fp.fpy
+def _returned_pair_fst(x: fp.Real, y: fp.Real):
+    p = _pair(x, y)
+    with fp.REAL:
+        s = fp.fst(p) + fp.snd(p)
+    return s
+
+
+@fp.fpy
+def _rounded_again(x: fp.Real, y: fp.Real):
+    with fp.FP32:
+        e = max(fp.logb(x), fp.logb(y))
+    with fp.MPFixedContext(e - 8):
+        a = fp.round(x)
+        b = fp.round(y)
+    with fp.MPFixedContext(e - 20):
+        r = fp.round(a)
+    with fp.REAL:
+        t = fp.round(a + b)
+    return (r, t)
+
+
 SHAPES = {
     'paired-sums': (_paired_sums, _fp32s(2)),
     'carried': (_carried, [L4]),
@@ -1378,6 +1598,22 @@ SHAPES = {
     'built-then-chosen': (_built_then_chosen, [L4, L4]),
     'built-beside-another': (_built_beside_another, [L4, L4]),
     'written-zip-unpacked': (_written_zip_unpacked, [L4, L4]),
+    'selections': (_selections, [*_F32, *_F32]),
+    'int-max': (_int_max, [*_F32, *_F32]),
+    'running-max': (_running_max, [L4]),
+    'running-max-while': (_running_max_while, [L4]),
+    'running-min': (_running_min, [L4]),
+    'arm-inf-other': (_arm_inf_other, [*_F32, *_F32]),
+    'arm-inf-same': (_arm_inf_same, [*_F32, *_F32]),
+    'abs-arm': (_abs_arm, [*_F32, *_F32]),
+    'finite-sources': (_finite_sources, [_FINITE, ListType(_FINITE, 4), *_F32]),
+    'rescaled': (_rescaled, [RealType(fp.FP16)]),
+    'destructured': (_destructured, [*_F32, *_F32]),
+    'tuple-from-list': (_tuple_from_list, [*_F32, *_F32]),
+    'iterated-pairs': (_iterated_pairs, [L4]),
+    'returned-pair': (_returned_pair, [*_F32, *_F32]),
+    'returned-pair-fst': (_returned_pair_fst, [*_F32, *_F32]),
+    'rounded-again': (_rounded_again, [*_F32, *_F32]),
 }
 
 PENDING: dict[str, str] = {}

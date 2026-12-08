@@ -3434,6 +3434,17 @@ class TestMagnitudeRefinement:
         assert float(self._af(defs['d']).neg_bound) == -14.0
         assert float(self._af(defs['e']).neg_bound) == -149.0
 
+    @pytest.mark.xfail(strict=True, reason='#375: `abs(x) < 1` bounds `logb(x)` by 0')
+    def test_a_strict_upper_test_bounds_logb(self):
+        """``abs(x) < 1``, so ``logb(x) <= -1``."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(x: fp.Real) -> fp.Real:
+            if abs(x) < 1:
+                e = fp.logb(x)
+            return x
+
+        assert float(self._af(self._defs(f)['e']).pos_bound) == -1.0
+
     def test_a_signed_test_bounds_logb(self):
         """``x >= 2 ** -14``, ``x <= -2 ** -14``, and the else arms of their
         converses, say as much of ``abs(x)``; ``x <= 2 ** -14`` nothing."""
@@ -4819,6 +4830,130 @@ def test_the_returned_format_holds_a_run(fn, arg_types, args, digit_bounds):
     v = fn(*args)
     for x in (v if isinstance(v, list) else [v]):
         assert (fmt.elt if isinstance(fmt, ListFormat) else fmt).representable_in(x), (fmt, x)
+
+
+@fp.fpy
+def _plus_zero(x: fp.Real, z: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_neg_zero(x: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    z = -0.0
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_zeros(x: fp.Real, c: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    if c > 0:
+        z = 0
+    else:
+        z = -0.0
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _plus_zero_or_nan(x: fp.Real, y: fp.Real):
+    with fp.FP16:
+        a = fp.round(x)
+    with fp.FP32:
+        z = 0 * y
+    with fp.REAL:
+        s = a + z
+    return s
+
+
+@fp.fpy
+def _logb_of_zeros(c: fp.Real):
+    if c > 0:
+        z = 0
+    else:
+        z = -0.0
+    with fp.FP32:
+        k = fp.logb(z)
+    return k
+
+
+@fp.fpy
+def _logb_of(z: fp.Real):
+    with fp.FP32:
+        k = fp.logb(z)
+    return k
+
+
+@fp.fpy
+def _truncated_to_zero(x: fp.Real):
+    with fp.FixedContext(True, 17, 8, fp.RM.RTZ):
+        z = fp.round(x)
+    return z
+
+
+@fp.fpy
+def _inf_under_fp32():
+    with fp.FP32:
+        y = fp.inf()
+    return y
+
+
+_ZEROS = RealType(fp.MPBFixedContext(-8, fp.RealFloat.from_int(0)))
+"""A format holding only zeros."""
+
+
+class TestAValueThatCanOnlyBeZero:
+    """A value that can only be zero is the set of its zeros (#375)."""
+
+    @staticmethod
+    def _def(fn, args, name: str):
+        """The format of the one assignment to *name*."""
+        info = FormatInfer.analyze(monomorphize(fn, args=args).ast, use_digit_bounds=True)
+        (fmt,) = [f for d, f in info.by_def.items() if isinstance(d, AssignDef) and d.name.base == name]
+        return fmt
+
+    @pytest.mark.xfail(strict=True, reason='#375: adding a zero set other than {+0} widens')
+    @pytest.mark.parametrize('fn, args', [
+        (_plus_neg_zero, [RealType(fp.FP32)]),
+        (_plus_zeros, [RealType(fp.FP32), RealType(fp.FP32)]),
+        (_plus_zero_or_nan, [RealType(fp.FP32), RealType(fp.FP32)]),
+        (_plus_zero, [RealType(fp.FP32), _ZEROS]),
+    ], ids=['-0', '+-0', '+-0-nan', 'zero-format'])
+    def test_adding_it_gives_the_other_operand(self, fn, args) -> None:
+        s, a = self._def(fn, args, 's'), self._def(fn, args, 'a')
+        assert AbstractFormat.from_format(s) == AbstractFormat.from_format(a)
+
+    @pytest.mark.xfail(strict=True, reason='#375: logb of a zero is all of FP32')
+    @pytest.mark.parametrize('fn, args', [
+        (_logb_of_zeros, [RealType(fp.FP32)]),
+        (_logb_of, [_ZEROS]),
+    ], ids=['set', 'format'])
+    def test_its_logb_is_minus_infinity(self, fn, args) -> None:
+        assert self._def(fn, args, 'k') == SetFormat.from_value(Special.NEG_INF)
+
+    @pytest.mark.xfail(strict=True, reason='#375: a rounding that can only give zero keeps its format')
+    def test_a_rounding_to_it(self) -> None:
+        """An FP16 value, below `2 ** 16`, truncated at `2 ** 17`."""
+        fmt = self._def(_truncated_to_zero, [RealType(fp.FP16)], 'z')
+        assert isinstance(fmt, SetFormat)
+        assert fmt.values <= {Fraction(0), NEG_ZERO}
+
+
+class TestAnInfinityIsOneValue:
+    @pytest.mark.xfail(strict=True, reason='#375: inf() under FP32 is all of FP32')
+    def test_under_a_context_with_infinities(self) -> None:
+        info = FormatInfer.analyze(monomorphize(_inf_under_fp32, args=[]).ast)
+        (fmt,) = [f for d, f in info.by_def.items() if d.name.base == 'y']
+        assert fmt == SetFormat.from_value(Special.POS_INF)
 
 
 class TestMeet:

@@ -11,6 +11,7 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import FormatInfer
+from fpy2.analysis.format_infer import FormatAnalysis
 from fpy2.analysis.digit_bound import (
     DigitBoundAnalysis,
     DigitBoundInfer,
@@ -21,7 +22,7 @@ from fpy2.analysis.digit_bound import (
     solver_factory,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
-from fpy2.analysis.define_use import AssignDef
+from fpy2.analysis.define_use import AssignDef, PhiDef
 from fpy2.ast.fpyast import Expr
 from fpy2.analysis.format_infer.analysis import Special
 from fpy2.strategies import monomorphize
@@ -29,7 +30,29 @@ from fpy2.transform import CompToLoop
 from fpy2.types import ListType, RealType
 
 from .digit_bound_oracle import L4
-from .test_digit_bound_oracle import _carried, _outer_max, _paired_sums, _reversed_write
+from .test_digit_bound_oracle import (
+    _FINITE,
+    _abs_arm,
+    _arm_inf_other,
+    _arm_inf_same,
+    _carried,
+    _destructured,
+    _finite_sources,
+    _int_max,
+    _iterated_pairs,
+    _outer_max,
+    _paired_sums,
+    _rescaled,
+    _returned_pair,
+    _returned_pair_fst,
+    _reversed_write,
+    _rounded_again,
+    _running_max,
+    _running_max_while,
+    _running_min,
+    _selections,
+    _tuple_from_list,
+)
 
 
 def _analyze(fn, args, lower=None):
@@ -1451,3 +1474,142 @@ class TestAFactHoldsWhereItsValueRuns:
         fmt = next(v for e, v in info.by_expr.items() if e.format() == 'fp.round(y)')
         assert _round_never_finite(fp.FP32.round(1.0)).isinf
         assert Special.POS_INF in fmt.values
+
+
+# -- precision the store should reach (#375) ---------------------------------
+#
+# Each bound is what a straight-line equivalent already reaches; the programs
+# are shapes in `test_digit_bound_oracle`, which holds the store sound on them.
+
+_F32 = RealType(fp.FP32)
+_L4 = ListType(_F32, 4)
+
+
+def _product(fn, args) -> FormatAnalysis:
+    """*fn* monomorphized at *args*, through the reduced product."""
+    ast = monomorphize(fn, args=args).ast
+    return FormatInfer.analyze(ast, use_digit_bounds=True)
+
+
+def _bounds(info: FormatAnalysis, text: str) -> list:
+    db = info.digit_bound
+    assert db is not None
+    found = [db.bounds(e) for e in db.by_expr if e.format() == text]
+    assert found, f'no expression {text}'
+    return found
+
+
+def _prec(info: FormatAnalysis, text: str) -> float:
+    """The most digits the store allows any expression printing as *text*."""
+    return max(math.inf if b is None else b.prec for b in _bounds(info, text))
+
+
+def _mag(info: FormatAnalysis, text: str) -> float:
+    return max(math.inf if b is None else b.mag for b in _bounds(info, text))
+
+
+class TestASelectionIsOneOfItsOperands:
+    """No finer than the finest operand, and an integer one no greater than
+    the greatest (no less than the least)."""
+
+    @pytest.mark.xfail(strict=True, reason='#375: a real max/min has no grid rule')
+    @pytest.mark.parametrize('text', ['max(a, b)', 'min(a, b)'])
+    def test_a_real_one_keeps_its_operands_digits(self, text: str) -> None:
+        # `a + b` at this position: 11
+        assert _prec(_product(_selections, [_F32, _F32]), text) <= 11
+
+    @pytest.mark.xfail(strict=True, reason='#375: an integer max is only at least each operand')
+    def test_an_integer_max_is_at_most_the_greater(self) -> None:
+        # `d = i + 3 - i` in its place: 4
+        assert _prec(_product(_int_max, [_F32, _F32]), 'fp.round(y)') <= 4
+
+
+class TestARunningSelection:
+    """A running max bounds every iteration's operand, as `max(xs)` does."""
+
+    @pytest.mark.xfail(strict=True, reason='#375: a running max bounds only the last iteration')
+    @pytest.mark.parametrize('fn', [_running_max, _running_max_while], ids=['for', 'while'])
+    def test_a_running_max(self, fn) -> None:
+        # `max([logb(x) for x in xs])` in its place: 9
+        assert _prec(_product(fn, [_L4]), 'fp.round(x)') <= 9
+
+    @pytest.mark.xfail(strict=True, reason='#375: a running min bounds only the last iteration')
+    def test_a_running_min(self) -> None:
+        # `min([logb(x) for x in xs])` in its place: 10
+        assert _prec(_product(_running_min, [_L4]), 'fp.round(m)') <= 10
+
+
+class TestAnArmLeavingAValueNonFinite:
+    """Where a value is finite, the arm that made it infinite did not run."""
+
+    @pytest.mark.xfail(strict=True, reason='#375: an arm making another value infinite runs')
+    def test_another_value(self) -> None:
+        # the kept arm alone: 11
+        assert _prec(_product(_arm_inf_other, [_F32, _F32]), '(y * 1)') <= 11
+
+    @pytest.mark.xfail(strict=True, reason='#375: an arm making the value infinite runs')
+    def test_the_value_itself(self) -> None:
+        assert _prec(_product(_arm_inf_same, [_F32, _F32]), '(y * 1)') <= 11
+
+
+class TestAnAbsTestBoundsTheExponent:
+    @pytest.mark.xfail(strict=True, reason='#375: the store does not read the test')
+    def test_below_on_its_arm(self) -> None:
+        """Each FP16 rounding of a value at least 1 is on a grid of `2 ** -10`."""
+        assert _prec(_product(_abs_arm, [_F32, _F32]), '(y + w)') <= 27
+
+
+class TestFinitenessFollowsTheOperands:
+    """A value whose every source is finite is finite to the store."""
+
+    @pytest.mark.xfail(strict=True, reason='#375: the store proves none of these finite')
+    @pytest.mark.parametrize('name', ['x', 'a', 'm', 'l'])
+    def test_the_store_knows(self, name: str) -> None:
+        info = _product(_finite_sources, [_FINITE, ListType(_FINITE, 4), _F32])
+        db = info.digit_bound
+        assert db is not None
+        defs = {d: t for d, t in db.by_def.items() if d.name.base == name}
+        # a merge's own definition, where the name has one
+        (t,) = [t for d, t in defs.items() if isinstance(d, PhiDef)] or defs.values()
+        assert t.msb is not None
+        assert all(db.store.holds(lit) for lit in db.store.high(t.msb))
+
+
+class TestRescaling:
+    """`2 ** k * round(2 ** -k * x)` stays within a binade of `x`."""
+
+    @pytest.mark.xfail(strict=True, reason='#375: the exact FP32 product is assumed to carry')
+    def test_it_keeps_x_s_range(self) -> None:
+        # FP16's largest is below `2 ** 16`; the rounding may carry it there once
+        assert _mag(_product(_rescaled, [RealType(fp.FP16)]), '((2 ** k) * q)') <= 16
+
+
+class TestTupleFieldsKeepTheirRelations:
+
+    @pytest.mark.xfail(strict=True, reason='#375: a tuple loses its fields')
+    @pytest.mark.parametrize('fn, text', [
+        (_destructured, '(u + v)'),
+        (_tuple_from_list, '(u + v)'),
+        (_returned_pair, '(u + v)'),
+        (_returned_pair_fst, '(fp.fst(p) + fp.snd(p))'),
+    ], ids=['destructured', 'list', 'returned', 'fst-snd'])
+    def test_a_pair(self, fn, text: str) -> None:
+        # `a + b` in its place: 10
+        assert _prec(_product(fn, [_F32, _F32]), text) <= 10
+
+    @pytest.mark.xfail(strict=True, reason='#375: iterating pairs loses their fields')
+    def test_iterated_pairs(self) -> None:
+        # `q * 2 ** -e` with `q` direct: 9
+        assert _prec(_product(_iterated_pairs, [_L4]), '(q * (2 ** -k))') <= 9
+
+
+class TestARoundingKeepsItsOperandsDigits:
+    """Rounding a value already on a grid keeps it there."""
+
+    @pytest.mark.xfail(strict=True, reason="#375: a rounding takes its operand's format floor")
+    @pytest.mark.parametrize('text, bound', [
+        ('fp.round(a)', 11),          # `a * 1` in its place: 11
+        ('fp.round((a + b))', 10),    # `a + b` under REAL: 10
+    ], ids=['fixed', 'real'])
+    def test_a_rounding(self, text: str, bound: int) -> None:
+        assert _prec(_product(_rounded_again, [_F32, _F32]), text) <= bound
