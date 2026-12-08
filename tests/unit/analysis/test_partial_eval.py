@@ -10,8 +10,8 @@ import fpy2 as fp
 
 from fpy2.analysis import PartialEval
 from fpy2.ast import ContextStmt, ReturnStmt
-from fpy2.interpret.value import to_value
 from fpy2.interpret.byte import BytecodeCompiler
+from fpy2.interpret.value import to_value
 
 
 def _return_expr(fd):
@@ -500,8 +500,12 @@ class TestShapes:
         PartialEval.apply(f.ast)
         compiled = []
         compile_ = BytecodeCompiler.compile
-        monkeypatch.setattr(
-            BytecodeCompiler, 'compile', lambda self: compiled.append(self) or compile_(self))
+
+        def counting(self):
+            compiled.append(self)
+            return compile_(self)
+
+        monkeypatch.setattr(BytecodeCompiler, 'compile', counting)
         info = PartialEval.apply(g.ast)
         assert not compiled
         assert info.by_expr[_return_expr(g.ast)] == 12
