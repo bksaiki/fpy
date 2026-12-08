@@ -33,7 +33,7 @@ each (FP32 operands unless noted; "digits" is the store's precision bound):
 |---|---|---|---|
 | 1 | min/max bounded on both sides | store | `max(a, b)` of two 9-digit values at one position: 278 digits (`a + b`: 11).  An integer `max` is stated `>=` each operand, never `<=` their max. |
 | 2 | a running max/min bounds every iteration | store | `e = max(e, logb(x))` over `xs`, then `MPFixedContext(e - 8)`: open (`max([logb(x) for x in xs])`: 9 digits).  `for`, `while`, and `min` alike. |
-| 3 | an arm leaving a value non-finite is ruled out where it is finite | store; format | `if c: d = inf` else `d = e`, then `with MPFixedContext(d - 30)`: open (both arms `d = e`: bounded).  `fp.inf()` under FP32 is all of FP32, not `{+inf}`. |
+| 3 | an arm leaving a value non-finite is ruled out where it is finite | store | `if c: d = inf` else `d = e`, then `with MPFixedContext(d - 30)`: open (both arms `d = e`: bounded).  `fp.inf()` under FP32 is all of FP32 by design (the stored type), so its arm is not known to have no finite value. |
 | 4 | `abs(x) >= c` on an arm bounds `logb(x)` below | store | format gives `logb(x)` [0, 127] on the arm; the store bounds `msb(x)` only through an explicit `logb(x)`: two FP16 roundings there sum to 41 digits, 27 with the bound.  `abs(x) < 1` gives `logb(x) <= 0`, not `-1`. |
 | 5 | finiteness follows the operands | store; value classes | no `high(msb)` literal holds for a finite-typed parameter, a literal, a merge, a loop-built list's read.  Value classes: a comprehension's elements are `TOP` (`[1.5 for x in xs]`). |
 | 6 | `x + z` is `x` where `z` is only zeros or NaN | format | `z` in `{+0}`: FP16's shape kept.  `{-0}`, `{+0, -0}`, `{+0, -0, NaN}`: widened to fixed point over FP16's whole range. |
@@ -135,8 +135,7 @@ programs joined `SHAPES`, and the oracle passes on all of them.
 
 ### Phase 2 - Zeros in format inference
 
-Items 6, 9 and B, and `fp.inf()` from item 3, all in
-`format_infer/analysis.py`:
+Items 6, 9 and B, all in `format_infer/analysis.py`:
 
 - a helper turning a format that holds only zeros (and NaN) into its
   `SetFormat`, applied where a format enters arithmetic (`to_abstract`'s
@@ -146,11 +145,30 @@ Items 6, 9 and B, and `fp.inf()` from item 3, all in
 - `exact_logb` of a zero set: `{-inf}`;
 - a rounding whose operand's magnitude is below half a quantum (to nearest)
   or below one (toward zero) gives the zero set (B);
-- `_visit_nullaryop`: `inf()`/`nan()` under a context that represents them
-  give `{+inf}`/`{nan}`, as under `REAL` today.
 
 Separate: format inference only, and the store's zero-arm rules
 (`NO_DIGITS`) read these formats -- later phases build on them.  `TESTS`.
+
+**Done**, except `inf()`:
+
+- `_zeros` turns a zero-only format, or set, into its set at the entry of
+  `exact_binop` and `exact_logb`; it replaces `_is_zero_set`.  `z * x`
+  (`_times_zeros`) now also gives `-0` where `x` can be `-0`, which the
+  `{+0}` rule missed.
+- `_rounds_to_zero` holds only short of an overflow (`_may_overflow` on the
+  finite range): a wrapping context is not monotone, and `round_SINT64` of
+  FP32's largest value wraps to exactly zero
+  (`TestRoundIntoAFixedScope` caught it).  A special operand adds what it
+  rounds to, or nothing where rounding it raises, as a fixed-point context
+  does.
+- `inf()`/`nan()` keep the scope's format under a concrete context:
+  `TestSpecialConstants` records why -- the format is the stored type, and
+  `{+inf}` would retype an `FP64` function's result as the smallest float
+  holding an infinity.  So item 3's arm assigning `inf()` is Phase 5's,
+  through value classes, and the `inf()` test is dropped.
+- `TestOverlapKeepsTheScopeSpecials`' first case rounded FP16 at a `2**128`
+  quantum, which now gives `{+0, -0}` and no longer reaches the overlap; its
+  quantum is `2**11`.
 
 ### Phase 3 - Selections in the store
 
@@ -176,16 +194,18 @@ can decrease, which must state nothing.  Depends on Phase 3: the body's
 
 Items 3 and 4, in `_visit_branches` and the arm literals:
 
-- an arm whose definition of `d` has `NO_FINITE` is untaken under `high`
-  of `d`'s phi, for every phi of the branch (`_when` on the fact, as
-  `kept_alone` is);
+- an arm whose definition of `d` has no finite value is untaken under
+  `high` of `d`'s phi, for every phi of the branch: where format inference
+  proves it (`NO_FINITE`, a `_when` as `kept_alone` is), or value-class
+  inference does (`inf()` under a concrete context, whose format stays the
+  scope's -- Phase 2);
 - on the arm of `abs(x) >= c`, `c` a positive constant, `msb(x) >=
   floor(log2 c)` under the arm's literal; on `abs(x) < c`, `msb(x) <=
   ceil(log2 c) - 1`;
 - `format_infer`'s `_refined`: `abs(x) < c` bounds `logb(x)` by
   `ceil(log2 c) - 1`, not `ceil(log2 c)`.
 
-Depends on Phase 2 for `fp.inf()`'s `NO_FINITE`.  `TESTS`.
+`TESTS`.
 
 ### Phase 6 - Finiteness from the operands
 

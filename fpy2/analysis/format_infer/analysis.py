@@ -907,8 +907,6 @@ def _wraps_signed(ctx: Context | PartialContext | None) -> bool:
     return isinstance(ctx, FixedContext) and ctx.signed and ctx.overflow is OverflowMode.WRAP
 
 
-_ZERO_SET: SetFormat = SetFormat.from_value(Fraction(0))
-
 def _set_as_fraction(v: SetValue) -> Fraction:
     """*v*'s magnitude-and-sign as a rational: :data:`NEG_ZERO` becomes ``0``.
 
@@ -1067,13 +1065,41 @@ _SET_UNOPS: dict[Any, Callable[[SetValue], SetValue]] = {
 """Exact unary arithmetic over :data:`SetValue`; see :data:`_SET_BINOPS`."""
 
 
-def _is_zero_set(f: FormatBound) -> bool:
-    """``f`` is the precise singleton ``{0}`` — and therefore exactly ``+0.0``.
+def _zeros(f: FormatBound) -> SetFormat | None:
+    """*f* as a set, where it holds a zero and nothing else but a NaN.
 
-    Callers use this to apply algebraic identities that hold for ``+0.0`` and
-    not for ``-0.0``; a negative zero is :data:`NEG_ZERO`, a different element.
+    No :class:`Format` says "only zero", so a format bounded at zero on both
+    sides comes back as the set it means.
     """
-    return isinstance(f, SetFormat) and f.values == _ZERO_SET.values
+    if isinstance(f, SetFormat):
+        values = f.values
+    else:
+        af = to_abstract(f)
+        if af is None or af.has_pos_inf or af.has_neg_inf \
+                or not all(isinstance(b, RealFloat) and b.is_zero() for b in (af.pos_bound, af.neg_bound)):
+            return None
+        values = frozenset({Fraction(0)}
+                           | ({NEG_ZERO} if af.has_neg_zero else set())
+                           | ({Special.NAN} if af.has_nan else set()))
+    if not values <= {Fraction(0), NEG_ZERO, Special.NAN} or values <= {Special.NAN}:
+        return None
+    return f if isinstance(f, SetFormat) else SetFormat(values)
+
+
+def _times_zeros(zs: frozenset[SetValue], af: AbstractFormat) -> SetFormat:
+    """``z * x`` for each ``z`` in *zs*, zeros and maybe a NaN, and every ``x``
+    in *af*: a zero signed by the XOR of the signs (IEEE 754 §6.3), whatever
+    ``x``'s magnitude, and a NaN from an infinite or NaN ``x``.  Every format
+    holds ``+0``, which keeps ``z``'s sign."""
+    negative = af.neg_bound != 0 or af.has_neg_zero
+    out: set[SetValue] = set()
+    for z in zs:
+        out.add(z)
+        if negative and z is not Special.NAN:
+            out.add(_set_neg(z))
+    if af.has_nan or af.has_pos_inf or af.has_neg_inf:
+        out.add(Special.NAN)
+    return SetFormat(frozenset(out))
 
 
 def _is_two_set(f: FormatBound) -> bool:
@@ -1098,12 +1124,11 @@ def exact_binop(
     operand isn't abstractable (e.g. ``None``, ``TupleFormat``,
     non-dyadic ``SetFormat``).
 
-    When one operand is the precise zero singleton ``SetFormat({0})``,
-    the abstract path would produce a zero-bounded ``AbstractFormat``
-    that loses the singleton precision and can drive subsequent
-    ``prec`` computations to ``0``.  Short-circuit instead: ``0 + x`` and
-    ``x - 0`` are ``x``, and ``0 * x`` is the set of the results IEEE 754
-    allows -- the two zeros, plus a NaN where *x* can be infinite or NaN.
+    When one operand can only be zero (and NaN), as a set or a format, the
+    abstract path would bound the result by zero and drive a later ``prec``
+    to ``0``.  Short-circuit instead: ``x + z``, ``x - z`` and ``z - x`` are
+    ``x`` or ``-x``, and ``z * x`` is the set of the zeros IEEE 754 allows --
+    each with a NaN where ``z`` or ``x`` can be one.
 
     Used by :meth:`_FormatInferInstance._visit_binaryop` to compute
     the candidate ``F`` that :meth:`_bound_if_fits` then checks
@@ -1123,6 +1148,8 @@ def exact_binop(
         and isinstance(rhs, AbstractableFormatBound)
     ):
         return None
+    lhs_zeros, rhs_zeros = _zeros(lhs), _zeros(rhs)
+    lhs, rhs = lhs_zeros or lhs, rhs_zeros or rhs
     if isinstance(lhs, SetFormat) and isinstance(rhs, SetFormat):
         # Exact arithmetic over `SetValue`, which carries the sign of a zero --
         # so the result set says which zero it holds and nothing has to widen.
@@ -1136,31 +1163,18 @@ def exact_binop(
             # collapse an over-large set to its covering AbstractFormat
             return _setformat_to_abstract(SetFormat(result))
         return SetFormat(result)
-    lhs_zero = _is_zero_set(lhs)
-    rhs_zero = _is_zero_set(rhs)
-    if op is operator.mul and (lhs_zero or rhs_zero):
-        # `0 * x` is not `{0}`: IEEE-754 gives `-0.0` for a negative *x* and
-        # NaN for an infinite or NaN one.  Naming those three is still far
-        # tighter than the abstract path, which would bound the product by
-        # zero on both sides and drive a later add/sub's `prec` to 0.  The
-        # other operand is a `Format` here — the set/set case returned above.
-        other = to_abstract(rhs if lhs_zero else lhs)
+    zeros = lhs_zeros or rhs_zeros
+    if zeros is not None and op in (operator.add, operator.sub, operator.mul):
+        # the other operand is a `Format` -- the set/set case returned above
+        other = to_abstract(rhs if lhs_zeros else lhs)
         if other is None:
             return None
-        values: set[SetValue] = {Fraction(0)}
-        if other.neg_bound != 0:
-            values.add(NEG_ZERO)
-        if other.has_nan or other.has_pos_inf or other.has_neg_inf:
-            values.add(Special.NAN)
-        return SetFormat(frozenset(values))
-    # the other operand is a `Format` -- the set/set case returned above
-    if op is operator.add:
-        if lhs_zero:
-            return to_abstract(rhs)
-        if rhs_zero:
-            return to_abstract(lhs)
-    if op is operator.sub and rhs_zero:
-        return to_abstract(lhs)
+        if op is operator.mul:
+            return _times_zeros(zeros.values, other)
+        if op is operator.sub and lhs_zeros:
+            other = -other
+        # a zero leaves a sum as it is, and a NaN joins it
+        return other.replace(has_nan=other.has_nan or Special.NAN in zeros.values)
     af_a = to_abstract(lhs)
     af_b = to_abstract(rhs)
     if af_a is None or af_b is None:
@@ -1300,7 +1314,7 @@ def _logb_range(fmt: FormatBound) -> tuple[int | None, int | None]:
     return lo, hi
 
 
-def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | None:
+def exact_logb(arg: FormatBound, least: int | None = None) -> SetFormat | AbstractFormat | None:
     """The exact format of ``logb(x)`` for ``x`` in *arg*; with *least*, where
     ``|x| >= 2 ** least`` is known, ``logb(x) >= least`` and ``x`` is non-zero.
 
@@ -1317,6 +1331,9 @@ def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | N
     Returns ``None`` for an argument unbounded in either direction, where the
     exponent it would report is unbounded too.
     """
+    zeros = _zeros(arg)
+    if zeros is not None:
+        return SetFormat(frozenset({Special.NEG_INF} | (zeros.values & {Special.NAN})))
     af = to_abstract(arg)
     if af is None or not isinstance(af.exp, int):
         return None
@@ -1325,7 +1342,7 @@ def exact_logb(arg: FormatBound, least: int | None = None) -> AbstractFormat | N
         return None     # unbounded, so the exponent it reports is unbounded too
     mags = _nonzero_bounds(af)
     if not mags:
-        return None     # the zero-only format, whose `logb` is `-inf` alone
+        return None     # no finite non-zero value: zeros and infinities
     lo, hi = af.exp, max(b.e for b in mags)
     if least is not None and least <= hi:
         # past `hi`, no `x` qualifies: keep the unrefined (sound) range
@@ -1598,6 +1615,17 @@ def _join_bounds(
             raise RuntimeError(
                 f'unreachable: cannot join incompatible formats {s1!r}, {s2!r}'
             )
+
+
+def _set_value(v: Float) -> SetValue:
+    """*v* as a member of a :class:`SetFormat`."""
+    if v.isnan:
+        return Special.NAN
+    if v.isinf:
+        return Special.NEG_INF if v.s else Special.POS_INF
+    if v.is_zero():
+        return NEG_ZERO if v.s else Fraction(0)
+    return v.as_rational()
 
 
 def _literal_bound(e: Decnum | Hexnum) -> FormatBound:
@@ -2713,6 +2741,9 @@ class _FormatInferInstance(Visitor):
                     f'expected ListFormat for argument of {type(e).__name__}, got {arg_fmt!r}'
                 return arg_fmt.elt
             case Round() | Cast():
+                zeros = self._rounds_to_zero(e, arg_fmt)
+                if zeros is not None:
+                    return zeros
                 # Identity-when-fits: where the scope's format contains the
                 # argument's, the result keeps the argument's format.
                 fitted = self._bound_if_fits(e, unrounded_format(e, self.by_expr))
@@ -2756,6 +2787,39 @@ class _FormatInferInstance(Visitor):
 
         return self._op_bound(e)
 
+
+    def _rounds_to_zero(self, e: Round | Cast, arg_fmt: FormatBound) -> SetFormat | None:
+        """What rounding *arg_fmt* at *e* gives, where every finite value
+        rounds to zero.  Rounding is monotone short of an overflow, so where
+        both ends of the range do, so does everything between; a stochastic
+        context may round up, so it is left out.  A special value adds what it
+        rounds to, or nothing where rounding it raises."""
+        active = self._resolve_active_ctx(e)
+        af = to_abstract(arg_fmt)
+        if active is None or active.is_stochastic() or af is None \
+                or _may_overflow(active, af.replace(has_pos_inf=False, has_neg_inf=False)):
+            return None
+        ends = [af.pos_bound, af.neg_bound]
+        if af.has_neg_zero:
+            ends.append(RealFloat(s=True))
+        if not all(isinstance(b, RealFloat) for b in ends):
+            return None
+        try:
+            rounded = [active.round(b) for b in ends]
+        except (ValueError, OverflowError):
+            return None
+        if not all(v.is_zero() for v in rounded):
+            return None
+        values = {Fraction(0), *map(_set_value, rounded)}
+        for has, x in ((af.has_pos_inf, Float(isinf=True)),
+                       (af.has_neg_inf, Float(s=True, isinf=True)),
+                       (af.has_nan, Float(isnan=True))):
+            if has:
+                try:
+                    values.add(_set_value(active.round(x)))
+                except ValueError:
+                    pass
+        return SetFormat(frozenset(values))
 
     def _sum_bound(self, e: Sum, arg_fmt: ListFormat) -> FormatBound:
         """Format of ``Sum(xs)``: a left fold from an unrounded ``xs[0]``, each

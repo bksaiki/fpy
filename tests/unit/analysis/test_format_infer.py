@@ -2116,7 +2116,8 @@ class TestOverlapKeepsTheScopeSpecials:
         return FormatInfer.analyze(h.ast).fn_fmt.ret_fmt
 
     def test_a_negative_underflow_keeps_the_scope_s_neg_zero(self):
-        scope = fp.MPFixedContext(127)          # quantum 2**128
+        # quantum 2**11: -1 rounds to -0, FP16's largest does not round to 0
+        scope = fp.MPFixedContext(10)
         fmt = self._ret_fmt(fp.FP16, scope)
         assert fmt.representable_in(scope.round(fp.Float(-1.0)))
 
@@ -4900,13 +4901,6 @@ def _truncated_to_zero(x: fp.Real):
     return z
 
 
-@fp.fpy
-def _inf_under_fp32():
-    with fp.FP32:
-        y = fp.inf()
-    return y
-
-
 _ZEROS = RealType(fp.MPBFixedContext(-8, fp.RealFloat.from_int(0)))
 """A format holding only zeros."""
 
@@ -4921,7 +4915,6 @@ class TestAValueThatCanOnlyBeZero:
         (fmt,) = [f for d, f in info.by_def.items() if isinstance(d, AssignDef) and d.name.base == name]
         return fmt
 
-    @pytest.mark.xfail(strict=True, reason='#375: adding a zero set other than {+0} widens')
     @pytest.mark.parametrize('fn, args', [
         (_plus_neg_zero, [RealType(fp.FP32)]),
         (_plus_zeros, [RealType(fp.FP32), RealType(fp.FP32)]),
@@ -4932,7 +4925,6 @@ class TestAValueThatCanOnlyBeZero:
         s, a = self._def(fn, args, 's'), self._def(fn, args, 'a')
         assert AbstractFormat.from_format(s) == AbstractFormat.from_format(a)
 
-    @pytest.mark.xfail(strict=True, reason='#375: logb of a zero is all of FP32')
     @pytest.mark.parametrize('fn, args', [
         (_logb_of_zeros, [RealType(fp.FP32)]),
         (_logb_of, [_ZEROS]),
@@ -4940,20 +4932,11 @@ class TestAValueThatCanOnlyBeZero:
     def test_its_logb_is_minus_infinity(self, fn, args) -> None:
         assert self._def(fn, args, 'k') == SetFormat.from_value(Special.NEG_INF)
 
-    @pytest.mark.xfail(strict=True, reason='#375: a rounding that can only give zero keeps its format')
     def test_a_rounding_to_it(self) -> None:
         """An FP16 value, below `2 ** 16`, truncated at `2 ** 17`."""
         fmt = self._def(_truncated_to_zero, [RealType(fp.FP16)], 'z')
         assert isinstance(fmt, SetFormat)
         assert fmt.values <= {Fraction(0), NEG_ZERO}
-
-
-class TestAnInfinityIsOneValue:
-    @pytest.mark.xfail(strict=True, reason='#375: inf() under FP32 is all of FP32')
-    def test_under_a_context_with_infinities(self) -> None:
-        info = FormatInfer.analyze(monomorphize(_inf_under_fp32, args=[]).ast)
-        (fmt,) = [f for d, f in info.by_def.items() if d.name.base == 'y']
-        assert fmt == SetFormat.from_value(Special.POS_INF)
 
 
 class TestMeet:
