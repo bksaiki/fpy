@@ -325,6 +325,43 @@ class OrdinalContext(Context):
         """
         return self._bind(self.format().next_down(x))
 
+    def ulp_up(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Off
+        this context's values, the gap between its neighbors; past
+        `MAX_VAL`, its binade's spacing.
+
+        Raises a `ValueError` where `next_up` does.
+        """
+        return self._bind(self.format().ulp_up(x))
+
+    def ulp_down(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Off
+        this context's values, the gap between its neighbors.
+
+        Raises a `ValueError` where `next_down` does.
+        """
+        return self._bind(self.format().ulp_down(x))
+
+    def ulp_above(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
+        `ulp_down(x)` for a negative one.  A zero's is the least value.
+
+        Raises a `ValueError` where `next_away_zero` does.
+        """
+        return self._bind(self.format().ulp_above(x))
+
+    def ulp_below(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap toward zero: `ulp_down(x)` for a positive `x` and
+        `ulp_up(x)` for a negative one.
+
+        Raises a `ValueError` for a zero, and where `next_towards_zero` does.
+        """
+        return self._bind(self.format().ulp_below(x))
+
 
 class SizedContext(OrdinalContext):
     """

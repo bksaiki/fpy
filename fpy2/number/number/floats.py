@@ -934,6 +934,32 @@ class Float:
         """
         return self._ordinal_ctx('next_down').next_down(self)
 
+    def ulp_up(self) -> Float:
+        """
+        Returns the gap above `self` under its context (`Context.ulp_up`).
+        """
+        return self._ordinal_ctx('ulp_up').ulp_up(self)
+
+    def ulp_down(self) -> Float:
+        """
+        Returns the gap below `self` under its context (`Context.ulp_down`).
+        """
+        return self._ordinal_ctx('ulp_down').ulp_down(self)
+
+    def ulp_above(self) -> Float:
+        """
+        Returns the gap away from zero from `self` under its context
+        (`Context.ulp_above`).
+        """
+        return self._ordinal_ctx('ulp_above').ulp_above(self)
+
+    def ulp_below(self) -> Float:
+        """
+        Returns the gap toward zero from `self` under its context
+        (`Context.ulp_below`).
+        """
+        return self._ordinal_ctx('ulp_below').ulp_below(self)
+
 
 def same_value(a: Float | None, b: Float | None) -> bool:
     """

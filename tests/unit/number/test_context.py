@@ -237,6 +237,41 @@ class TestOrdinalContext():
         assert ctx.dist(ctx.next_up(down), down) == 1
 
 
+    @given(
+        _ordinal_contexts().flatmap(
+            lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
+        ))
+    def test_ulps(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat]):
+        """`ulp_up` is `next_up(x)` minus `x` rounded down, `ulp_down` is `x`
+        rounded up minus `next_down(x)`, and each raises exactly where that
+        next value does."""
+        ctx, x = ctx_x
+        on = x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None
+        for ulp, step, other in ((ctx.ulp_up, ctx.next_up, ctx.next_down),
+                                 (ctx.ulp_down, ctx.next_down, ctx.next_up)):
+            try:
+                y = step(x)
+            except ValueError:
+                with pytest.raises(ValueError):
+                    ulp(x)
+                continue
+            rounded = x.as_rational() if on else other(x).as_rational()
+            assert ulp(x).as_rational() == abs(y.as_rational() - rounded)
+
+    def test_ulp_edges(self):
+        ctx = fp.FP32
+        mx, mn, iv = ctx.maxval(), ctx.minval(), ctx.infval()
+        assert (ctx.ulp_up(1), ctx.ulp_down(1)) == (2 ** -23, 2 ** -24)
+        assert (ctx.ulp_above(-1), ctx.ulp_below(-1)) == (2 ** -23, 2 ** -24)
+        assert ctx.ulp_up(mx) == ctx.ulp_down(iv) == 2 ** 104
+        assert ctx.ulp_above(0) == ctx.ulp_above(fp.Float(s=True)) == mn
+        for bad in (lambda: ctx.ulp_up(iv), lambda: ctx.ulp_below(0),
+                    lambda: ctx.ulp_up(fp.Float(isinf=True)),
+                    lambda: ctx.ulp_down(fp.Float(isnan=True))):
+            with pytest.raises(ValueError):
+                bad()
+
+
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:
     """One ordinal past *end* -- `±infval` -- or *end* where none is."""
     try:

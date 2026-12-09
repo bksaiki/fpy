@@ -3,6 +3,7 @@ This module defines the number format type.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from fractions import Fraction
 
 from ..gmputils import round_prepare
@@ -269,6 +270,56 @@ class OrdinalFormat(Format):
         """
         p, n = self.unbounded_params()
         return self._value(self._prepare(x).next_down(p, n))
+
+    def ulp_up(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Off
+        this format, the gap between its neighbors; past `MAX_VAL`, its
+        binade's spacing.
+
+        Raises a `ValueError` where `next_up` does.
+        """
+        xr = self._prepare(x)
+        return self.next_up(xr) - self._rounded(xr, self.next_down)
+
+    def ulp_down(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Off
+        this format, the gap between its neighbors.
+
+        Raises a `ValueError` where `next_down` does.
+        """
+        xr = self._prepare(x)
+        return self._rounded(xr, self.next_up) - self.next_down(xr)
+
+    def ulp_above(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
+        `ulp_down(x)` for a negative one.  A zero's is the least value.
+
+        Raises a `ValueError` where `next_away_zero` does.
+        """
+        xr = self._prepare(x)
+        return self.ulp_down(xr) if xr.s else self.ulp_up(xr)
+
+    def ulp_below(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap toward zero: `ulp_down(x)` for a positive `x` and
+        `ulp_up(x)` for a negative one.
+
+        Raises a `ValueError` for a zero, which has no gap toward zero, and
+        where `next_towards_zero` does.
+        """
+        xr = self._prepare(x)
+        if xr.is_zero():
+            raise ValueError(f'a zero has no gap toward zero: x={x}')
+        return self.ulp_up(xr) if xr.s else self.ulp_down(xr)
+
+    def _rounded(self, xr: RealFloat, step: Callable[[RealFloat], Float]) -> Float:
+        """*xr* itself where it is a value of this format or `±infval`, else
+        its *step*: rounding it down with `next_down`, up with `next_up`."""
+        v = Float() if xr.is_zero() else Float.from_real(xr)
+        return v if self._ordinal(v) is not None else step(xr)
 
 
 class SizedFormat(OrdinalFormat):

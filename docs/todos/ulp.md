@@ -295,6 +295,25 @@ raises exactly where its neighbor does -- and the edges (`max`,
 
     .venv/bin/python -m pytest -q tests/unit/number/test_context.py
 
+**Done.**  `ulp_up(x) = next_up(x) − _rounded(x, next_down)`, where
+`_rounded` is `x` itself if it has an ordinal and otherwise its step;
+`ulp_down` mirrors it; `ulp_above`/`ulp_below` pick by `x`'s sign (a zero's
+gap toward zero raises; away from it, the least value).  `Float`
+subtraction is exact, so the gap needs no helper.  The edges: `ulp_up(1) =
+2^-23`, `ulp_down(1) = 2^-24`, `ulp_up(max) = ulp_down(infval) = 2^104` on
+FP32.
+
+### Phase 7 - One vocabulary for directions (later)
+
+`next_away_zero`/`next_towards_zero` become `next_above`/`next_below`, so
+`next_*` and `ulp_*` name the four directions alike: `up` toward +∞, `down`
+toward −∞, `above` away from zero, `below` toward zero (magnitude, not
+value).  `next_towards(y)` keeps its name, as C's `nextafter`.  On
+`OrdinalFormat`, `Context`, `Float` and `RealFloat` -- one vocabulary at
+both layers -- without aliases; `RealFloat`'s internal callers follow
+(`infval()` in three formats, `EFloatFormat`'s `maxval`, `AbstractFormat`,
+`SplitRound`'s probes).
+
 ### After the last phase
 
 - `HISTORY.md` at the next release: `allow_inf` and the ordinal `infval`
