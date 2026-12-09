@@ -6,8 +6,7 @@ from abc import ABC, abstractmethod
 from fractions import Fraction
 from typing import Any, Self
 
-from ...utils import is_dyadic
-from ..gmputils import mpfr_value
+from ..gmputils import round_prepare
 from ..number import Float, Real, RealFloat
 from ..round import RoundingMode
 from .format import EncodableFormat, Format, OrdinalFormat, SizedFormat
@@ -210,38 +209,11 @@ class Context(ABC):
 
     def _round_prepare(self, x: Real | RealFloat | str) -> RealFloat | Float:
         """
-        Initial step during rounding.
-
-        Converts a value to a `RealFloat` or a `Float` instance that
-        can be rounded under this context.
-
-        The value produced may not be numerically equal to `x`,
-        but the rounded result will be the same as if `x` was rounded directly.
-
-        Values supported:
-        - FPy values: `Float`, `RealFloat`
-        - Python numbers: `int`, `float`, `Fraction`
-        - Python strings: `str`
+        Initial step during rounding: *x* as a `RealFloat` or `Float` that
+        rounds under this context as *x* does (`round_prepare`).
         """
-        match x:
-            case Float() | RealFloat():
-                return x
-            case float():
-                return Float.from_float(x)
-            case int():
-                return RealFloat.from_int(x)
-            case Fraction():
-                if x.is_integer():
-                    return RealFloat.from_int(int(x))
-                elif is_dyadic(x):
-                    return RealFloat.from_rational(x)
-            case _:
-                pass
-
-        # not a special case so we use MPFR as a fallback
-        # round the value using RTO such that we can re-round
         p, n = self.round_params()
-        return mpfr_value(x, prec=p, n=n)
+        return round_prepare(x, p, n)
 
 
 class OrdinalContext(Context):

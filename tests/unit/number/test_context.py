@@ -161,6 +161,34 @@ class TestOrdinalContext():
         assert ctx.to_ordinal(y) == ctx.to_ordinal(x) - 1
 
 
+    @given(
+        _ordinal_contexts().flatmap(
+            lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
+        ))
+    def test_neighbours(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat]):
+        """`x` lies between its neighbours, equal exactly when `x` is a value
+        and otherwise one ordinal apart; only past `±infval` has none."""
+        ctx, x = ctx_x
+        fmt = ctx.format()
+        if isinstance(ctx, fp.SizedContext):
+            lo, hi = _past(ctx, ctx.smallest(), -1), _past(ctx, ctx.largest(), 1)
+            if not lo <= x <= hi:
+                with pytest.raises(ValueError):
+                    fmt._neighbours(x)
+                return
+        below, above = fmt._neighbours(x)
+        assert below <= x <= above
+        assert fmt.to_ordinal(above) - fmt.to_ordinal(below) == (0 if below == x else 1)
+
+
+def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:
+    """One ordinal past *end* -- `±infval` -- or *end* where none is."""
+    try:
+        return ctx.from_ordinal(ctx.to_ordinal(end) + step)
+    except ValueError:
+        return end
+
+
 class TestSizedContext():
     """Testing `SizedContext` methods."""
 

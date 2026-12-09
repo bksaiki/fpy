@@ -202,6 +202,9 @@ class MPSFloatFormat(OrdinalFormat):
         below_ord = self._to_ordinal(below)
         return Fraction(below_ord) + t
 
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self.pmax, self.nmin
+
     def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')

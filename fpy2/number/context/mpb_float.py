@@ -191,6 +191,9 @@ class MPBFloatFormat(SizedFormat):
             raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
         return self._mps_fmt.to_fractional_ordinal(x)
 
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self._mps_fmt.unbounded_params()
+
     def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')

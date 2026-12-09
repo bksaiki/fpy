@@ -187,6 +187,9 @@ class EFloatFormat(EncodableFormat):
             raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
         return self._mpb_fmt.to_fractional_ordinal(x)
 
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self._mpb_fmt.unbounded_params()
+
     def from_ordinal(self, x: int) -> Float:
         return self._mpb_fmt.from_ordinal(x)
 

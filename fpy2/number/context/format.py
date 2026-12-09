@@ -5,7 +5,9 @@ This module defines the number format type.
 from abc import ABC, abstractmethod
 from fractions import Fraction
 
-from ..number import Float, RealFloat
+from ..gmputils import round_prepare
+from ..number import Float, Real, RealFloat
+from ..round import RoundingMode
 
 __all__ = [
     'EncodableFormat',
@@ -131,6 +133,40 @@ class OrdinalFormat(Format):
         This value will map to +/-1 through `to_ordinal()`.
         """
         ...
+
+    @abstractmethod
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        """
+        The precision `p` and least absolute digit `n` of the unbounded
+        system this format's values are cut from, as `RealFloat.round`
+        takes them (`None`: unbounded).
+        """
+        ...
+
+    def _neighbours(self, x: Real | RealFloat | str) -> tuple[Float, Float]:
+        """
+        The values of this format nearest *x* below and above -- or
+        `±infval`, one past `±MAX_VAL` -- both *x* where it is one.  A zero
+        is `+0`.
+
+        Raises a `ValueError` if *x* is not finite or lies beyond `±infval`.
+        """
+        p, n = self.unbounded_params()
+        xr = round_prepare(x, p, n)
+        if isinstance(xr, Float):
+            if xr.is_nar():
+                raise ValueError(f'Expected a finite value, got x={x}')
+            xr = xr.as_real()
+        ys = []
+        for rm in (RoundingMode.RTN, RoundingMode.RTP):
+            y = xr.round(p, n, rm)
+            # a value, not a rounding's result: no flags
+            ys.append(Float() if y.is_zero() else Float(s=y.s, exp=y.exp, c=y.c))
+        below, above = ys
+        # the cut: only the format's values and `±infval` have ordinals
+        self.to_ordinal(below)
+        self.to_ordinal(above)
+        return below, above
 
     def _next_towards(self, x: Float, y: Float) -> Float:
         """
