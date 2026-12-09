@@ -24,7 +24,7 @@ class DefsAnalysis:
     """The targets bound within each block."""
 
 
-class _DefAnalysis(DefaultVisitor):
+class _DefsInstance(DefaultVisitor):
     """Visitor for definition analysis."""
 
     ast: FuncDef | StmtBlock
@@ -118,4 +118,4 @@ class Defs:
     def analyze(ast: FuncDef | StmtBlock) -> DefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
-        return DefsAnalysis(_DefAnalysis(ast).analyze())
+        return DefsAnalysis(_DefsInstance(ast).analyze())
