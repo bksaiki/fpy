@@ -245,7 +245,7 @@ def _why_not(site: _Site, facts: _Facts) -> str | None:
     """Why the factor may not leave *site*'s reduction, or `None` where it may."""
     if not facts.scopes.is_exact(site.red):
         return 'the reduction does not round exactly'
-    if not Purity.analyze_expr(site.factor, facts.def_use):
+    if not Purity.analyze_expr(site.factor, facts.def_use).pure:
         return 'the factor is not pure'
 
     varies = _varies(site, facts)

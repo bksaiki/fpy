@@ -264,7 +264,7 @@ class _ConstFoldInstance(DefaultTransformVisitor):
 
         if val is None:
             return None
-        if not all(Purity.analyze_expr(arg, self.def_use) for arg in operands):
+        if not all(Purity.analyze_expr(arg, self.def_use).pure for arg in operands):
             return None
         # the literal sits where the query sat, so the same context rounds it
         self.changed = True

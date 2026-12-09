@@ -2,6 +2,7 @@
 Definition analysis.
 """
 
+from dataclasses import dataclass
 
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
@@ -10,8 +11,18 @@ type _Defs = set[NamedId]
 type _DefMap = dict[StmtBlock, _Defs]
 
 __all__ = [
-    'DefAnalysis',
+    'Defs',
+    'DefsAnalysis',
 ]
+
+
+@dataclass
+class DefsAnalysis:
+    """Result of :meth:`Defs.analyze`."""
+
+    blocks: dict[StmtBlock, set[NamedId]]
+    """The targets bound within each block."""
+
 
 class _DefAnalysis(DefaultVisitor):
     """Visitor for definition analysis."""
@@ -96,7 +107,7 @@ class _DefAnalysis(DefaultVisitor):
         return self.blocks
 
 
-class DefAnalysis:
+class Defs:
     """
     Definition analysis.
 
@@ -104,7 +115,7 @@ class DefAnalysis:
     """
 
     @staticmethod
-    def analyze(ast: FuncDef | StmtBlock) -> _DefMap:
+    def analyze(ast: FuncDef | StmtBlock) -> DefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
-        return _DefAnalysis(ast).analyze()
+        return DefsAnalysis(_DefAnalysis(ast).analyze())

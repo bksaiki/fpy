@@ -124,6 +124,12 @@ Mechanical; together because neither changes behavior.
 
     .venv/bin/python -m pytest -n 4 -q tests/unit/analysis tests/unit/transform
 
+**Done.**  Both are dataclasses.  `Purity`'s recursive call reads `.pure`;
+`simplify_if.py` only names `Purity` in a docstring.
+`test_recursion_guard.py`'s cycle test calls `Purity.analyze` for its error
+alone; its comment about returning a `bool` went.  `tests/infra/analysis`'s
+`defs.py` and `purity.py` run clean.
+
 ### Phase 5 - Renames
 
 `PartialEvalInfo` to `PartialEvalAnalysis` (`partial_eval.py`, `array_size.py`,

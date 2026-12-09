@@ -63,7 +63,7 @@ class _Eliminator(DefaultTransformVisitor):
             #   (i)  unused ``NamedId`` leaves → ``UnderscoreId``
             #   (ii) all-underscore binding + pure RHS → drop the assign
             scrubbed = self._scrub_binding(assign.target, assign)
-            if self._all_underscore(scrubbed) and Purity.analyze_expr(assign.expr, self.def_use):
+            if self._all_underscore(scrubbed) and Purity.analyze_expr(assign.expr, self.def_use).pure:
                 self.eliminated = True
                 return None, ctx
             if scrubbed is not assign.target:
@@ -120,7 +120,7 @@ class _Eliminator(DefaultTransformVisitor):
                 # if False: ... -> (nothing)
                 self.eliminated = True
                 return None, ctx
-        elif self._is_empty_block(stmt.body) and Purity.analyze_expr(stmt.cond, self.def_use):
+        elif self._is_empty_block(stmt.body) and Purity.analyze_expr(stmt.cond, self.def_use).pure:
             # if _: pass -> (nothing)
             self.eliminated = True
             return None, ctx
@@ -140,16 +140,16 @@ class _Eliminator(DefaultTransformVisitor):
                 self.eliminated = True
                 iff, _ = self._visit_block(stmt.iff, ctx)
                 return iff, ctx
-        elif self._is_empty_block(stmt.ift) and self._is_empty_block(stmt.iff) and Purity.analyze_expr(stmt.cond, self.def_use):
+        elif self._is_empty_block(stmt.ift) and self._is_empty_block(stmt.iff) and Purity.analyze_expr(stmt.cond, self.def_use).pure:
             # if _: pass else: pass -> (nothing)
             self.eliminated = True
             return None, ctx
-        elif self._is_empty_block(stmt.ift) and Purity.analyze_expr(stmt.cond, self.def_use):
+        elif self._is_empty_block(stmt.ift) and Purity.analyze_expr(stmt.cond, self.def_use).pure:
             # if _: pass else: ... -> if not _: ...
             self.eliminated = True
             s = If1Stmt(Not(stmt.cond, stmt.loc), stmt.iff, loc=stmt.loc)
             return s, ctx
-        elif self._is_empty_block(stmt.iff) and Purity.analyze_expr(stmt.cond, self.def_use):
+        elif self._is_empty_block(stmt.iff) and Purity.analyze_expr(stmt.cond, self.def_use).pure:
             # if _: ... else: pass -> ...
             self.eliminated = True
             s = If1Stmt(stmt.cond, stmt.ift, loc=stmt.loc)
@@ -198,7 +198,7 @@ class _Eliminator(DefaultTransformVisitor):
     def _visit_effect(self, stmt: EffectStmt, ctx: None) -> tuple[Stmt | None, None]:
         # An expression statement whose value is discarded and whose
         # evaluation is observably pure has no effect.
-        if Purity.analyze_expr(stmt.expr, self.def_use):
+        if Purity.analyze_expr(stmt.expr, self.def_use).pure:
             self.eliminated = True
             return None, ctx
         return super()._visit_effect(stmt, ctx)
@@ -315,7 +315,7 @@ class _DeadCodeEliminate:
                  or _same_context(scope, by_site[enclosing[stmt]]))
                 and self._target_unused(stmt)
                 # dropping the block skips the context expression too
-                and Purity.analyze_expr(stmt.ctx, self.def_use)
+                and Purity.analyze_expr(stmt.ctx, self.def_use).pure
             ):
                 found.append(stmt)
 
@@ -362,7 +362,7 @@ class _DeadCodeEliminate:
                         elif (
                             isinstance(d.site, Assign)
                             and isinstance(d.site.target, Id)
-                            and Purity.analyze_expr(d.site.expr, self.def_use)
+                            and Purity.analyze_expr(d.site.expr, self.def_use).pure
                         ):
                             # assignment
                             unused_assign.add(d.site)

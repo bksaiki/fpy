@@ -222,7 +222,7 @@ def _why_not(
     if not isinstance(stmt, Assign) or not isinstance(stmt.target, NamedId):
         return 'not a simple assignment to a name'
     target = stmt.target
-    if not Purity.analyze_expr(stmt.expr, ctx.def_use):
+    if not Purity.analyze_expr(stmt.expr, ctx.def_use).pure:
         return f'`{target}` is bound to an impure expression'
     if _may_hold_list(stmt.expr, ctx.types):
         return f'`{target}` may hold a list'
@@ -335,7 +335,7 @@ def _invariant_exprs(
             return False
         if _may_hold_list(e, ctx.types) or _MayFail.of(e, ctx.ctx_use):
             return False
-        return Purity.analyze_expr(e, ctx.def_use)
+        return Purity.analyze_expr(e, ctx.def_use).pure
 
     return [h for e in _own_exprs(stmt) for h in _Maximal.of(e, ok)]
 

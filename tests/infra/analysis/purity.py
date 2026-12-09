@@ -27,22 +27,22 @@ def g(x: list[fp.Real]) -> fp.Real:
 
 
 def _test_example():
-    is_pure = fp.analysis.Purity.analyze(f.ast)
+    is_pure = fp.analysis.Purity.analyze(f.ast).pure
     assert not is_pure, f'Expected impure, got {is_pure} for {f}'
-    is_pure = fp.analysis.Purity.analyze(g.ast)
+    is_pure = fp.analysis.Purity.analyze(g.ast).pure
     assert not is_pure, f'Expected impure, got {is_pure} for {g}'
 
 
 def _test_unit():
     for core in all_tests():
-        is_pure = fp.analysis.Purity.analyze(core.ast)
+        is_pure = fp.analysis.Purity.analyze(core.ast).pure
         print('purity', core.name, is_pure)
 
 def _test_library():
     for mod in _modules:
         for obj in mod.__dict__.values():
             if isinstance(obj, fp.Function):
-                is_pure = fp.analysis.Purity.analyze(obj.ast)
+                is_pure = fp.analysis.Purity.analyze(obj.ast).pure
                 print('purity', obj.name, is_pure)
 
 

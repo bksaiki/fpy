@@ -78,8 +78,7 @@ class TestFormatInferGuard:
 class TestPurityGuard:
     def test_recursion_raises_call_graph_error(self):
         m = _make_self_cycle()
-        # Purity returns a bool; a structural cycle is an error, not a
-        # purity verdict — CallGraphError propagates.
+        # a structural cycle is an error, not a purity verdict
         with pytest.raises(CallGraphError):
             Purity.analyze(m.ast)
 
@@ -92,7 +91,7 @@ class TestPurityGuard:
         def f(x: fp.Real) -> fp.Real:
             return g(x) * 2
 
-        assert Purity.analyze(f.ast) is True
+        assert Purity.analyze(f.ast).pure is True
 
 
 class TestFuncInlineGuard:
