@@ -22,13 +22,13 @@ from .context_use import (
     ScopeContext,
 )
 from .define_use import DefCtx, DefineUse, DefineUseAnalysis, UseSite
-from .defs import DefAnalysis
-from .escape import Escape, EscapeSummary
+from .defs import Defs, DefsAnalysis
+from .escape import Escape, EscapeAnalysis
 from .format_infer import FormatAnalysis, FormatInfer
 from .hoistability import Hoistability, HoistabilityAnalysis
-from .live_vars import LiveVars
-from .partial_eval import PartialEval, PartialEvalInfo, base_env
-from .purity import Purity
+from .live_vars import LiveVars, LiveVarsAnalysis
+from .partial_eval import PartialEval, PartialEvalAnalysis, base_env
+from .purity import Purity, PurityAnalysis
 from .reachability import Reachability
 from .reaching_defs import (
     AssignDef,
@@ -46,7 +46,7 @@ from .storage_infer import (
     StorageSelectionError,
     of_bound,
 )
-from .syntax_check import FPySyntaxError, SyntaxCheck
+from .syntax_check import FPySyntaxError, SyntaxCheck, SyntaxCheckAnalysis
 from .type_infer import TypeAnalysis, TypeInfer, TypeInferError
 from .value_class import (
     ValueClass,

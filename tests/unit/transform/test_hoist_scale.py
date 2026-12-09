@@ -401,7 +401,7 @@ class TestTheConditionsOnTheMotivatingSchedule:
         reaching = def_use.reach[stmt]
         assert all(
             _from_before(reaching.get(name), loop, body, set())
-            for name in LiveVars.analyze(factor)
+            for name in LiveVars.analyze(factor).live
         )
 
 

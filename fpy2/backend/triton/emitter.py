@@ -2606,7 +2606,7 @@ class _Emitter(Visitor):
         cond = self._bind(self.emit(stmt.cond))
         # what the first arm overwrites that the merge or the second arm reads
         in_ctx = self.def_use.in_defs[ift]
-        reads = set() if iff is None else LiveVars.analyze(iff)
+        reads = set() if iff is None else LiveVars.analyze(iff).live
         saved = {
             v: self._bind(str(v))
             for v in sorted(self.def_use.mutated_in(ift))

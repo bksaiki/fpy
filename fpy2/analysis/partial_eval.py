@@ -27,7 +27,7 @@ from .define_use import DefineUse, DefineUseAnalysis, Definition, DefSite
 class _TopType:
     """SCCP lattice top — internal sentinel for "def was analyzed; not
     a single foldable value".  Stored only in the analysis instance's
-    ``by_def``; stripped from the public :class:`PartialEvalInfo`."""
+    ``by_def``; stripped from the public :class:`PartialEvalAnalysis`."""
 
     def __repr__(self) -> str:
         return '_TOP'
@@ -76,7 +76,7 @@ _FUNCS: dict[_Shape, Function] = {}
 
 
 @dataclass
-class PartialEvalInfo:
+class PartialEvalAnalysis:
     by_def: dict[Definition, Value]
     by_expr: dict[Expr, Value]
     def_use: DefineUseAnalysis
@@ -105,14 +105,14 @@ class _PartialEvalInstance(DefaultVisitor):
         self.by_def = {}
         self.by_expr = {}
 
-    def apply(self) -> PartialEvalInfo:
+    def apply(self) -> PartialEvalAnalysis:
         self._visit_function(self.func, None)
         # Strip ``_TOP`` from the public view — consumers see only
         # foldable :data:`Value` entries.
         public_by_def: dict[Definition, Value] = {
             d: v for d, v in self.by_def.items() if not isinstance(v, _TopType)
         }
-        return PartialEvalInfo(public_by_def, self.by_expr, self.def_use)
+        return PartialEvalAnalysis(public_by_def, self.by_expr, self.def_use)
 
     def _is_value(self, e: Expr) -> bool:
         return e in self.by_expr
@@ -463,9 +463,9 @@ class PartialEval:
     """
 
     @staticmethod
-    def apply(func: FuncDef, *, def_use: DefineUseAnalysis | None = None) -> PartialEvalInfo:
+    def apply(func: FuncDef, *, def_use: DefineUseAnalysis | None = None) -> PartialEvalAnalysis:
         """Run partial evaluation on *func* and return the
-        :class:`PartialEvalInfo`.  Pass an existing ``def_use=`` to
+        :class:`PartialEvalAnalysis`.  Pass an existing ``def_use=`` to
         avoid recomputing the def-use analysis."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')

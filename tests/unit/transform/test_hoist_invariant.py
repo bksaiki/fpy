@@ -450,7 +450,7 @@ class TestTheMotivatingSchedule:
             reaching = def_use.reach[stmt]
             return all(
                 _from_before(reaching.get(name), loop, body, set())
-                for name in LiveVars.analyze(factor)
+                for name in LiveVars.analyze(factor).live
             )
 
         assert not factor_is_invariant(before)

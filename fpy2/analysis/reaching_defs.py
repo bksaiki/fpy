@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
 from ..utils import Unionfind, default_repr
-from .defs import DefAnalysis
+from .defs import Defs
 from .live_vars import LiveVars
 from .reachability import Reachability, ReachabilityAnalysis
 
@@ -265,7 +265,7 @@ class _ReachingDefs(DefaultVisitor):
         self.ast = ast
         self.def_ids = def_ids
         self.reachability = Reachability.analyze(ast)
-        self.live_at_join = LiveVars.analyze_joins(ast) if isinstance(ast, FuncDef) else None
+        self.live_at_join = LiveVars.analyze(ast).live_at_join if isinstance(ast, FuncDef) else None
 
         self.indices = Unionfind()
         self.idx_to_def = {}
@@ -568,5 +568,5 @@ class ReachingDefs:
     def analyze(ast: FuncDef | StmtBlock) -> ReachingDefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'unexpected AST node {ast}')
-        def_ids = DefAnalysis.analyze(ast)
+        def_ids = Defs.analyze(ast).blocks
         return _ReachingDefs(ast, def_ids).analyze()

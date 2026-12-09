@@ -26,6 +26,12 @@ Open items left by the 2026-11 code review and cleanup (#369, #370).
   the arm claims `|x * 1| <= 1`.  Refine only where the `abs` rounds exactly,
   as digit bound's `_bound_by_test` does.
 
+- **A callee shadowed by a local passes the parser and fails at run time.**
+  The parser resolves a name in function position in the Python environment,
+  but the interpreter looks it up by name, locals first: `g = 1; return g(x)`
+  parses and type checks, then calls `1`.  Either reject a callee name bound
+  in the body, or resolve every call statically.
+
 ## Small fixes
 
 - **`AllocSite.kind` is a `str` used as an enum** (`analysis/alias.py`; compared

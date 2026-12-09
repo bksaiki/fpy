@@ -70,6 +70,14 @@ class _Env:
 
 
 @dataclass
+class SyntaxCheckAnalysis:
+    """Result of :meth:`SyntaxCheck.check`."""
+
+    free_vars: set[NamedId]
+    """The free variables given that the function references."""
+
+
+@dataclass
 class _Ctx:
     """Visitor context while syntax checking"""
 
@@ -421,11 +429,10 @@ class SyntaxCheck:
         free_vars: set[NamedId] | None = None,
         ignore_unknown: bool = True,
         allow_wildcard: bool = False
-    ) -> set[NamedId]:
+    ) -> SyntaxCheckAnalysis:
         """
-        Analyzes the function for syntax errors.
-
-        Returns the subset of `free_vars` that are relevant to FPy.
+        Analyzes the function for syntax errors, collecting the subset of
+        `free_vars` it references.
         """
 
         if not isinstance(func, FuncDef):
@@ -447,4 +454,4 @@ class SyntaxCheck:
                 )
 
         inst = SyntaxCheckInstance(func, free_vars, ignore_unknown, allow_wildcard)
-        return inst.analyze()
+        return SyntaxCheckAnalysis(inst.analyze())

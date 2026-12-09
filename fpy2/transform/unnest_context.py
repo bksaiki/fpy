@@ -1,9 +1,9 @@
 """Unnesting context statements."""
 
 from ..analysis import (
-    DefAnalysis,
     DefineUse,
     DefineUseAnalysis,
+    Defs,
     Purity,
     SyntaxCheck,
 )
@@ -72,17 +72,17 @@ class _Unnester(DefaultTransformVisitor):
         # them, so neither side of that swap may be observable.  Every context
         # in the run counts, not just the one at its root: peeling is bottom-up,
         # so a block nested inside one of these may be promoted alongside it.
-        if not Purity.analyze_expr(stmt.ctx, self.def_use):
+        if not Purity.analyze_expr(stmt.ctx, self.def_use).pure:
             return False
         for s in run:
             for nested in _Contexts.of(s):
-                if not Purity.analyze_expr(nested.ctx, self.def_use):
+                if not Purity.analyze_expr(nested.ctx, self.def_use).pure:
                     return False
 
         # ...and the header must not read a name the hoisted blocks rebind,
         # which would leave it reading the new value instead of the old
         block = StmtBlock(list(run))
-        rebound = DefAnalysis.analyze(block)[block]
+        rebound = Defs.analyze(block).blocks[block]
         if any(v.name in rebound for v in vars_in(stmt.ctx)):
             return False
 

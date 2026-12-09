@@ -207,7 +207,7 @@ from ..digit_bound import (
     DigitBoundInfer,
     DigitBoundParams,
 )
-from ..partial_eval import PartialEval, PartialEvalInfo, base_env
+from ..partial_eval import PartialEval, PartialEvalAnalysis, base_env
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis, TypeInfer
 from ..value_class import ValueClassAnalysis
@@ -1710,7 +1710,7 @@ class PreAnalyses:
     ctx_use: ContextUseAnalysis
     array_size: ArraySizeAnalysis
     alias: AliasAnalysis
-    partial_eval: PartialEvalInfo
+    partial_eval: PartialEvalAnalysis
 
 
 class PreAnalysisCache:
@@ -1838,7 +1838,7 @@ class FormatAnalysis:
     sizes -- reads it instead of recomputing.
     """
 
-    partial_eval: PartialEvalInfo
+    partial_eval: PartialEvalAnalysis
     """The partial evaluation this instantiation used, exposed for the same
     reason as :attr:`array_size`: ``Specialize`` reads the values a call site
     pins from it."""
@@ -1949,7 +1949,7 @@ class _FormatInferInstance(Visitor):
     type_info: TypeAnalysis
     ctx_use: ContextUseAnalysis
     array_size: ArraySizeAnalysis
-    partial_eval: PartialEvalInfo
+    partial_eval: PartialEvalAnalysis
     alias: AliasAnalysis
     pre: PreAnalyses
 

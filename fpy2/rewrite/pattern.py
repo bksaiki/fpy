@@ -58,7 +58,7 @@ class ExprPattern(Pattern):
 
         self.expr = stmts[0].expr
         self._func = func
-        self._vars = LiveVars.analyze(self.expr)
+        self._vars = LiveVars.analyze(self.expr).live
 
     def vars(self) -> set[NamedId]:
         """Returns the set of pattern variables."""
@@ -97,7 +97,7 @@ class StmtPattern(Pattern):
                 targets.add(d.name)
 
         # set of uses
-        live_vars = LiveVars.analyze(func)
+        live_vars = LiveVars.analyze(func).live
 
         self.block = func.body
         self._func = func

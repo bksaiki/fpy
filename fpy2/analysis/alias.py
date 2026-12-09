@@ -62,7 +62,7 @@ from .type_infer import TypeAnalysis, TypeInfer, TypeInferError
 if TYPE_CHECKING:
     # `escape` builds on this module; the dependency only goes the other way
     # at type-check time
-    from .escape import EscapeSummary
+    from .escape import EscapeAnalysis
 
 ELTS = None
 """Part key for the elements of a list.
@@ -627,7 +627,7 @@ class _Builder(DefaultVisitor):
     func: FuncDef
     def_use: DefineUseAnalysis
     types: TypeAnalysis
-    summaries: 'dict[FuncDef, EscapeSummary]'
+    summaries: 'dict[FuncDef, EscapeAnalysis]'
     linked: frozenset[tuple[int, int]]
     regions: _Regions
     sites: list[AllocSite]
@@ -637,7 +637,7 @@ class _Builder(DefaultVisitor):
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis,
                  type_info: TypeAnalysis,
-                 summaries: 'dict[FuncDef, EscapeSummary]',
+                 summaries: 'dict[FuncDef, EscapeAnalysis]',
                  linked: frozenset[tuple[int, int]]) -> None:
         self.func = func
         self.def_use = def_use
@@ -902,7 +902,7 @@ class _Builder(DefaultVisitor):
             case _:
                 raise RuntimeError(f'unreachable: {target}')
 
-    def _summary(self, e: Call) -> 'EscapeSummary | None':
+    def _summary(self, e: Call) -> 'EscapeAnalysis | None':
         """The callee's summary, computed when not given; ``None`` for a foreign
         function or one that does not type on its own, which means the
         conservative answer."""
@@ -1244,7 +1244,7 @@ class Alias:
         func: FuncDef,
         def_use: DefineUseAnalysis | None = None,
         type_info: TypeAnalysis | None = None,
-        summaries: 'dict[FuncDef, EscapeSummary] | None' = None,
+        summaries: 'dict[FuncDef, EscapeAnalysis] | None' = None,
         linked: frozenset[tuple[int, int]] = frozenset(),
     ) -> AliasAnalysis:
         """Compute what may refer to each list in *func*.

@@ -22,7 +22,7 @@ from ..analysis import (
     DefineUseAnalysis,
     ListSize,
     PartialEval,
-    PartialEvalInfo,
+    PartialEvalAnalysis,
     Purity,
     TypeAnalysis,
     TypeInfer,
@@ -173,7 +173,7 @@ class _ConstFoldInstance(DefaultTransformVisitor):
     ``enable_context``, otherwise → ``enable_op``."""
 
     func: FuncDef
-    partial_eval: PartialEvalInfo
+    partial_eval: PartialEvalAnalysis
     shape: _ShapeFacts | None
     def_use: DefineUseAnalysis
     enable_context: bool
@@ -184,7 +184,7 @@ class _ConstFoldInstance(DefaultTransformVisitor):
     def __init__(
         self,
         func: FuncDef,
-        partial_eval: PartialEvalInfo,
+        partial_eval: PartialEvalAnalysis,
         shape: _ShapeFacts | None,
         def_use: DefineUseAnalysis,
         enable_context: bool,
@@ -264,7 +264,7 @@ class _ConstFoldInstance(DefaultTransformVisitor):
 
         if val is None:
             return None
-        if not all(Purity.analyze_expr(arg, self.def_use) for arg in operands):
+        if not all(Purity.analyze_expr(arg, self.def_use).pure for arg in operands):
             return None
         # the literal sits where the query sat, so the same context rounds it
         self.changed = True
@@ -346,7 +346,7 @@ class ConstFold:
         func: FuncDef,
         *,
         def_use: DefineUseAnalysis | None = None,
-        partial_eval: PartialEvalInfo | None = None,
+        partial_eval: PartialEvalAnalysis | None = None,
         array_size: ArraySizeAnalysis | None = None,
         type_info: TypeAnalysis | None = None,
         enable_context: bool = True,
@@ -372,7 +372,7 @@ class ConstFold:
         func: FuncDef,
         *,
         def_use: DefineUseAnalysis | None = None,
-        partial_eval: PartialEvalInfo | None = None,
+        partial_eval: PartialEvalAnalysis | None = None,
         array_size: ArraySizeAnalysis | None = None,
         type_info: TypeAnalysis | None = None,
         enable_context: bool = True,

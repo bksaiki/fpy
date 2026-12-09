@@ -199,9 +199,9 @@ def _apply_fpy_decorator[**P, R](
         raise TypeError(f'`pre` and `spec` of `{func.__name__}` must be inline `lambda`s or FPy functions')
 
     if is_pattern:
-        free_vars = SyntaxCheck.check(ast, free_vars=free_vars, ignore_unknown=True, allow_wildcard=True)
+        free_vars = SyntaxCheck.check(ast, free_vars=free_vars, ignore_unknown=True, allow_wildcard=True).free_vars
     else:
-        free_vars = SyntaxCheck.check(ast, free_vars=free_vars)
+        free_vars = SyntaxCheck.check(ast, free_vars=free_vars).free_vars
     ast._meta = FuncMeta(free_vars, ctx, pre, spec, meta or {}, env)
 
     if not is_pattern:

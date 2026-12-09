@@ -50,7 +50,7 @@ from ...analysis import Definition
 from ...analysis.alias import AliasAnalysis, Region, region_sizes
 from ...analysis.array_size import ArraySizeAnalysis
 from ...analysis.define_use import DefineUseAnalysis
-from ...analysis.escape import EscapeSummary
+from ...analysis.escape import EscapeAnalysis
 from ...analysis.format_infer import FormatBound
 from ...analysis.reaching_defs import AssignDef
 from ...analysis.value_class import ClassBound
@@ -257,7 +257,7 @@ class Unbox:
         def_use: DefineUseAnalysis,
         *,
         is_called: bool = False,
-        summary: EscapeSummary | None = None,
+        summary: EscapeAnalysis | None = None,
         callees: dict[FuncDef, CalleeAbi] | None = None,
         array_size: ArraySizeAnalysis | None = None,
     ) -> UnboxAnalysis:

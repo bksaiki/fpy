@@ -16,7 +16,7 @@ _modules = [
 def _test_unit():
     for test in all_tests():
         print('dead_code', test.name)
-        defs = fp.analysis.DefAnalysis.analyze(test.ast)
+        defs = fp.analysis.Defs.analyze(test.ast)
         print(defs)
 
 def _test_library():
@@ -24,7 +24,7 @@ def _test_library():
         for obj in mod.__dict__.values():
             if isinstance(obj, fp.Function):
                 print('dead_code', obj.name)
-                defs = fp.analysis.DefAnalysis.analyze(obj.ast)
+                defs = fp.analysis.Defs.analyze(obj.ast)
                 print(defs)
 
 def test_defs():

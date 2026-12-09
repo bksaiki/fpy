@@ -29,7 +29,7 @@ from ...analysis.alias import AliasAnalysis
 from ...analysis.context_use import ContextUseAnalysis
 from ...analysis.define_use import DefineUseAnalysis
 from ...analysis.digit_bound import DigitBoundParams
-from ...analysis.escape import EscapeSummary
+from ...analysis.escape import EscapeAnalysis
 from ...analysis.format_infer import FormatAnalysis
 from ...analysis.storage_infer import StorageInfer
 from ...analysis.value_class import ClassBound, TupleClass, join_class
@@ -121,7 +121,7 @@ class SpecAnalyses:
     storage: CppStorage
     variables: VariableAnalysis
     alias: AliasAnalysis
-    summary: EscapeSummary
+    summary: EscapeAnalysis
     unbox: UnboxAnalysis | None
     ret_ty: CppType
 
@@ -492,7 +492,7 @@ class CppCompiler(Backend):
         while an entry that other functions call keeps its boundary ABI.
         """
         called = {id(c.ast) for f in specs for c in _function_calls(f.ast).values()}
-        summaries: dict[FuncDef, EscapeSummary] = {}
+        summaries: dict[FuncDef, EscapeAnalysis] = {}
         for f in specs:
             if only is not None and id(f.ast) not in only:
                 continue
@@ -573,7 +573,7 @@ class CppCompiler(Backend):
         func: Function,
         *,
         is_called: bool = False,
-        summaries: dict[FuncDef, EscapeSummary] | None = None,
+        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
         callee_abis: dict[FuncDef, CalleeAbi] | None = None,
         digit_bound_params: DigitBoundParams | None = None,
     ) -> SpecAnalyses:

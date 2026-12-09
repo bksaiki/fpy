@@ -2,7 +2,7 @@
 Transformation pass to lift context expressions to the top-level.
 """
 
-from ..analysis import PartialEval, PartialEvalInfo
+from ..analysis import PartialEval, PartialEvalAnalysis
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultTransformVisitor, DefaultVisitor
 from ..utils import Gensym
@@ -16,10 +16,10 @@ class _ContextFinder(DefaultVisitor):
     to the top-level.
     """
     func: FuncDef
-    eval_info: PartialEvalInfo
+    eval_info: PartialEvalAnalysis
     ctx_exprs: list[Expr]
 
-    def __init__(self, func: FuncDef, eval_info: PartialEvalInfo) -> None:
+    def __init__(self, func: FuncDef, eval_info: PartialEvalAnalysis) -> None:
         self.func = func
         self.eval_info = eval_info
         self.ctx_exprs = []
@@ -54,7 +54,7 @@ class _ContextLifter(DefaultTransformVisitor):
     expr_to_name: dict[Expr, NamedId]
     name_to_expr: dict[NamedId, Expr]
 
-    def __init__(self, func: FuncDef, eval_info: PartialEvalInfo, ctx_exprs: list[Expr]) -> None:
+    def __init__(self, func: FuncDef, eval_info: PartialEvalAnalysis, ctx_exprs: list[Expr]) -> None:
         self.func = func
         self.expr_to_name = {}
         self.name_to_expr = {}
@@ -95,12 +95,12 @@ class LiftContext:
     """
 
     @staticmethod
-    def apply(func: FuncDef, *, eval_info: PartialEvalInfo | None = None) -> FuncDef:
+    def apply(func: FuncDef, *, eval_info: PartialEvalAnalysis | None = None) -> FuncDef:
         return LiftContext.apply_with_edits(func, eval_info=eval_info).result
 
     @staticmethod
     def apply_with_edits(
-        func: FuncDef, *, eval_info: PartialEvalInfo | None = None
+        func: FuncDef, *, eval_info: PartialEvalAnalysis | None = None
     ) -> EditLog:
         """:meth:`apply`, with the record of the bindings it prepended.
 

@@ -2,6 +2,8 @@
 Pure function analysis.
 """
 
+from dataclasses import dataclass
+
 from ..ast import *
 from ..function import Function
 from ..number import Context
@@ -10,6 +12,14 @@ from .alias import Alias, AliasAnalysis
 from .call_graph import CallGraph
 from .define_use import DefineUse, DefineUseAnalysis
 from .type_infer import TypeInferError
+
+
+@dataclass
+class PurityAnalysis:
+    """Result of :meth:`Purity.analyze` and :meth:`Purity.analyze_expr`."""
+
+    pure: bool
+    """Is it free of side effects?"""
 
 
 class _ImpureError(Exception):
@@ -54,8 +64,7 @@ class _Purity(DefaultVisitor):
                 raise _ImpureError(f'Impure: Unknown function call {e}')
             case Function():
                 # user-defined function -> recursively check purity
-                is_pure = Purity.analyze(e.fn.ast)
-                if not is_pure:
+                if not Purity.analyze(e.fn.ast).pure:
                     raise _ImpureError(f'Impure: Call to impure function {e.fn.name}')
             case Primitive():
                 # primitive function -> impure unless declared pure
@@ -95,10 +104,8 @@ class Purity:
     """
 
     @staticmethod
-    def analyze(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> bool:
-        """
-        Analyze the given function and return True if it is pure, False otherwise.
-        """
+    def analyze(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> PurityAnalysis:
+        """Analyze whether the given function is pure."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
         # Guard against recursion: `_visit_call` recurses into callees,
@@ -107,13 +114,11 @@ class Purity:
         CallGraph.analyze(func)
         if def_use is None:
             def_use = DefineUse.analyze(func)
-        return _Purity(func, def_use).apply()
+        return PurityAnalysis(_Purity(func, def_use).apply())
 
     @staticmethod
-    def analyze_expr(expr: Expr, def_use: DefineUseAnalysis) -> bool:
-        """
-        Analyze the given expression and return True if it is pure, False otherwise.
-        """
+    def analyze_expr(expr: Expr, def_use: DefineUseAnalysis) -> PurityAnalysis:
+        """Analyze whether the given expression is pure."""
         if not isinstance(expr, Expr):
             raise TypeError(f'Expected `Expr`, got {type(expr)} for {expr}')
-        return _Purity(expr, def_use).apply()
+        return PurityAnalysis(_Purity(expr, def_use).apply())

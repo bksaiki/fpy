@@ -33,7 +33,7 @@ from ..analysis.call_graph import CallGraph
 from ..analysis.define_use import AssignDef, DefineUse
 from ..analysis.digit_bound import DigitBoundParams, DigitBoundStore, Terms
 from ..analysis.digit_bound.spaces import Key
-from ..analysis.escape import EscapeSummary
+from ..analysis.escape import EscapeAnalysis
 from ..analysis.format_infer import (
     FormatAnalysis,
     FormatBound,
@@ -44,7 +44,7 @@ from ..analysis.format_infer import (
     VarFormat,
     to_abstract,
 )
-from ..analysis.partial_eval import PartialEvalInfo
+from ..analysis.partial_eval import PartialEvalAnalysis
 from ..analysis.value_class import ValueClass, ValueClassInfer
 from ..ast import Call, Expr, ForeignVal, FuncDef
 from ..ast.visitor import DefaultTransformVisitor
@@ -420,7 +420,7 @@ def _pinned_value(v: object) -> _PinnedValue:
 
 
 def _pinnable_args(
-    callee: FuncDef, args: tuple[Expr, ...], pe: PartialEvalInfo,
+    callee: FuncDef, args: tuple[Expr, ...], pe: PartialEvalAnalysis,
 ) -> tuple[_PinnedValue, ...]:
     """The value each of *args* pins in *callee*, or ``None`` where it pins
     nothing.
@@ -709,7 +709,7 @@ class Specialize:
         params_for: dict[_SpecKey, DigitBoundParams] = {}
         # How many specs each relational call's key has split into.
         sites: Counter[_SpecKey] = Counter()
-        escapes: dict[FuncDef, EscapeSummary] = {}
+        escapes: dict[FuncDef, EscapeAnalysis] = {}
 
         public_keys: list[tuple[str, _SpecKey]] = []   # (entry_name, key) per public
 
