@@ -257,15 +257,14 @@ class OrdinalContext(Context):
     def format(self) -> OrdinalFormat:
         ...
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         """
         Maps a number to an ordinal number.
 
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the context has a maximum value.
+        In a context with a maximum value, `±infval` maps to the ordinal one
+        past `±MAX_VAL`.  Infinities and NaN have no ordinal.
         """
-        return self.format().to_ordinal(x, infval)
+        return self.format().to_ordinal(x)
 
     def to_fractional_ordinal(self, x: Float) -> Fraction:
         """
@@ -284,15 +283,11 @@ class OrdinalContext(Context):
         """
         return self.format().to_fractional_ordinal(x)
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         """
-        Maps an ordinal number to a number.
-
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the context has a maximum value.
+        Maps an ordinal number to a number: the inverse of `to_ordinal()`.
         """
-        return self._bind(self.format().from_ordinal(x, infval))
+        return self._bind(self.format().from_ordinal(x))
 
     def minval(self, s: bool = False) -> Float:
         """
@@ -303,65 +298,63 @@ class OrdinalContext(Context):
         """
         return self._bind(self.format().minval(s))
 
-    def next_towards(self, x: Float, y: Float, allow_inf: bool = False) -> Float:
+    def next_towards(self, x: Float, y: Float) -> Float:
         """
-        Returns the next representable value after `x` towards `y`.
+        Returns the next value after `x` towards `y`.
 
         Raises a `ValueError` if
         - `x` or `y` is not representable under this context, or
         - `x` or `y` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == y`
         """
-        return self._bind(self.format().next_towards(x, y, allow_inf))
+        return self._bind(self.format().next_towards(x, y))
 
-    def next_towards_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_towards_zero(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` towards zero.
+        Returns the next value after `x` towards zero.
 
         Raises a `ValueError` if
         - `x` is not representable under this context, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == 0`
         """
-        return self._bind(self.format().next_towards_zero(x, allow_inf))
+        return self._bind(self.format().next_towards_zero(x))
 
-    def next_away_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_away_zero(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` away from zero.
+        Returns the next value after `x` away from zero.
 
         Raises a `ValueError` if
         - `x` is not representable under this context, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == 0`
         """
-        return self._bind(self.format().next_away_zero(x, allow_inf))
+        return self._bind(self.format().next_away_zero(x))
 
-    def next_up(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_up(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` towards positive infinity.
-
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == +inf`
-        """
-        return self._bind(self.format().next_up(x, allow_inf))
-
-    def next_down(self, x: Float, allow_inf: bool = False) -> Float:
-        """
-        Returns the next representable value after `x` towards negative infinity.
+        Returns the next value after `x` towards positive infinity.
 
         Raises a `ValueError` if
         - `x` is not representable under this context, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == -inf`
+        - `x` is infinite
         """
-        return self._bind(self.format().next_down(x, allow_inf))
+        return self._bind(self.format().next_up(x))
+
+    def next_down(self, x: Float) -> Float:
+        """
+        Returns the next value after `x` towards negative infinity.
+
+        Raises a `ValueError` if
+        - `x` is not representable under this context, or
+        - `x` is `NaN`, or
+        - `x` is infinite
+        """
+        return self._bind(self.format().next_down(x))
 
 
 class SizedContext(OrdinalContext):

@@ -88,13 +88,12 @@ class OrdinalFormat(Format):
     """
 
     @abstractmethod
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         """
         Maps a number to an ordinal number.
 
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the format has a maximum value.
+        In a format with a maximum value, `±infval` maps to the ordinal one
+        past `±MAX_VAL`.  Infinities and NaN have no ordinal.
         """
         ...
 
@@ -117,13 +116,9 @@ class OrdinalFormat(Format):
         ...
 
     @abstractmethod
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         """
-        Maps an ordinal number to a number.
-
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the format has a maximum value.
+        Maps an ordinal number to a number: the inverse of `to_ordinal()`.
         """
         ...
 
@@ -137,27 +132,28 @@ class OrdinalFormat(Format):
         """
         ...
 
-    def _next_towards(self, x: Float, y: Float, allow_inf: bool = False) -> Float:
+    def _next_towards(self, x: Float, y: Float) -> Float:
         """
-        Returns the next representable value after `x` towards `y`.
+        Returns the next value after `x` towards `y`.
         """
         if y.isinf:
             step = -1 if y.s else 1
-            return self.from_ordinal(self.to_ordinal(x) + step, infval=allow_inf)
+            return self.from_ordinal(self.to_ordinal(x) + step)
         else:
             xord = self.to_ordinal(x)
             yord = self.to_ordinal(y)
             step = 1 if xord < yord else -1
-            return self.from_ordinal(xord + step, infval=allow_inf)
+            return self.from_ordinal(xord + step)
 
-    def next_towards(self, x: Float, y: Float, allow_inf: bool = False) -> Float:
+    def next_towards(self, x: Float, y: Float) -> Float:
         """
-        Returns the next representable value after `x` towards `y`.
+        Returns the next value after `x` towards `y`.
+        Past `±MAX_VAL`, it is `±infval`.
 
         Raises a `ValueError` if
         - `x` or `y` is not representable under this format, or
         - `x` or `y` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == y`
         """
         if not self.representable_in(x):
@@ -168,93 +164,90 @@ class OrdinalFormat(Format):
             raise ValueError('x is NaN', x)
         if y.isnan:
             raise ValueError('y is NaN', y)
-        if not allow_inf and x.isinf:
+        if x.isinf:
             raise ValueError('x is infinite', x)
         if x == y:
             raise ValueError('x and y are equal so there is no next value towards y', x, y)
-        return self._next_towards(x, y, allow_inf)
+        return self._next_towards(x, y)
 
-    def next_towards_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_towards_zero(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` towards zero.
+        Returns the next value after `x` towards zero.
 
         Raises a `ValueError` if
         - `x` is not representable under this format, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == 0`
         """
         if not self.representable_in(x):
             raise ValueError('x is not representable under this format', x)
         if x.isnan:
             raise ValueError('x is NaN', x)
-        if not allow_inf and x.isinf:
+        if x.isinf:
             raise ValueError('x is infinite', x)
         if x == 0:
             raise ValueError('x is zero so there is no next value towards zero', x)
-        return self._next_towards(x, self.from_ordinal(0), allow_inf)
+        return self._next_towards(x, self.from_ordinal(0))
 
-    def next_away_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_away_zero(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` away from zero.
+        Returns the next value after `x` away from zero.
+        Past `±MAX_VAL`, it is `±infval`.
 
         Raises a `ValueError` if
         - `x` is not representable under this format, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
+        - `x` is infinite
         - `x == 0`
         """
         if not self.representable_in(x):
             raise ValueError('x is not representable under this format', x)
         if x.isnan:
             raise ValueError('x is NaN', x)
-        if not allow_inf and x.isinf:
+        if x.isinf:
             raise ValueError('x is infinite', x)
         if x == 0:
             raise ValueError('x is zero so there is no next value away from zero', x)
         # zero is ordinal 0, so away from it is one ordinal further from 0
         xord = self.to_ordinal(x)
-        return self.from_ordinal(xord + (-1 if xord < 0 else 1), infval=allow_inf)
+        return self.from_ordinal(xord + (-1 if xord < 0 else 1))
 
-    def next_up(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_up(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` towards positive infinity.
+        Returns the next value after `x` towards positive infinity.
+        Past `MAX_VAL`, it is `infval`.
 
         Raises a `ValueError` if
         - `x` is not representable under this format, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == +inf`
+        - `x` is infinite
         """
         if not self.representable_in(x):
             raise ValueError('x is not representable under this format', x)
         if x.isnan:
             raise ValueError('x is NaN', x)
-        if not allow_inf and x.isinf:
+        if x.isinf:
             raise ValueError('x is infinite', x)
-        if x.isinf and not x.s:
-            raise ValueError('x cannot be positive infinity', x)
-        return self._next_towards(x, Float(isinf=True), allow_inf)
+        return self._next_towards(x, Float(isinf=True))
 
-    def next_down(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_down(self, x: Float) -> Float:
         """
-        Returns the next representable value after `x` towards negative infinity.
+        Returns the next value after `x` towards negative infinity.
+        Past `-MAX_VAL`, it is `-infval`.
 
         Raises a `ValueError` if
         - `x` is not representable under this format, or
         - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == -inf`
+        - `x` is infinite
         """
         if not self.representable_in(x):
             raise ValueError('x is not representable under this format', x)
         if x.isnan:
             raise ValueError('x is NaN', x)
-        if not allow_inf and x.isinf:
+        if x.isinf:
             raise ValueError('x is infinite', x)
-        if x.isinf and x.s:
-            raise ValueError('x cannot be negative infinity', x)
-        return self._next_towards(x, Float(isinf=True, s=True), allow_inf)
+        return self._next_towards(x, Float(isinf=True, s=True))
 
 
 class SizedFormat(OrdinalFormat):

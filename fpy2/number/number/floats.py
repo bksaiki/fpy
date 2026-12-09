@@ -904,35 +904,35 @@ class Float:
             raise TypeError(f'context must be an OrdinalContext to compute {op}: self={self}, ctx={self._ctx}')
         return self._ctx
 
-    def next_towards(self, other: Float, allow_inf: bool = False) -> Float:
+    def next_towards(self, other: Float) -> Float:
         """
-        Returns the next representable `Float` value after `self` towards `other`.
+        Returns the next `Float` value after `self` towards `other`.
         """
-        return self._ordinal_ctx('next_towards').next_towards(self, other, allow_inf=allow_inf)
+        return self._ordinal_ctx('next_towards').next_towards(self, other)
 
-    def next_towards_zero(self, allow_inf: bool = False) -> Float:
+    def next_towards_zero(self) -> Float:
         """
-        Returns the next representable `Float` value after `self` towards zero.
+        Returns the next `Float` value after `self` towards zero.
         """
-        return self._ordinal_ctx('next_towards_zero').next_towards_zero(self, allow_inf=allow_inf)
+        return self._ordinal_ctx('next_towards_zero').next_towards_zero(self)
 
-    def next_away_zero(self, allow_inf: bool = False) -> Float:
+    def next_away_zero(self) -> Float:
         """
-        Returns the next representable `Float` value after `self` away from zero.
+        Returns the next `Float` value after `self` away from zero.
         """
-        return self._ordinal_ctx('next_away_zero').next_away_zero(self, allow_inf=allow_inf)
+        return self._ordinal_ctx('next_away_zero').next_away_zero(self)
 
-    def next_up(self, allow_inf: bool = False) -> Float:
+    def next_up(self) -> Float:
         """
-        Returns the next representable `Float` value after `self` towards positive infinity.
+        Returns the next `Float` value after `self` towards positive infinity.
         """
-        return self._ordinal_ctx('next_up').next_up(self, allow_inf=allow_inf)
+        return self._ordinal_ctx('next_up').next_up(self)
 
-    def next_down(self, allow_inf: bool = False) -> Float:
+    def next_down(self) -> Float:
         """
-        Returns the next representable `Float` value after `self` towards negative infinity.
+        Returns the next `Float` value after `self` towards negative infinity.
         """
-        return self._ordinal_ctx('next_down').next_down(self, allow_inf=allow_inf)
+        return self._ordinal_ctx('next_down').next_down(self)
 
 
 def same_value(a: Float | None, b: Float | None) -> bool:

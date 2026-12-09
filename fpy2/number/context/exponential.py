@@ -134,15 +134,13 @@ class ExpFormat(EncodableFormat):
             raise ValueError(f'can only convert a finite value x={x}')
         return x.e + self.ebias
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         if not isinstance(x, Float):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'not representable under this format: x={x}')
-        if infval:
-            raise ValueError(f'infval={infval} is not supported for ExpFormat')
         if x.isnan:
             raise ValueError(f'can only convert a finite value x={x}')
+        if not self.representable_in(x) and x != self.infval():
+            raise ValueError(f'not representable under this format: x={x}')
         return self._to_ordinal(x)
 
     def to_fractional_ordinal(self, x: Float) -> Fraction:
@@ -167,13 +165,13 @@ class ExpFormat(EncodableFormat):
         below_ord = self._to_ordinal(below)
         return Fraction(below_ord) + t
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an integer, got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError(f'infval={infval} is not supported for ExpFormat')
+        if x == self._to_ordinal(self.maxval()) + 1:
+            return self.infval()
         if x < 0 or x >= bitmask(self.nbits):
-            raise ValueError(f'x={x} must be on [0, {bitmask(self.nbits)})')
+            raise ValueError(f'x={x} must be on [0, {bitmask(self.nbits)}]')
         return self.decode(x)
 
     def minval(self, s: bool = False) -> Float:

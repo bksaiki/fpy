@@ -173,13 +173,11 @@ class MPSFloatFormat(OrdinalFormat):
         uord = (eord << (self.pmax - 1)) + mord
         return (-1 if x.s else 1) * uord
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         if not isinstance(x, Float):
             raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
         if not self.representable_in(x):
             raise ValueError(f'x={x} is not representable under this format')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
         if x.is_nar():
             raise ValueError(f'Expected a finite value for x={x}')
         return self._to_ordinal(x.as_real())
@@ -204,11 +202,9 @@ class MPSFloatFormat(OrdinalFormat):
         below_ord = self._to_ordinal(below)
         return Fraction(below_ord) + t
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
 
         s = x < 0
         uord = abs(x)

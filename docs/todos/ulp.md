@@ -1,0 +1,230 @@
+# Ordinals, distance, next values and ulps in the number library
+
+Implementation plan.  The design is settled; what follows is the phase
+breakdown, one phase per commit.
+
+## Working policy
+
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full suites run once,
+  after the last phase.
+- **Comments stay succinct**; process notes -- what was tried, what a phase
+  decided -- belong here, not in source comments.
+- **Design docs are synced after the last phase**, so they never describe an
+  intermediate state.  Each phase records its decisions here instead.
+- **Design docs stay succinct**: only what a reader needs to understand the
+  current implementation.
+- **Tests stay minimal**: one property test or one table per phase, in
+  `tests/unit/number/test_context.py` `TestOrdinalContext`, beside the
+  existing per-operation tests.
+
+## Context
+
+`OrdinalFormat` numbers its representable values (`to_ordinal`,
+`from_ordinal`), extends that to every finite value by
+`to_fractional_ordinal`, and steps between them with five operations --
+`next_up`, `next_down`, `next_away_zero`, `next_towards_zero`,
+`next_towards(y)` -- which `Context` and `Float` delegate to (`format.py`,
+`context.py`, `floats.py`).  `metrics.ordinal_error` is
+`|to_fractional_ordinal(x) − to_fractional_ordinal(y)|`.
+
+Today, on FP32:
+
+| case | today |
+|---|---|
+| `next_*` of an `x` not representable | error |
+| `next_up(max)` | `from_ordinal`'s raw `ValueError` |
+| `next_up(−∞, allow_inf=True)` | `TypeError`: `_next_towards` calls `to_ordinal` without `infval` |
+| `next_up(−min)` | `+0` (IEEE 754: `−0`) |
+| `next_away_zero(±0)` | error (C: `±min`) |
+| `next_towards(x, x)` | error (C: `x`) |
+| `to_ordinal(x, infval=True)`, `from_ordinal(n, infval=True)` | map `±∞` to `±(ord(max) + 1)` |
+| `MPBFloatFormat.to_fractional_ordinal` past `max` | keeps counting in the unbounded format |
+| ulps | none |
+
+`RealFloat.next_*` (`reals.py`) is a raw value's step, with no notion of a
+format, and is out of scope.
+
+## Design
+
+The neighbours are part of rounding's specification: for `x` not
+representable, every rounding mode picks one of `next_down(x)` and
+`next_up(x)` (RTP/RTN, RAZ/RTZ the pair by sign, nearest by distance, RTO
+the odd one).  So everything here is defined wherever rounding is, on the
+*format*: the context's overflow rule does not apply (under `SATURATE`,
+RTP gives `max` past it; `next_up` gives `infval`).
+
+### Scope and inputs
+
+- **Ordinal formats only**, as `Float._ordinal_ctx` checks today.
+- **Inputs:** any finite `x` that `Context.round` accepts (`Real |
+  RealFloat | str`).
+- **Non-finite inputs raise.**  Infinities and NaN have no ordinal, so no
+  ordinal, distance, neighbour or ulp; mapping an infinity (say to
+  `±infval`) is the caller's job.
+- **`infval`** is the bounded format's own "next value after the maximum"
+  (`SizedFormat.infval`): `max` plus its binade spacing, in every bounded
+  format, with or without infinities.  Beyond `±infval` there is nothing:
+  a finite `|x| > infval` raises.  An unbounded format has no `infval`.
+- **Bracketing:** an unrepresentable `x` lies between neighbours
+  `y1 < x < y2`, found by the raw directed rounding `RealFloat.round(p, n,
+  rm)` -- no overflow rule, as `to_fractional_ordinal` already uses in
+  `exponential.py` -- with `±infval` as the last step past `±max`.  One
+  helper, shared by everything below.
+
+### Ordinals and distance
+
+- **Ordinals span `[−infval, infval]`:** `to_ordinal(±infval) =
+  ±(ord(max) + 1)`, and `from_ordinal` inverts it.  The `infval` flag on
+  both goes.
+- **`fo` (`to_fractional_ordinal`)** is linear between neighbours,
+  `fo(x) = ord(y1) + (x − y1)/(y2 − y1)` -- so strictly increasing; the
+  contract no longer leaves the interpolation "up to the format".  Zeros
+  are 0.
+- **`dist(x, y) = fo(x) − fo(y)`**, on `OrdinalFormat`, which
+  `OrdinalContext` delegates to as it does `fo`: the signed count of steps
+  from `y` to `x` in units of ulp -- positive if `x > y`, negative if
+  `x < y`, zero if equal (`dist(+0, −0) = 0`).
+- **`metrics.ordinal_error`** is `|dist(x, y)|`.
+
+### Neighbours
+
+- **On representable values** they step through ordinals: `next_up(max) =
+  infval`, `next_down(infval) = max`, and a step outward from `±infval`
+  raises.  IEEE 754's `nextUp(max) = +∞` is overflow, which is the
+  context's.
+- **Off them**, `next_up(x) = next_up(round_down(x)) = y2`,
+  `next_down(x) = next_down(round_up(x)) = y1`, and the zero pair alike.
+- **`next_towards(x, x) = x`**, representable or not, as C's `nextafter`.
+- **Zero:** a zero result takes `x`'s sign where the format has that zero,
+  `+0` otherwise (`enable_neg_zero=False`, FNUZ):
+  `next_up(−min) = −0`, `next_away_zero(±0) = ±min`.
+- **`allow_inf` goes**: no step reaches an infinity.
+
+### Ulps
+
+The gaps between neighbours, each defined exactly where its neighbour is:
+
+    ulp_up(x)   = next_up(x)   − round_down(x)
+    ulp_down(x) = round_up(x)  − next_down(x)
+
+with `ulp_above` (away from zero) and `ulp_below` (toward zero) the pair by
+`x`'s sign.  Off the format all four are `y2 − y1`, the spacing around `x`
+(Harrison's ulp); past `max`, `infval − max`, `max`'s binade spacing.  On
+`OrdinalFormat`, which `Context` and `Float` delegate to, as for `next_*`.
+
+| operation | defined for finite `x` |
+|---|---|
+| `next_up`, `ulp_up` | `−infval ≤ x < infval` |
+| `next_down`, `ulp_down` | `−infval < x ≤ infval` |
+| `next_away_zero`, `ulp_above` | `\|x\| < infval` |
+| `next_towards_zero`, `ulp_below` | `\|x\| ≤ infval`; `ulp_below(±0)` raises |
+
+### Identities
+
+What the tests check, across phases:
+
+- `ctx.round(x)` is `x` if representable, else the mode's choice of
+  `next_down(x)` and `next_up(x)` -- rounding's truncate-and-increment
+  against the ordinal steps.
+- `dist(next_up(x), round_down(x)) = 1`.
+- Off the format, `dist(x, y1) · (y2 − y1) = x − y1`.
+
+## Phases
+
+### Phase 1 - Ordinals reach `±infval`
+
+`to_ordinal`/`from_ordinal` span `[−infval, infval]` in the bounded
+formats (`mpb_float.py`, `mpb_fixed.py`, `exponential.py`; `efloat.py`
+passes through), and the `infval` flag goes from every format's signature
+(the unbounded `mp_fixed.py` and `mps_float.py` too), `OrdinalContext`, and
+`format.py`'s `_next_towards`.  `allow_inf` only forwarded the flag,
+so it goes too, from `Context` and `Float`; `next_up(max) = infval` falls
+out.  `mpb_fixed.py:537` drops its `infval=False`.
+`tests/infra/fpcore/diff_test.py` `_rand_edge` takes the value past `b` as
+`ctx.round(ctx.from_ordinal(ctx.to_ordinal(b) + 1))`, which overflows to
+`+∞` where the flag gave it.
+
+Test: `test_format.py`'s two tests of the flag become one -- `±infval`
+round-trips through the ordinals, `±(ord(max) + 1)` with and without
+infinities, and one past it raises.
+
+    .venv/bin/python -m pytest -q tests/unit/number
+
+**Done.**  A bounded format takes `±infval` from its unbounded format's
+ordinals (`_mps_fmt`/`_mp_fmt`), so it equals `infval()` by construction;
+`ExpFormat` has only `+infval`, having no negatives.  `EFloatFormat`
+delegates, rejecting only what it excludes from its bounded format.  Each
+format keeps its error type for infinities and NaN.  The `next_*`
+docstrings say "the next value", past `±MAX_VAL` `±infval`; they still
+reject `±infval` as an input until Phase 3.  `diff_test.py` rounds the
+value past `±MAX_VAL`, giving `±∞` as before.
+
+### Phase 2 - Fractional ordinals and distance
+
+The bracketing helper; `to_fractional_ordinal` through it -- linear,
+`±infval` its ends, beyond and non-finite raising, `round`'s inputs;
+`dist` on `OrdinalFormat` and `OrdinalContext`; `metrics.ordinal_error`
+through `dist`.
+
+Test: one property test -- `dist`'s sign matches the comparison, and off
+the format `dist(x, y1) · (y2 − y1) = x − y1`.
+
+    .venv/bin/python -m pytest -q tests/unit/number tests/unit/libraries
+
+### Phase 3 - Neighbours on representable values
+
+The zero-sign rule, `next_towards(x, x) = x`, a step outward from
+`±infval` raising, non-finite inputs raising (which turns the `−∞` crash
+into a stated error).
+
+Test: one table on FP32 (`max`, `±infval`, `±0`, `±min`, `±∞` and NaN
+raising, `next_towards(x, x)`), plus two context variants -- no `−0`, and
+no infinities (`next_up(max)` still `infval`) -- and `dist(next_up(x), x)
+= 1` for representable `x`.
+
+    .venv/bin/python -m pytest -q tests/unit/number/test_context.py
+
+### Phase 4 - Neighbours off the format
+
+The five operations accept any finite `x` that `round` accepts, through the
+bracketing helper; `|x| > infval` raises.  `Context` and `Float` widen
+their signatures.
+
+Test: one property test, parametrized over rounding modes -- the rounding
+identity, and `dist(next_up(x), round_down(x)) = 1` off the format.
+
+    .venv/bin/python -m pytest -q tests/unit/number/test_context.py
+
+### Phase 5 - Ulps
+
+`ulp_up`, `ulp_down`, `ulp_above`, `ulp_below` on `OrdinalFormat`, which
+`Context` and `Float` delegate to.
+
+Test: one property test -- each ulp is the gap its identity names, and
+raises exactly where its neighbour does -- and the edges (`max`,
+`±infval`, `±0`, `±∞`, NaN).
+
+    .venv/bin/python -m pytest -q tests/unit/number/test_context.py
+
+### After the last phase
+
+- `HISTORY.md` at the next release: `allow_inf` and the ordinal `infval`
+  flag removed; `next_up(max)` is `infval`; the operations accept
+  unrepresentable `x` and raise on non-finite ones; the zero and
+  `next_towards` edges change; `dist` and the ulps added.
+- `docs/source/libraries/metrics.rst`: `ordinal_error` through `dist`.
+- `docs/todos/unfold-rto.md`: record that a neighbour is a strict directed
+  rounding (it differs from RTP/RTN only on representable values).
+- Full suites and lint, once:
+
+      .venv/bin/python -m pytest -n 4 tests/unit
+      .venv/bin/python -m tests.infra
+      make lint
+
+## Open items
+
+None: the semantics were settled in discussion.

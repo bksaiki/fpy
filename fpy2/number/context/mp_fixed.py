@@ -121,13 +121,11 @@ class MPFixedFormat(OrdinalFormat):
             c *= -1
         return c
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         if not isinstance(x, Float):
             raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
         if not self.representable_in(x):
             raise ValueError(f'Expected representable \'Float\', got x={x}')
-        if infval:
-            raise ValueError('infvalue=True is invalid for formats without maximum value')
         if x.is_nar():
             raise ValueError(f'Expected a finite value for={x}')
         return self._to_ordinal(x.as_real())
@@ -157,11 +155,9 @@ class MPFixedFormat(OrdinalFormat):
         t = delta_x.as_rational() / delta.as_rational()
         return Fraction(below_ord) + t
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
 
         s = x < 0
         uord = abs(x)

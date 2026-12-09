@@ -290,19 +290,21 @@ class TestFloatFormatSpecialValues:
         # finite values are unaffected
         assert fmt.representable_in(fp.RealFloat(exp=0, c=50))
 
-    def test_from_ordinal_inf_gated_by_enable_inf(self):
-        # sentinel ordinal maps to inf only when the format has infinity
-        f_inf = self._mpb(enable_inf=True)
-        f_noinf = self._mpb(enable_inf=False)
-        sentinel = f_inf._pos_maxval_ord + 1
-        assert f_inf.from_ordinal(sentinel, infval=True).isinf
-        with pytest.raises(ValueError):
-            f_noinf.from_ordinal(sentinel, infval=True)
-
-    def test_fixed_from_ordinal_inf_gated_by_enable_inf(self):
-        fmt = fp.number.format.MPBFixedFormat(-1, fp.RealFloat(c=7))
-        with pytest.raises(ValueError):
-            fmt.from_ordinal(fmt._pos_maxval_ord + 1, infval=True)
+    @pytest.mark.parametrize('enable_inf', [True, False])
+    def test_infval_is_the_ordinal_past_max(self, enable_inf: bool):
+        """`±infval` is one ordinal past `±MAX_VAL`, with or without
+        infinities; one further has none, and neither has an infinity."""
+        for fmt in (self._mpb(enable_inf=enable_inf),
+                    fp.number.format.MPBFixedFormat(-1, fp.RealFloat(c=7), enable_inf=enable_inf)):
+            for s in (False, True):
+                i = fmt.to_ordinal(fmt.infval(s))
+                assert i == fmt.to_ordinal(fmt.maxval(s)) + (-1 if s else 1)
+                assert fmt.from_ordinal(i) == fmt.infval(s)
+                with pytest.raises(ValueError):
+                    fmt.from_ordinal(i + (-1 if s else 1))
+            if enable_inf:
+                with pytest.raises((TypeError, ValueError)):
+                    fmt.to_ordinal(fp.number.Float.inf())
 
     def test_context_from_format_keeps_disabled_specials(self):
         for fmt in (self._mpb(enable_nan=False), self._mpb(enable_inf=False)):

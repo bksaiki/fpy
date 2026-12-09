@@ -175,18 +175,20 @@ class EFloatFormat(EncodableFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mpb_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float) or not self.representable_in(x):
-            raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mpb_fmt.to_ordinal(x, infval=infval)
+    def to_ordinal(self, x: Float) -> int:
+        if not isinstance(x, Float):
+            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
+        if not self.representable_in(x) and self._mpb_fmt.representable_in(x):
+            raise TypeError(f'Expected a representable \'Float\', got x={x}')
+        return self._mpb_fmt.to_ordinal(x)
 
     def to_fractional_ordinal(self, x: Float) -> Fraction:
         if not isinstance(x, Float):
             raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
         return self._mpb_fmt.to_fractional_ordinal(x)
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
-        return self._mpb_fmt.from_ordinal(x, infval=infval)
+    def from_ordinal(self, x: int) -> Float:
+        return self._mpb_fmt.from_ordinal(x)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this format."""

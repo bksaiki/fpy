@@ -172,45 +172,32 @@ class MPBFloatFormat(SizedFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mps_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def to_ordinal(self, x: Float) -> int:
         if not isinstance(x, Float):
             raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'Expected a representable \'Float\', got x={x}')
-
-        if x.isnan:
+        if x.is_nar():
             raise TypeError(f'Expected a finite value for x={x}')
-        elif x.isinf:
-            if not infval:
-                raise TypeError(f'Expected a finite value for x={x}')
-            elif x.s:
-                return self._neg_maxval_ord - 1
-            else:
-                return self._pos_maxval_ord + 1
-        else:
+        if self.representable_in(x):
             return self._mps_fmt.to_ordinal(x)
+        # `±infval`: one step past `±MAX_VAL` in the unbounded format
+        if self._mps_fmt.representable_in(x):
+            i = self._mps_fmt.to_ordinal(x)
+            if i in (self._neg_maxval_ord - 1, self._pos_maxval_ord + 1):
+                return i
+        raise ValueError(f'Expected a representable \'Float\' or `±infval`, got x={x}')
 
     def to_fractional_ordinal(self, x: Float) -> Fraction:
         if not isinstance(x, Float):
             raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
         return self._mps_fmt.to_fractional_ordinal(x)
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-
-        # sentinel ordinals map to infinity only when this format has it
-        allow_inf = infval and self.enable_inf
-        if x > self._pos_maxval_ord:
-            if not allow_inf or x > self._pos_maxval_ord + 1:
-                raise ValueError(f'Expected an \'int\' between {self._neg_maxval_ord} and {self._pos_maxval_ord}, got x={x}')
-            return Float(isinf=True)
-        elif x < self._neg_maxval_ord:
-            if not allow_inf or x < self._neg_maxval_ord - 1:
-                raise ValueError(f'Expected an \'int\' between {self._neg_maxval_ord} and {self._pos_maxval_ord}, got x={x}')
-            return Float(s=True, isinf=True)
-        else:
-            return self._mps_fmt.from_ordinal(x)
+        lo, hi = self._neg_maxval_ord - 1, self._pos_maxval_ord + 1
+        if not lo <= x <= hi:
+            raise ValueError(f'Expected an \'int\' between {lo} and {hi}, got x={x}')
+        return self._mps_fmt.from_ordinal(x)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this format, raising for `s=True` where it
