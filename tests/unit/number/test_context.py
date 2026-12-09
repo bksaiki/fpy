@@ -154,43 +154,31 @@ class TestOrdinalContext():
 
     @given(
         _ordinal_contexts().flatmap(
-            lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
-        ))
-    def test_neighbours(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat]):
-        """`x` lies between its neighbors, equal exactly when `x` is a value
-        and otherwise one ordinal apart; only past `±infval` has none."""
-        ctx, x = ctx_x
-        fmt = ctx.format()
-        if isinstance(ctx, fp.SizedContext):
-            lo, hi = _past(ctx, ctx.smallest(), -1), _past(ctx, ctx.largest(), 1)
-            if not lo <= x <= hi:
-                with pytest.raises(ValueError):
-                    fmt._neighbours(x)
-                return
-        below, above = fmt._neighbours(x)
-        assert below <= x <= above
-        assert fmt.to_ordinal(above) - fmt.to_ordinal(below) == (0 if below == x else 1)
-
-
-    @given(
-        _ordinal_contexts().flatmap(
             lambda ctx: st.tuples(
                 st.just(ctx),
                 real_floats(prec_max=16, exp_min=-100, exp_max=100),
                 real_floats(prec_max=16, exp_min=-100, exp_max=100),
             )))
     def test_dist(self, ctx_x_y: tuple[fp.OrdinalContext, fp.RealFloat, fp.RealFloat]):
-        """`dist`'s sign is the comparison's, and between neighbors it
-        counts in units of their gap."""
+        """Only past `±infval` is there no fractional ordinal; otherwise
+        `dist`'s sign is the comparison's, and off the format it counts in
+        units of the gap between `x`'s steps."""
         ctx, x, y = ctx_x_y
-        try:
-            d = ctx.dist(x, y)
-            below, above = ctx.format()._neighbours(x)
-        except ValueError:
-            return      # beyond `±infval`: `test_neighbours`
+        fmt = ctx.format()
+        if isinstance(ctx, fp.SizedContext):
+            lo, hi = _past(ctx, ctx.smallest(), -1), _past(ctx, ctx.largest(), 1)
+            if not lo <= x <= hi:
+                with pytest.raises(ValueError):
+                    ctx.to_fractional_ordinal(x)
+                return
+            assume(lo <= y <= hi)
+        d = ctx.dist(x, y)
         assert (d > 0, d < 0) == (x > y, x < y)
-        lo, hi = below.as_rational(), above.as_rational()
-        assert ctx.dist(x, below) * (hi - lo) == x.as_rational() - lo
+        p, n = fmt.unbounded_params()
+        if not x.is_zero() and fmt._ordinal(fp.Float.from_real(x)) is None:
+            below, above = x.next_down(p, n), x.next_up(p, n)
+            a, b = below.as_rational(), above.as_rational()
+            assert ctx.dist(x, below) * (b - a) == x.as_rational() - a
 
 
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:

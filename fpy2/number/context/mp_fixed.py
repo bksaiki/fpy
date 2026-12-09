@@ -120,13 +120,9 @@ class MPFixedFormat(OrdinalFormat):
             c *= -1
         return c
 
-    def to_ordinal(self, x: Float) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'Expected representable \'Float\', got x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not self.representable_in(x):
+            return None
         return self._to_ordinal(x.as_real())
 
     def unbounded_params(self) -> tuple[int | None, int | None]:

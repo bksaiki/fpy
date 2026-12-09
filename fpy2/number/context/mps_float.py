@@ -172,13 +172,9 @@ class MPSFloatFormat(OrdinalFormat):
         uord = (eord << (self.pmax - 1)) + mord
         return (-1 if x.s else 1) * uord
 
-    def to_ordinal(self, x: Float) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'x={x} is not representable under this format')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not self.representable_in(x):
+            return None
         return self._to_ordinal(x.as_real())
 
     def unbounded_params(self) -> tuple[int | None, int | None]:

@@ -69,16 +69,17 @@ RTP gives `max` past it; `next_up` gives `infval`).
   (`SizedFormat.infval`): `max` plus its binade spacing, in every bounded
   format, with or without infinities.  Beyond `±infval` there is nothing:
   a finite `|x| > infval` raises.  An unbounded format has no `infval`.
-- **Neighbors are rounding with the mode left open.**  Every context's
-  `_round_at` handles special values, then an exact zero, then rounds raw
-  in the format's unbounded `(p, n)` system -- `x.round(p, n, rm)` -- then
-  applies its overflow rule.  Every ordinal format is such a system cut by
-  bounds (MPS/MPB float `(p, n)`, MP/MPB fixed `(None, n)`, exponential
-  `(1, None)`, EFloat its MPB format's).  So an unrepresentable `x` lies
-  between neighbors `y1 < x < y2` that are that raw rounding with RTN and
-  RTP, and the cut needs no code of its own: `to_ordinal` accepts exactly
-  the format's values and `±infval`, so it raises beyond.  One method,
-  `OrdinalFormat._neighbors`, shared by everything below.
+- **Every ordinal format is an unbounded `(p, n)` system cut by bounds**
+  (MPS/MPB float `(p, n)`, MP/MPB fixed `(None, n)`, exponential `(1,
+  emin − 1)`, EFloat its MPB format's) -- the system every context's
+  `_round_at` rounds raw in (`x.round(p, n, rm)`) before its overflow rule.
+- **Neighbors live with the system, in the value layer.**
+  `RealFloat.next_*(p, n)` step on the system, and off it -- where they
+  raise today -- they are the directed roundings: `next_up` RTP,
+  `next_down` RTN, `next_away_zero` RAZ, `next_towards_zero` RTZ.  The
+  format adds only its cut: `to_ordinal` accepts exactly its values and
+  `±infval`, so a step beyond raises.  No rounding mode appears in
+  `format.py`.
 - **The format names its system** (`unbounded_params()`, its `(p, n)`):
   a context's `round_params` is not it -- it adds the stochastic bits and is
   `(None, None)` without them.  Preparing an input (`_round_prepare`: MPFR
@@ -102,16 +103,17 @@ RTP gives `max` past it; `next_up` gives `infval`).
 
 ### Neighbors
 
-- **On representable values** they step through ordinals: `next_up(max) =
-  infval`, `next_down(infval) = max`, and a step outward from `±infval`
-  raises.  IEEE 754's `nextUp(max) = +∞` is overflow, which is the
-  context's.
-- **Off them**, `next_up(x) = next_up(round_down(x)) = y2`,
-  `next_down(x) = next_down(round_up(x)) = y1`, and the zero pair alike.
+- **The format's `next_*` are `x.next_*(p, n)` and the cut**, on its
+  values and off them alike: `next_up(max) = infval`, `next_down(infval) =
+  max`, and a step outward from `±infval` raises.  IEEE 754's
+  `nextUp(max) = +∞` is overflow, which is the context's.  Off the format,
+  `next_up(x) = y2`, `next_down(x) = y1`, and the zero pair alike.
 - **`next_towards(x, x) = x`**, representable or not, as C's `nextafter`.
 - **Zero:** a zero result takes `x`'s sign where the format has that zero,
   `+0` otherwise (`enable_neg_zero=False`, FNUZ):
-  `next_up(−min) = −0`, `next_away_zero(±0) = ±min`.
+  `next_up(−min) = −0`, `next_away_zero(±0) = ±min` -- the value layer's
+  answers, then the format's rule.  `next_towards_zero(±0) = ±0`, where
+  `RealFloat` raises.
 - **`allow_inf` goes**: no step reaches an infinity.
 
 ### Ulps
@@ -196,7 +198,8 @@ nothing above it.  The neighbors come back without the rounding's flags.
 Where a format has no `±infval` the test takes its range's end instead:
 the exponential format has no lower neighbor below its least value, and
 an unsigned fixed format's `−infval` is one quantum below zero.  The test
-fails if the bound check is dropped or RTN becomes RTZ.
+fails if the bound check is dropped or RTN becomes RTZ.  `_neighbors` is
+superseded by Phase 4.
 
 ### Phase 3 - Fractional ordinals and distance
 
@@ -221,27 +224,51 @@ finite `x`, went: beyond `±infval` there is none, and `test_dist` covers
 the rest.  `test_dist` fails if the interpolation is replaced by a
 constant.
 
-### Phase 4 - Neighbors on representable values
+### Phase 4 - Neighbors in the value layer
 
-The zero-sign rule, `next_towards(x, x) = x`, a step outward from
-`±infval` raising, non-finite inputs raising (which turns the `−∞` crash
-into a stated error).
+`RealFloat.next_*(p, n)` (`reals.py`) off the system: RTP, RTN, RAZ, RTZ,
+without flags; on the system, and with no `(p, n)`, unchanged.
+`ExpFormat.unbounded_params()` becomes `(1, emin − 1)`: with `n = None`,
+`RealFloat.next_*` fall back to the value's own representation, which steps
+`2^e` toward zero to 0.  `OrdinalFormat._neighbours` goes;
+`to_fractional_ordinal` takes `x`'s ordinal where it has one, else
+interpolates between `x.next_down(p, n)` and `x.next_up(p, n)`, each
+checked by `to_ordinal` (see Open items).
+
+Test: `test_neighbours` becomes a test of the extension -- off the system,
+`x.next_down(p, n) < x < x.next_up(p, n)`, adjacent on it -- and
+`test_dist` takes the pair from `next_*`.
+
+    .venv/bin/python -m pytest -q tests/unit/number
+
+**Done.**  No check-then-round: `normalize`'s body became `_normalize(p,
+n) -> (RealFloat, exact)`, which truncates the digits it cannot keep, and
+`normalize` raises where it was inexact, as before.  The steps normalize
+through it: away from zero is one step from the truncated value (RAZ where
+inexact), toward zero is the truncated value itself where inexact (RTZ),
+else one step.  Representable inputs take the same path as before.  An
+existing bug went with it: a zero stepped by an amount that depended on
+how it was written (`next_up(0; p=1, n=0)` was 4 for `exp=3`); it now
+steps by `2^(n+1)`, and with no `(p, n)` still by `2^exp`.  Each format's
+`to_ordinal` became `_ordinal(x) -> int | None` under one shared
+`to_ordinal`, so "has no ordinal" is always a `ValueError`.  The test of
+the extension is `TestRealFloatNext` in `test_real_float.py`; the domain
+check moved from the deleted `test_neighbours` into `test_dist`.  Each
+fails if `next_towards_zero` steps where inexact, or RAZ becomes RTZ.
+
+### Phase 5 - The format's `next_*`
+
+The five operations become `x.next_*(p, n)` and the cut, plus the zero
+rule, `next_towards(x, x) = x` and `next_towards_zero(±0) = ±0`; they
+accept any finite `x` that `round` accepts, and non-finite inputs raise
+(which turns the `−∞` crash into a stated error).  Ordinal stepping
+(`_next_towards`) goes.  `Context` and `Float` widen their signatures.
 
 Test: one table on FP32 (`max`, `±infval`, `±0`, `±min`, `±∞` and NaN
 raising, `next_towards(x, x)`), plus two context variants -- no `−0`, and
-no infinities (`next_up(max)` still `infval`) -- and `dist(next_up(x), x)
-= 1` for representable `x`.
-
-    .venv/bin/python -m pytest -q tests/unit/number/test_context.py
-
-### Phase 5 - Neighbors off the format
-
-The five operations accept any finite `x` that `round` accepts, through
-`_neighbors`; `|x| > infval` raises.  `Context` and `Float` widen
-their signatures.
-
-Test: one property test, parametrized over rounding modes -- the rounding
-identity, and `dist(next_up(x), round_down(x)) = 1` off the format.
+no infinities (`next_up(max)` still `infval`) -- and one property test,
+parametrized over rounding modes: the rounding identity, and
+`dist(next_up(x), round_down(x)) = 1`.
 
     .venv/bin/python -m pytest -q tests/unit/number/test_context.py
 
@@ -273,4 +300,18 @@ raises exactly where its neighbor does -- and the edges (`max`,
 
 ## Open items
 
-None: the semantics were settled in discussion.
+### How does `to_fractional_ordinal` tell a value from an `x` off the system?
+
+It takes `x`'s ordinal if `x` has one (a value, or `±infval`), and
+otherwise interpolates between `x`'s two steps.  `to_ordinal` already
+decides which `x` have an ordinal, by raising for the rest.
+
+- **(a)** Each format's `to_ordinal` becomes `_ordinal(x) -> int | None`,
+  and one shared `to_ordinal` raises on `None`.  Explicit; touches six
+  formats.
+- **(b)** `try: to_ordinal(x)` / `except ValueError`.  No other change, but
+  an exception stands for "not a value".
+- **(c)** `representable_in(x) or x == ±infval`.  Not every format has both
+  `±infval`, so special cases.
+
+Provisional: (a).

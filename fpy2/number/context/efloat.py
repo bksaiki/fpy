@@ -174,12 +174,11 @@ class EFloatFormat(EncodableFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mpb_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        # what this format excludes from its bounded format has no ordinal
         if not self.representable_in(x) and self._mpb_fmt.representable_in(x):
-            raise TypeError(f'Expected a representable \'Float\', got x={x}')
-        return self._mpb_fmt.to_ordinal(x)
+            return None
+        return self._mpb_fmt._ordinal(x)
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self._mpb_fmt.unbounded_params()

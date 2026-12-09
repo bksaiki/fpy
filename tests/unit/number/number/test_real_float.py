@@ -323,3 +323,21 @@ class TestRealFloatArithmetic():
         expect = Fraction(a) ** b
         actual = fp.RealFloat.from_float(a) ** b
         assert actual == expect
+
+
+class TestRealFloatNext():
+    """Testing `RealFloat.next_*` in a system of `p` digits above `n`."""
+
+    @given(
+        st.integers(min_value=1, max_value=8),
+        st.integers(min_value=-20, max_value=20),
+        real_floats(prec_max=16, exp_min=-30, exp_max=30),
+    )
+    def test_next_up_and_down(self, p: int, n: int, x: fp.RealFloat):
+        """`x` lies strictly between its steps, which are adjacent in the
+        system where `x` is off it: there they are its roundings down and
+        up."""
+        below, above = x.next_down(p, n), x.next_up(p, n)
+        assert below < x < above
+        on = x == x.round(p, n, fp.RM.RTZ)
+        assert below.next_up(p, n) == (x if on else above)

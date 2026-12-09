@@ -7,7 +7,6 @@ from fractions import Fraction
 
 from ..gmputils import round_prepare
 from ..number import Float, Real, RealFloat
-from ..round import RoundingMode
 
 __all__ = [
     'EncodableFormat',
@@ -97,7 +96,6 @@ class OrdinalFormat(Format):
     and a subset of the integers.
     """
 
-    @abstractmethod
     def to_ordinal(self, x: Float) -> int:
         """
         Maps a number to an ordinal number.
@@ -105,6 +103,16 @@ class OrdinalFormat(Format):
         In a format with a maximum value, `±infval` maps to the ordinal one
         past `±MAX_VAL`.  Infinities and NaN have no ordinal.
         """
+        if not isinstance(x, Float):
+            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
+        i = self._ordinal(x)
+        if i is None:
+            raise ValueError(f'x={x} has no ordinal under this format')
+        return i
+
+    @abstractmethod
+    def _ordinal(self, x: Float) -> int | None:
+        """*x*'s ordinal (`to_ordinal`), or `None` where it has none."""
         ...
 
     def to_fractional_ordinal(self, x: Real | RealFloat | str) -> Fraction:
@@ -120,10 +128,22 @@ class OrdinalFormat(Format):
 
         Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
-        below, above = self._neighbours(x)
-        i = Fraction(self.to_ordinal(below))
-        if below == above:
-            return i
+        p, n = self.unbounded_params()
+        xr = round_prepare(x, p, n)
+        if isinstance(xr, Float):
+            if xr.is_nar():
+                raise ValueError(f'Expected a finite value, got x={x}')
+            xr = xr.as_real()
+        if xr.is_zero():
+            return Fraction(0)
+        i = self._ordinal(Float.from_real(xr))
+        if i is not None:
+            return Fraction(i)
+        # between its two steps in the unbounded system, which must have
+        # ordinals: beyond `±infval` they do not
+        below, above = xr.next_down(p, n), xr.next_up(p, n)
+        i = self._step_ordinal(below)
+        self._step_ordinal(above)
         lo, hi = below.as_rational(), above.as_rational()
         return i + (_exact(x) - lo) / (hi - lo)
 
@@ -161,30 +181,9 @@ class OrdinalFormat(Format):
         """
         ...
 
-    def _neighbours(self, x: Real | RealFloat | str) -> tuple[Float, Float]:
-        """
-        The values of this format nearest *x* below and above -- or
-        `±infval`, one past `±MAX_VAL` -- both *x* where it is one.  A zero
-        is `+0`.
-
-        Raises a `ValueError` if *x* is not finite or lies beyond `±infval`.
-        """
-        p, n = self.unbounded_params()
-        xr = round_prepare(x, p, n)
-        if isinstance(xr, Float):
-            if xr.is_nar():
-                raise ValueError(f'Expected a finite value, got x={x}')
-            xr = xr.as_real()
-        ys = []
-        for rm in (RoundingMode.RTN, RoundingMode.RTP):
-            y = xr.round(p, n, rm)
-            # a value, not a rounding's result: no flags
-            ys.append(Float() if y.is_zero() else Float(s=y.s, exp=y.exp, c=y.c))
-        below, above = ys
-        # the cut: only the format's values and `±infval` have ordinals
-        self.to_ordinal(below)
-        self.to_ordinal(above)
-        return below, above
+    def _step_ordinal(self, y: RealFloat) -> int:
+        """The ordinal of a step *y* in the unbounded system; a zero is 0."""
+        return 0 if y.is_zero() else self.to_ordinal(Float.from_real(y))
 
     def _next_towards(self, x: Float, y: Float) -> Float:
         """

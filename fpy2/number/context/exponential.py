@@ -133,17 +133,14 @@ class ExpFormat(EncodableFormat):
             raise ValueError(f'can only convert a finite value x={x}')
         return x.e + self.ebias
 
-    def to_ordinal(self, x: Float) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
-        if x.isnan:
-            raise ValueError(f'can only convert a finite value x={x}')
-        if not self.representable_in(x) and x != self.infval():
-            raise ValueError(f'not representable under this format: x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not (self.representable_in(x) or x == self.infval()):
+            return None
         return self._to_ordinal(x)
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
-        return self.pmax, None
+        # `n` below the least value: there is nothing below it anyway
+        return self.pmax, self.emin - 1
 
     def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):

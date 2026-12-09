@@ -770,11 +770,17 @@ class RealFloat(numbers.Rational):
         Raises a `ValueError` if no such value exists, i.e.,
         if the value cannot be represented with the given `p` and `n`.
         """
+        x, exact = self._normalize(p, n)
+        if not exact:
+            raise ValueError(f'shifting off digits: p={p}, n={n}, x={self}')
+        return x
 
+    def _normalize(self, p: int | None, n: int | None) -> 'tuple[RealFloat, bool]':
+        """`normalize`, truncating the digits it cannot keep, and whether
+        nothing was shifted out."""
         match p, n:
             case None, None:
-                # return a copy of self
-                return RealFloat(self._s, self._exp, self._c)
+                return RealFloat(self._s, self._exp, self._c), True
             case int(), None:
                 # normalize to precision p
                 if p < 0:
@@ -804,21 +810,10 @@ class RealFloat(numbers.Rational):
                 raise ValueError(f'invalid parameters: p={p}, n={n}')
 
         # compute new significand `c`
-        if shift == 0:
-            # no shifting
-            c = self._c
-        elif shift > 0:
-            # shifting left by a non-negative amount
-            c = self._c << shift
-        else:
-            # shift right by a positive amount
-            shift = -shift
-            c = self._c >> shift
-            # check that we didn't lose significant digits
-            if (self._c & bitmask(shift)) != 0:
-                raise ValueError(f'shifting off digits: p={p}, n={n}, x={self}')
-
-        return RealFloat(self._s, exp, c)
+        if shift >= 0:
+            return RealFloat(self._s, exp, self._c << shift), True
+        # shift right, truncating; exact if no significant digit was lost
+        return RealFloat(self._s, exp, self._c >> -shift), (self._c & bitmask(-shift)) == 0
 
 
     def split(self, n: int) -> 'tuple[RealFloat, RealFloat]':
@@ -942,26 +937,24 @@ class RealFloat(numbers.Rational):
             and self._c == other._c
         )
 
-    def _extract_and_normalize(self, n: int, p: int | None) -> tuple[int, int]:
-        # extract the relevant parameters
+    def _extract_and_normalize(self, n: int, p: int | None) -> tuple[int, int, bool]:
+        """`self`'s significand and exponent with at most *p* digits above
+        *n*, truncated toward zero, and whether that was exact."""
+        # a zero steps by the least quantum, however it is written
+        if self._c == 0:
+            return 0, n + 1, True
         if self._exp != n + 1 or (p is not None and self.p > p):
-            # need to normalize first
-            x = self.normalize(p, n)
-            c = x._c
-            exp = x._exp
-        else:
-            c = self._c
-            exp = self._exp
-
-        return c, exp
+            x, exact = self._normalize(p, n)
+            return x._c, x._exp, exact
+        return self._c, self._exp, True
 
     def _next_away(self, n: int, p: int | None = None) -> 'RealFloat':
         """
         Computes the next number with exponent above `n` and precision
         up to `p` bits, away from zero.
         """
-        # extract the relevant parameters for the next value
-        c, exp = self._extract_and_normalize(n, p)
+        # truncated toward zero, so one step away is right even where inexact
+        c, exp, _ = self._extract_and_normalize(n, p)
 
         # increment the significand
         c += 1
@@ -979,8 +972,10 @@ class RealFloat(numbers.Rational):
         Computes the next number with exponent above `n` and precision
         up to `p` bits, towards zero.
         """
-        # extract the relevant parameters for the next value
-        c, exp = self._extract_and_normalize(n, p)
+        c, exp, exact = self._extract_and_normalize(n, p)
+        if not exact:
+            # truncation already moved toward zero
+            return RealFloat(s=self._s, c=c, exp=exp)
 
         # decrement the significand
         c -= 1
@@ -998,7 +993,9 @@ class RealFloat(numbers.Rational):
         Computes the next number away from zero.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value.
+        accordingly before computing the next value, truncating digits it
+        cannot keep: the next number away from zero is then `self` rounded
+        away from zero.
         Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
         """
         if n is None:
@@ -1010,7 +1007,9 @@ class RealFloat(numbers.Rational):
         Computes the next number towards zero.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value.
+        accordingly before computing the next value, truncating digits it
+        cannot keep: the next number towards zero is then `self` rounded
+        towards zero.
         Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
 
         If `self == 0`, then a ValueError is raised.

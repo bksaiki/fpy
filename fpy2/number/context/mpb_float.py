@@ -171,19 +171,16 @@ class MPBFloatFormat(SizedFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mps_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
+    def _ordinal(self, x: Float) -> int | None:
         if x.is_nar():
-            raise TypeError(f'Expected a finite value for x={x}')
+            return None
         if self.representable_in(x):
             return self._mps_fmt.to_ordinal(x)
         # `±infval`: one step past `±MAX_VAL` in the unbounded format
-        if self._mps_fmt.representable_in(x):
-            i = self._mps_fmt.to_ordinal(x)
-            if i in (self._neg_maxval_ord - 1, self._pos_maxval_ord + 1):
-                return i
-        raise ValueError(f'Expected a representable \'Float\' or `±infval`, got x={x}')
+        i = self._mps_fmt._ordinal(x)
+        if i in (self._neg_maxval_ord - 1, self._pos_maxval_ord + 1):
+            return i
+        return None
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self._mps_fmt.unbounded_params()
