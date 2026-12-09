@@ -100,7 +100,14 @@ No behavior change.
 exported from `fpy2/analysis/__init__.py`.  `decorator.py` reads
 `.free_vars`; the other 31 callers discard the result and are unchanged.
 
-    .venv/bin/python -m pytest -n 4 -q tests/unit/analysis/test_syntax_check.py tests/unit/frontend tests/unit/rewrite
+    .venv/bin/python -m pytest -n 4 -q tests/unit/analysis/test_syntax_check.py tests/unit/test_free_vars.py tests/unit/test_fpc_import.py tests/unit/rewrite tests/unit/transform
+
+**Done.**  `SyntaxCheckAnalysis` is a dataclass beside `_Ctx`.
+`TestFreeVars` in `test_syntax_check.py` pins the result (callee and
+attribute base counted, an unreferenced name dropped), which no test read
+directly before.  The planned command named a `tests/unit/frontend` that
+does not exist; the decorator's free variables are tested in
+`tests/unit/test_free_vars.py`.
 
 ### Phase 4 - `Defs` and `Purity`
 

@@ -46,7 +46,7 @@ from .storage_infer import (
     StorageSelectionError,
     of_bound,
 )
-from .syntax_check import FPySyntaxError, SyntaxCheck
+from .syntax_check import FPySyntaxError, SyntaxCheck, SyntaxCheckAnalysis
 from .type_infer import TypeAnalysis, TypeInfer, TypeInferError
 from .value_class import (
     ValueClass,

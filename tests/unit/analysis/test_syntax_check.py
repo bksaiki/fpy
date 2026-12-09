@@ -3,12 +3,25 @@ Unit tests for `SyntaxCheck`.
 
 - ``TestDuplicateBinding``: a single binding may not bind the same name twice.
 - ``TestTargetScope``: `for`/comprehension targets are fresh and loop-scoped.
+- ``TestFreeVars``: the free variables given that the function references.
 """
+
+import math
 
 import fpy2 as fp
 import pytest
 
+from fpy2.analysis import SyntaxCheck
 from fpy2.analysis.syntax_check import FPySyntaxError
+from fpy2.utils import NamedId
+
+K = 3
+J = 4
+
+
+@fp.fpy
+def _g(x: fp.Real):
+    return x + 1
 
 
 class TestDuplicateBinding:
@@ -167,3 +180,19 @@ class TestTargetScope:
             return [v * s for v in xs]
 
         assert f([1, 2]) == [3, 6]
+
+
+class TestFreeVars:
+    def test_the_referenced_subset(self):
+        @fp.fpy
+        def f(x: fp.Real):
+            return _g(x) * K + math.pi
+        given = {NamedId(n) for n in ('_g', 'K', 'J', 'math')}
+        result = SyntaxCheck.check(f.ast, free_vars=given)
+        assert {str(v) for v in result.free_vars} == {'_g', 'K', 'math'}
+
+    def test_the_decorator_records_them(self):
+        @fp.fpy
+        def f(x: fp.Real):
+            return _g(x) * K
+        assert {str(v) for v in f.ast.free_vars} == {'_g', 'K'}
