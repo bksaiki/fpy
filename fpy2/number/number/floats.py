@@ -910,17 +910,17 @@ class Float:
         """
         return self._ordinal_ctx('next_towards').next_towards(self, other)
 
-    def next_towards_zero(self) -> Float:
+    def next_below(self) -> Float:
         """
         Returns the next `Float` value after `self` towards zero.
         """
-        return self._ordinal_ctx('next_towards_zero').next_towards_zero(self)
+        return self._ordinal_ctx('next_below').next_below(self)
 
-    def next_away_zero(self) -> Float:
+    def next_above(self) -> Float:
         """
         Returns the next `Float` value after `self` away from zero.
         """
-        return self._ordinal_ctx('next_away_zero').next_away_zero(self)
+        return self._ordinal_ctx('next_above').next_above(self)
 
     def next_up(self) -> Float:
         """

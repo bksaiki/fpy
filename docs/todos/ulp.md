@@ -76,7 +76,7 @@ RTP gives `max` past it; `next_up` gives `infval`).
 - **Neighbors live with the system, in the value layer.**
   `RealFloat.next_*(p, n)` step on the system, and off it -- where they
   raise today -- they are the directed roundings: `next_up` RTP,
-  `next_down` RTN, `next_away_zero` RAZ, `next_towards_zero` RTZ.  The
+  `next_down` RTN, `next_above` RAZ, `next_below` RTZ.  The
   format adds only its cut: `to_ordinal` accepts exactly its values and
   `±infval`, so a step beyond raises.  No rounding mode appears in
   `format.py`.
@@ -111,8 +111,8 @@ RTP gives `max` past it; `next_up` gives `infval`).
 - **`next_towards(x, x) = x`**, representable or not, as C's `nextafter`.
 - **Zero:** a zero result takes `x`'s sign where the format has that zero,
   `+0` otherwise (`enable_neg_zero=False`, FNUZ):
-  `next_up(−min) = −0`, `next_away_zero(±0) = ±min` -- the value layer's
-  answers, then the format's rule.  `next_towards_zero(±0) = ±0`, where
+  `next_up(−min) = −0`, `next_above(±0) = ±min` -- the value layer's
+  answers, then the format's rule.  `next_below(±0) = ±0`, where
   `RealFloat` raises.
 - **`allow_inf` goes**: no step reaches an infinity.
 
@@ -132,8 +132,8 @@ with `ulp_above` (away from zero) and `ulp_below` (toward zero) the pair by
 |---|---|
 | `next_up`, `ulp_up` | `−infval ≤ x < infval` |
 | `next_down`, `ulp_down` | `−infval < x ≤ infval` |
-| `next_away_zero`, `ulp_above` | `\|x\| < infval` |
-| `next_towards_zero`, `ulp_below` | `\|x\| ≤ infval`; `ulp_below(±0)` raises |
+| `next_above`, `ulp_above` | `\|x\| < infval` |
+| `next_below`, `ulp_below` | `\|x\| ≤ infval`; `ulp_below(±0)` raises |
 
 ### Identities
 
@@ -303,7 +303,7 @@ subtraction is exact, so the gap needs no helper.  The edges: `ulp_up(1) =
 2^-23`, `ulp_down(1) = 2^-24`, `ulp_up(max) = ulp_down(infval) = 2^104` on
 FP32.
 
-### Phase 7 - One vocabulary for directions (later)
+### Phase 7 - One vocabulary for directions
 
 `next_away_zero`/`next_towards_zero` become `next_above`/`next_below`, so
 `next_*` and `ulp_*` name the four directions alike: `up` toward +∞, `down`
@@ -313,6 +313,12 @@ value).  `next_towards(y)` keeps its name, as C's `nextafter`.  On
 both layers -- without aliases; `RealFloat`'s internal callers follow
 (`infval()` in three formats, `EFloatFormat`'s `maxval`, `AbstractFormat`,
 `SplitRound`'s probes).
+
+**Done.**  A whole-word rename across the code and tests, `RealFloat`'s
+private `_next_away`/`_next_towards` with it (`_next_above`/
+`_next_below`); `next_towards(y)` and every other `towards` untouched.  Each
+renamed docstring already names its direction -- "away from zero",
+"towards zero" -- so the magnitude meaning needs no note.
 
 ### After the last phase
 

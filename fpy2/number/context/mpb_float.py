@@ -227,7 +227,7 @@ class MPBFloatFormat(SizedFormat):
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
         maxval = self.neg_maxval if s else self.pos_maxval
-        infval = maxval.next_away_zero(p=self.pmax, n=self.nmin)
+        infval = maxval.next_above(p=self.pmax, n=self.nmin)
         return Float.from_real(infval)
 
     def largest(self) -> Float:

@@ -124,10 +124,10 @@ class TestRealFloatReprMethods():
         st.one_of(st.integers(1, 64), st.none()),
         st.one_of(st.integers(-512, 512), st.none())
     )
-    def test_next_away_zero(self, x: fp.RealFloat, p: int | None, n: int | None):
+    def test_next_above(self, x: fp.RealFloat, p: int | None, n: int | None):
         assume(n is None or x.exp > n)
         assume(p is None or x.p <= p)
-        y = x.next_away_zero(p=p, n=n)
+        y = x.next_above(p=p, n=n)
         assert isinstance(y, fp.RealFloat)
         assert y != 0, f'x={x}, p={p}, n={n}, y={y}'
         assert abs(y) > abs(x), f'x={x}, p={p}, n={n}, y={y}'
@@ -141,11 +141,11 @@ class TestRealFloatReprMethods():
         st.one_of(st.integers(1, 64), st.none()),
         st.one_of(st.integers(-512, 512), st.none())
     )
-    def test_next_towards_zero(self, x: fp.RealFloat, p: int | None, n: int | None):
+    def test_next_below(self, x: fp.RealFloat, p: int | None, n: int | None):
         assume(n is None or x.exp > n)
         assume(p is None or x.p <= p)
         assume(x != 0)
-        y = x.next_towards_zero(p=p, n=n)
+        y = x.next_below(p=p, n=n)
         assert isinstance(y, fp.RealFloat)
         assert abs(y) < abs(x), f'x={x}, p={p}, n={n}, y={y}'
         if p is not None:

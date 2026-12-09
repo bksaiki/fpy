@@ -167,7 +167,7 @@ class ExpFormat(EncodableFormat):
         if s:
             raise ValueError('negative values are not representable')
         maxval = self.maxval()._real
-        infval = maxval.next_away_zero(p=self.pmax)
+        infval = maxval.next_above(p=self.pmax)
         return Float.from_real(infval)
 
     def largest(self) -> Float:

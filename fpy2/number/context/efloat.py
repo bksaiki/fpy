@@ -706,11 +706,11 @@ def _ext_to_mpb_fmt(
             else:
                 if enable_inf:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
                 else:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
 
         case EFloatNanKind.NEG_ZERO | EFloatNanKind.NONE:
             if p == 1:
@@ -721,7 +721,7 @@ def _ext_to_mpb_fmt(
             else:
                 if enable_inf:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
                 else:
                     maxval = _binade_max(p, emin, emax + 1)
 

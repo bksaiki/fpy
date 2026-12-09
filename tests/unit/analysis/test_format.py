@@ -789,7 +789,7 @@ class TestNextBound:
 
     def test_the_step_is_one_grid_step(self):
         f = self._fp32()
-        assert f.next_bound().pos_bound == f.pos_bound.next_away_zero(f.prec, f.exp)
+        assert f.next_bound().pos_bound == f.pos_bound.next_above(f.prec, f.exp)
 
     def test_the_builders_preserve_the_special_flags(self):
         """Each rebuilds the format, and the constructor defaults

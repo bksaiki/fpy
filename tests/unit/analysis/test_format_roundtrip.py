@@ -216,7 +216,7 @@ class TestTheBoundIsReducedExactly:
                 if red.is_zero():
                     nxt = RealFloat(exp=exp, c=1)
                 else:
-                    nxt = red.next_away_zero(
+                    nxt = red.next_above(
                         p=None if isinstance(prec, float) else prec,
                         n=exp - 1,
                     )

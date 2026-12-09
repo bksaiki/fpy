@@ -948,7 +948,7 @@ class RealFloat(numbers.Rational):
             return x._c, x._exp, exact
         return self._c, self._exp, True
 
-    def _next_away(self, n: int, p: int | None = None) -> 'RealFloat':
+    def _next_above(self, n: int, p: int | None = None) -> 'RealFloat':
         """
         Computes the next number with exponent above `n` and precision
         up to `p` bits, away from zero.
@@ -967,7 +967,7 @@ class RealFloat(numbers.Rational):
 
         return RealFloat(s=self._s, c=c, exp=exp)
 
-    def _next_towards(self, n: int, p: int | None = None) -> 'RealFloat':
+    def _next_below(self, n: int, p: int | None = None) -> 'RealFloat':
         """
         Computes the next number with exponent above `n` and precision
         up to `p` bits, towards zero.
@@ -988,7 +988,7 @@ class RealFloat(numbers.Rational):
 
         return RealFloat(s=self._s, c=c, exp=exp)
 
-    def next_away_zero(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
+    def next_above(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
         """
         Computes the next number away from zero.
 
@@ -1000,9 +1000,9 @@ class RealFloat(numbers.Rational):
         """
         if n is None:
             n = self.n
-        return self._next_away(n, p)
+        return self._next_above(n, p)
 
-    def next_towards_zero(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
+    def next_below(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
         """
         Computes the next number towards zero.
 
@@ -1018,7 +1018,7 @@ class RealFloat(numbers.Rational):
             raise ValueError('zero does not have a next value')
         if n is None:
             n = self.n
-        return self._next_towards(n, p)
+        return self._next_below(n, p)
 
     def next_up(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
         """
@@ -1031,13 +1031,13 @@ class RealFloat(numbers.Rational):
         if self._c == 0:
             # step away from zero towards positive infinity
             x = RealFloat(exp=self._exp) if self._s else self
-            return x.next_away_zero(p, n)
+            return x.next_above(p, n)
         elif self._s:
             # x < 0, so need to step towards zero
-            return self.next_towards_zero(p, n)
+            return self.next_below(p, n)
         else:
             # x >= 0, so need to step away from zero
-            return self.next_away_zero(p, n)
+            return self.next_above(p, n)
 
     def next_down(self, p: int | None = None, n: int | None = None) -> 'RealFloat':
         """
@@ -1050,13 +1050,13 @@ class RealFloat(numbers.Rational):
         if self._c == 0:
             # step away from zero towards negative infinity
             x = self if self._s else RealFloat(s=True, exp=self._exp)
-            return x.next_away_zero(p, n)
+            return x.next_above(p, n)
         elif self._s:
             # x < 0, so need to step away from zero
-            return self.next_away_zero(p, n)
+            return self.next_above(p, n)
         else:
             # x >= 0, so need to step towards zero
-            return self.next_towards_zero(p, n)
+            return self.next_below(p, n)
 
     def _round_params(self, max_p: int | None = None, min_n: int | None = None) -> tuple[int | None, int]:
         """

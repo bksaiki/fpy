@@ -286,16 +286,16 @@ class OrdinalContext(Context):
         """
         return self._bind(self.format().next_towards(x, y))
 
-    def next_towards_zero(self, x: Real | RealFloat | str) -> Float:
+    def next_below(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` towards zero: off this context's
         values, `x` rounded towards zero.  A zero is its own.
 
         Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
-        return self._bind(self.format().next_towards_zero(x))
+        return self._bind(self.format().next_below(x))
 
-    def next_away_zero(self, x: Real | RealFloat | str) -> Float:
+    def next_above(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` away from zero: off this context's
         values, `x` rounded away from zero.  Past `±MAX_VAL`, it is `±infval`.
@@ -303,7 +303,7 @@ class OrdinalContext(Context):
         Raises a `ValueError` if `x` is not finite or the step lies beyond
         `±infval`.
         """
-        return self._bind(self.format().next_away_zero(x))
+        return self._bind(self.format().next_above(x))
 
     def next_up(self, x: Real | RealFloat | str) -> Float:
         """
@@ -349,7 +349,7 @@ class OrdinalContext(Context):
         Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
         `ulp_down(x)` for a negative one.  A zero's is the least value.
 
-        Raises a `ValueError` where `next_away_zero` does.
+        Raises a `ValueError` where `next_above` does.
         """
         return self._bind(self.format().ulp_above(x))
 
@@ -358,7 +358,7 @@ class OrdinalContext(Context):
         Returns the gap toward zero: `ulp_down(x)` for a positive `x` and
         `ulp_up(x)` for a negative one.
 
-        Raises a `ValueError` for a zero, and where `next_towards_zero` does.
+        Raises a `ValueError` for a zero, and where `next_below` does.
         """
         return self._bind(self.format().ulp_below(x))
 

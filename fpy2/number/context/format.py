@@ -225,7 +225,7 @@ class OrdinalFormat(Format):
             up = d > 0
         return self.next_up(xr) if up else self.next_down(xr)
 
-    def next_towards_zero(self, x: Real | RealFloat | str) -> Float:
+    def next_below(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` towards zero: off this format, `x`
         rounded towards zero.  A zero is its own.
@@ -236,9 +236,9 @@ class OrdinalFormat(Format):
         xr = self._prepare(x)
         if xr.is_zero():
             return self._value(xr)
-        return self._value(xr.next_towards_zero(p, n))
+        return self._value(xr.next_below(p, n))
 
-    def next_away_zero(self, x: Real | RealFloat | str) -> Float:
+    def next_above(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` away from zero: off this format,
         `x` rounded away from zero.  Past `±MAX_VAL`, it is `±infval`.
@@ -247,7 +247,7 @@ class OrdinalFormat(Format):
         `±infval`.
         """
         p, n = self.unbounded_params()
-        return self._value(self._prepare(x).next_away_zero(p, n))
+        return self._value(self._prepare(x).next_above(p, n))
 
     def next_up(self, x: Real | RealFloat | str) -> Float:
         """
@@ -297,7 +297,7 @@ class OrdinalFormat(Format):
         Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
         `ulp_down(x)` for a negative one.  A zero's is the least value.
 
-        Raises a `ValueError` where `next_away_zero` does.
+        Raises a `ValueError` where `next_above` does.
         """
         xr = self._prepare(x)
         return self.ulp_down(xr) if xr.s else self.ulp_up(xr)
@@ -308,7 +308,7 @@ class OrdinalFormat(Format):
         `ulp_up(x)` for a negative one.
 
         Raises a `ValueError` for a zero, which has no gap toward zero, and
-        where `next_towards_zero` does.
+        where `next_below` does.
         """
         xr = self._prepare(x)
         if xr.is_zero():

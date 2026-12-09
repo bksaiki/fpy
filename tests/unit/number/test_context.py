@@ -100,10 +100,10 @@ class TestOrdinalContext():
                 st.just(ctx),
                 floats(prec_max=16, exp_min=-100, exp_max=100, allow_infinity=False, allow_nan=False, ctx=ctx)
             )))
-    def test_next_towards_zero(self, ctx_x: tuple[fp.EncodableContext, fp.Float]):
+    def test_next_below(self, ctx_x: tuple[fp.EncodableContext, fp.Float]):
         ctx, x = ctx_x
         if x != 0:
-            y = ctx.next_towards_zero(x)
+            y = ctx.next_below(x)
             assert isinstance(y, fp.Float)
             assert abs(y) < abs(x)
             assert abs(ctx.to_ordinal(y) - ctx.to_ordinal(x)) == 1
@@ -114,11 +114,11 @@ class TestOrdinalContext():
                 st.just(ctx),
                 floats(prec_max=16, exp_min=-100, exp_max=100, allow_infinity=False, allow_nan=False, ctx=ctx)
             )))
-    def test_next_away_zero(self, ctx_x: tuple[fp.EncodableContext, fp.Float]):
+    def test_next_above(self, ctx_x: tuple[fp.EncodableContext, fp.Float]):
         ctx, x = ctx_x
         assume(not isinstance(ctx, fp.SizedContext) or ctx.smallest() < x < ctx.largest())
         if x != 0:
-            y = ctx.next_away_zero(x)
+            y = ctx.next_above(x)
             assert isinstance(y, fp.Float)
             assert abs(y) > abs(x)
             assert abs(ctx.to_ordinal(y) - ctx.to_ordinal(x)) == 1
@@ -192,8 +192,8 @@ class TestOrdinalContext():
         assert ctx.next_up(neg_zero) == mn and ctx.next_down(0) == -mn
         assert ctx.next_up(-mn) == 0 and ctx.next_up(-mn).s
         assert ctx.next_down(mn) == 0 and not ctx.next_down(mn).s
-        assert ctx.next_away_zero(neg_zero) == -mn
-        assert ctx.next_towards_zero(neg_zero).s
+        assert ctx.next_above(neg_zero) == -mn
+        assert ctx.next_below(neg_zero).s
         assert ctx.next_towards(1, 1) == 1
         assert ctx.next_towards(1, float('inf')) == ctx.next_up(1)
         for bad in (lambda: ctx.next_up(iv), lambda: ctx.next_down(-iv),
