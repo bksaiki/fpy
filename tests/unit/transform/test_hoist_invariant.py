@@ -1,12 +1,9 @@
 """
-Regression net for `HoistInvariant` — Phase 1 of `docs/todos/hoist-invariant.md`.
-
-Nothing hoists yet.  These assertions pin what the tree does *today*, so that the
-diff in Phase 3 (the transform) shows exactly which statements moved.
+Tests for `HoistInvariant`.
 
 The sweeps include the empty list on purpose: a zero-trip loop is where hoisting
-changes *whether* an invariant expression is evaluated at all, and the decision
-recorded in the plan is to hoist anyway.
+changes *whether* an invariant expression is evaluated at all, and it hoists
+anyway.
 """
 
 import fpy2 as fp

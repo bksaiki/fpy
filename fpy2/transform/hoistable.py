@@ -57,7 +57,7 @@ which are then evaluated later than they were:
 
 So the pass names exactly as much as that costs, and no more: see
 :func:`~fpy2.analysis.hoistability.force_names`.  Where it sits in the cpp
-pipeline is §1 of ``docs/todos/backend-independence.md``.
+pipeline is *Hoistable form* in ``docs/todos/backend-independence.md``.
 """
 
 import dataclasses

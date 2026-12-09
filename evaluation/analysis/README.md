@@ -6,8 +6,7 @@ is specialized per call site as the C++ compiler does, analyzed both ways, and
 run on 5000 inputs.  Every value each assignment takes is abstracted, as a
 set, to the least format A(p′, exp′, b′) containing it.  That format is
 compared with the inferred A(p, exp, b): the tightness of each parameter is
-the fraction of it observed values reach (p′/p, 2^exp/2^exp′, b′/b).  The plan
-and its record: `docs/todos/analysis-precision.md`.
+the fraction of it observed values reach (p′/p, 2^exp/2^exp′, b′/b).
 
 ## Run
 

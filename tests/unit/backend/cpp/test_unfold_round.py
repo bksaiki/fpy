@@ -399,9 +399,8 @@ class TestTheFlag:
             )
 
     def test_a_substitute_special_compiles(self):
-        """A format whose infinity is a finite substitute — one of the shapes
-        the native-lowering roadmap lists as crashing `unfold_overflow`.  It
-        does not crash here."""
+        """A format whose infinity is a finite substitute does not crash
+        `unfold_overflow`."""
         target = EFloatContext(
             4, 8, True, EFloatNanKind.IEEE_754, 0, inf_value=fp.Float(c=7),
         )

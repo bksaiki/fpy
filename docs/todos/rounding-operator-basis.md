@@ -39,7 +39,7 @@ costs `float_to_fixed` its standalone use.
 ## Deleting it is not expressibility-neutral
 
 The obvious move is to delete that machinery and require `unfold_overflow`
-first. Measured, that **shrinks the set of reachable programs**: a bounded
+first. That **shrinks the set of reachable programs**: a bounded
 fixed-point rounding at a computed position is reachable only through
 `float_to_fixed`'s bounded path, and no other operator emits an
 `MPBFixedContext` from a float source.
@@ -70,14 +70,3 @@ operator does one thing and the bound axis becomes invertible.
 **Not scheduled.** The capability is in use and nothing is broken; this is a
 design debt note, not a bug. Revisit if a second consumer of the bound axis
 appears, or if `float_to_fixed`'s bounded path starts costing maintenance.
-
-## Smaller questions in the same area
-
-Two are resolved and their reasons live elsewhere. **The edge rules are
-standalone operators, not knobs** — the asymmetry that keeps them separate is
-that NaN and the infinities are *operand*-driven while the sign of a zero is
-*result*-driven, so `unfold_special` tests `x` before the rounding and
-`unfold_neg_zero` restores the sign after it. And **composition carries a
-location**: `where` takes a cursor the strategies forward, so one point aims a
-whole sequence (item 3 of
-[scheduling-language.md](scheduling-language.md)).

@@ -246,7 +246,7 @@ def derive_intermediate(
     the range: it cannot overflow or underflow, so the only rounding that can is
     the target's, exactly as before the split.  A bounded intermediate has an
     overflow of its own that the premises do not constrain, and no single
-    behaviour for it suits every target — see gap 4 of
+    behaviour for it suits every target — see *Bounded intermediates* in
     ``docs/todos/rounding-axes.md``.
 
     Raises

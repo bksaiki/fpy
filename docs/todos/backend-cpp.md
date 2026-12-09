@@ -10,19 +10,19 @@ Module layout:
 
 - `compiler.py` — public `CppCompiler`, pipeline orchestration.
 - `emitter.py` — AST walker that produces C++ source.
-- `ops.py` — per-op tables of supported C++ signatures.
+- `ops.py` — the shape of a signature table (`CppOp`, `ScalarOpTable`).
+- `target.py` — the default signature tables and `is_native_ctx`.
+- `unfold_round.py` — this backend's answers to `fpy2/backend/unfold_round.py`:
+  which contexts are native, and which intermediates to offer.
 - `storage.py` — the C++ format ladder, `CppStorageDomain`, and the
   format-to-`CppType` translation.
 - `variables.py` — names, declaration sites, and `binds_by_reference`, keyed by
   the classes `StorageInfer` found.
-- `unbox.py` — which lists may drop the `std::shared_ptr` handle.  The
-  region-level facts it used to gather are now
-  `AliasAnalysis.written_regions` / `.slot_replaced` / `.returned_levels`
-  and `analysis.region_sizes`.
+- `unbox.py` — which lists may drop the `std::shared_ptr` handle, from the
+  region facts in `AliasAnalysis` and `analysis.region_sizes`.
 - `types.py` — `CppScalar` / `CppList` / `CppTuple` and source formatting.
-- `target.py`, `utils.py` — target description and header preamble.  There is no
-  runtime: `CPP_HELPERS` is empty, and every spelling the emitter produces is
-  `std::`.
+- `utils.py` — header preamble.  There is no runtime: `CPP_HELPERS` is empty,
+  and every spelling the emitter produces is `std::`.
 
 Read the design before changing anything; [Open issues](#open-issues) is at
 the bottom.
@@ -30,8 +30,9 @@ the bottom.
 Everything C++-specific lives here. Analyses this backend depends on but does
 not own have their own documents: `round-elim.md`, `array-size-symbolic.md`.
 
-The emitter's input is in **hoistable form**: `fpy2.transform.Hoistable` runs in
-`specialize()`, so every expression sits where a statement may be inserted above
+The emitter's input is in **statement form** (`fpy2.transform.StatementForm`, run
+in `specialize()`): hoistable, with every comprehension, `zip` and `enumerate`
+lowered. Every expression sits where a statement may be inserted above
 it, and the three positions a statement must never escape — a `while` condition,
 a ternary arm, a short-circuited operand — hold atoms.  Operands are *not*
 flattened; the emitter mints its own name where it reads one twice
@@ -50,14 +51,14 @@ there. Nothing currently violates the criterion as stated.
 
 **Storage *contains* a format; it does not equal it.** `choose_storage` picks the
 smallest ladder type holding a format, which is right for storing a value and
-wrong as a *rounding*. Three separate miscompiles came from conflating the two,
-so the rule is worth stating once: a `static_cast` into a context's storage is
+wrong as a *rounding*. Conflating the two miscompiles, so the rule is worth
+stating once: a `static_cast` into a context's storage is
 that context's `round` only when the whole *context* is one the op table
 dispatches on (`target.is_native_ctx`). Comparing formats is not enough, because
 a format carries neither the overflow rule nor the random bits — a saturating
 `IEEEContext(8, 32)` and a `-128..127` context under `ASSERT` are format-equal to
 `FP32` and `int8_t` respectively, and neither behaves like the cast. Anything
-else must be lowered explicitly or refused; see `native-lowering-roadmap.md`.
+else must be lowered explicitly or refused; see [Native lowering](#native-lowering).
 
 **An expression's storage can disagree with its declaration's.**
 `_storage_for_expr` answers from `format_info.by_expr`, while a variable is
@@ -196,28 +197,34 @@ top.
   same cast plus a runtime assertion that it was lossless. Under a native context
   a storage round-trip *is* that claim, NaN-aware for FP operands. Under a
   fixed-point context it is not, since storage is wider than the format, so
-  `_assert_fixed_exact` adds the specials, representability and bound tests; the
-  same-type short-circuit no longer skips them.
+  `_assert_fixed_exact` adds the specials, representability and bound tests,
+  even for a same-type cast.
 
 ### Pipeline
 
+`CppCompiler.specialize()`, then `analyze()` per spec:
+
 ```
 Module
-  → Specialize                 # one FuncDef per (callee, ctx, arg formats)
-  → fix(Hoistable ; CompToLoop)  # a statement slot wherever one is needed,
-                                 # and every comprehension lowered into the
-                                 # loop that is that slot
-  → RoundElim                  # (optimize only)
-  → Simplify                   # (optimize only) fold, copy-propagate and
-                               # delete the debris the lowerings above leave
-  → DefineUse
-  → ContextUse                 # resolves with-block contexts
-  → ArraySizeInfer             # FormatInfer needs it for bounded iteration
-  → FormatInfer                # rounding format per def/expr
+  → FreeVarElim                # codegen has no closure environment
+  → EnumerateElim ; ZipElim    # (optimize) fuses; match surface syntax, so first
+  → Specialize                 # one FuncDef per (callee, ctx, arg formats),
+                               # and per arg lengths under `arrays`
+  → Hoistable ; ReduceFusion   # (optimize) fuse any/all; skips proven lengths
+                               # under `arrays`
+  → StatementForm              # fix(Hoistable ; UnfoldEnumerate ; UnfoldZip ; CompToLoop)
+  → RoundElim                  # (optimize)
+  → unfold_round ; StatementForm   # (unfold != NONE) see "Recovering from ..."
+  → Simplify                   # (optimize) fold, copy-propagate, delete debris
+  → hoist                      # (optimize) HoistInvariant ; HoistScale
+per spec:
+  → DefineUse, ContextUse, ArraySizeInfer, TypeInfer
+  → Alias                      # what may refer to what
   → ValueClassInfer            # what a value cannot be (NaN, zero, negative)
+  → FormatInfer                # rounding format per def/expr
   → StorageInfer               # one storage format per runtime object
   → VariableAlloc              # names and declaration sites for its classes
-  → Alias / Escape             # what may refer to what; what a callee retains
+  → Escape                     # what a callee retains
   → Unbox                      # handle or value, per alias region
   → emit C++
 ```
@@ -233,7 +240,7 @@ tests can use exact-string equality. Callers wanting a full translation unit
 pull `headers()`, `helpers()`, or `prelude()`. `helpers()` is **empty** —
 everything is emitted in standard-library spellings at the use site
 (`std::shared_ptr<std::vector<T>>`, `std::array`), including the IEEE
-`minimum`/`maximum` that used to be an `fpy::min`/`max` template. It is kept as a
+`minimum`/`maximum`. It is kept as a
 method so callers need not care whether the backend currently emits any support
 code. Headers track exactly what the emitted code uses.
 
@@ -257,12 +264,11 @@ the branch, so its statements belong in the enclosing block — which is why
 In `a < b < c`, `c` runs only where `a < b` held, so `Hoistable` seals it and
 nothing lowers it. A comprehension, `zip` or `enumerate` there would reach the
 emitter unlowered, so `_check_comparison_tails` in `compiler.py` refuses it and
-suggests splitting the comparison with `and`. Before hoisting was restricted to
-strict positions, `CompToLoop` lowered it anyway, unsoundly: it ran the tail
-unconditionally.
+suggests splitting the comparison with `and`. (Lowering it in place would be
+unsound: it runs the tail unconditionally.)
 
 The fix is unfolding the chained comparison into an `and` chain, which
-`Hoistable` already lowers (see "Unfold the rest" in
+`Hoistable` already lowers (see *Unfold the rest* in
 [backend-independence.md](backend-independence.md)). When that lands, delete the
 guard and its test (`test_a_chained_comparison_tail_is_refused`).
 
@@ -271,7 +277,7 @@ guard and its test (`test_a_chained_comparison_tail_is_refused`).
 `Simplify` runs under the default `optimize=True`, so a test program whose
 result is fully determined compiles to `return <constant>;`. An emitter witness
 has to take a parameter, or read its own result more than once, or it pins
-nothing. See §9 in [backend-independence.md](backend-independence.md).
+nothing.
 
 ### `Simplify` can also dissolve an emitter *refusal*
 
@@ -322,20 +328,12 @@ FP64 sources.
 
 ### `ANF` is not in this pipeline
 
-`fpy2.transform.ANF` flattens every operand to a name.  It ran last in
-`specialize()` and was removed: measured over the corpus it lost no program,
-and it cost 258 emitted lines and 448 temporary mentions — `determinant_3x3`
-alone went from thirty `tN` assignments to three expressions.
-
-It also cost the `2 ** n * x` fusion. `_emit_scale_by_pow2` matches a
-*syntactic* `Pow` as an operand of a `Mul`, and naming the power first stopped
-it firing; with the pass gone, `std::ldexp(x, n)` is emitted again rather than a
-separate power and product.
-
-What replaced it is nothing: the emitter mints a name where it needs one, which
-is 50 sites over the corpus (`test_corpus_profile.py` pins them), against the
-1236 mentions the pass was producing. Two routes were considered and rejected
-while it was still in place, and both stay rejected:
+`fpy2.transform.ANF` flattens every operand to a name. The cpp pipeline does not
+run it: it gains no program, and naming a power stops `_emit_scale_by_pow2`,
+which matches a *syntactic* `Pow` as an operand of a `Mul`, from emitting
+`std::ldexp(x, n)`. Instead the emitter mints a name where it reads an operand
+twice (`_bind_operand`; `EXPECTED_MINTS` in `test_corpus_profile.py` pins the
+sites). Two alternatives stay rejected:
 
 - **Resolving the power through its name** in the emitter
   (`defining_expr(scale)`) is *unsound*: `StorageInfer` gives two definitions of
@@ -386,14 +384,14 @@ row, whose `int64_t` storage can overflow where the context cannot.
 
 ### Casts: the third question
 
-A value is converted at sixteen kinds of place — a return, a slot store, a
-container field, an operand rebind, a loop target, a callee argument. Thirteen
-functions decide what to emit at one, and they do not all agree:
+A value is converted at many kinds of place — a return, a slot store, a
+container field, an operand rebind, a loop target, a callee argument — and the
+functions deciding what to emit at one do not all agree:
 
-| path | sites | scalar | list element type | boxing |
+| path | used at | scalar | list element type | boxing |
 |---|---|---|---|---|
-`_emit_at` / `_convert_storage` | 10 | cast, never refuses | rebuild if unboxed, refuse if boxed | unboxed→boxed free; reverse refused |
-`_maybe_cast` | 23 | **refuses if lossy** | — | — |
+`_emit_at` / `_convert_storage` | places | cast, never refuses | rebuild if unboxed, refuse if boxed | unboxed→boxed free; reverse refused |
+`_maybe_cast` | implicit casts | **refuses if lossy** | — | — |
 `_adapt_result` | callee results | — | refuse on mismatch | refuse if boxed; unboxed→boxed via `make_shared` |
 `_adapt_arg` | call arguments | — | refuse on mismatch | **boxed→unboxed via deref**; reverse refused |
 
@@ -411,7 +409,7 @@ what soundness turns on: `scalar_fits_in` asks whether the types nest,
 design. `round_SINT64(x: FP32)` is the standing example — storage `int64_t`,
 expression type `int64_t`, value 24 significand bits, which a `float` holds
 exactly. `scalar_fits_in(S64, F32)` is `False` and the conversion is exact.
-Every guard that reached for the first where it meant the third was a defect.
+A guard that asks the first where it means the third is a defect.
 
 Both guards that *refuse* — `_require_no_narrowing` and `_maybe_cast` — route
 through `_value_fits`, which `test_internal_invariants.py` pins. `_emit_deduced`
@@ -431,11 +429,11 @@ it ask. Until then the invariant is "two analyses agree here", not "this cannot
 narrow".
 
 The wider fix — one predicate per *place kind*: return, argument, slot store,
-container field, operand rebind, callee result — stays deferred, at ~33 call
-sites in the most delicate part of the emitter. Worth doing when something next
-changes representation handling. Out of scope with it:
+container field, operand rebind, callee result — stays deferred: it touches the
+most delicate part of the emitter. Worth doing when something next changes
+representation handling. Out of scope with it:
 
-- The remaining nine unchecked place kinds. Several are exact by construction
+- The remaining unchecked place kinds. Several are exact by construction
   (`_call_arg`'s literal spelling, `range` bounds) and the rest are unreachable
   while `Specialize` keys a callee on its call-site types.
 - The unspelled implicit narrowings. `_emit_at`'s scalar early return and
@@ -449,11 +447,6 @@ changes representation handling. Out of scope with it:
   possible for a value whose storage is `uint8_t`, so the class analysis and the
   storage ladder already disagree in the direction that would make these
   undefined.
-
-Those 8 also say where the compilable set is actually bounded: *unconstrained
-real in a finite C++ type* accounts for 233 of 543 refusals, and the next two are
-downstream of the same storage question. That is the only lever that would move
-the *number* of compilable programs, and it is out of scope above.
 
 ### Forbidding `fesetround`
 
@@ -471,7 +464,7 @@ arithmetic instead. `<cfenv>` is dropped from the headers, which is what a
 reader checks the promise against.
 
 Float-to-integer roundings are untouched, and deliberately so: `std::trunc` /
-`floor` / `ceil` / `round` do not consult the rounding direction (measured), and
+`floor` / `ceil` / `round` do not consult the rounding direction, and
 `std::nearbyint` is `RNE` here for exactly the reason the flag exists — nothing
 changes the mode, so `_entry_rm` answers `RNE` unconditionally and
 `_require_tonearest` is satisfied by construction.
@@ -486,10 +479,11 @@ the case the flag is for; this one stays a refusal.
 
 *Done, behind `CppCompiler(unfold=UnfoldMode....)`* — `ROUNDINGS` for
 the second row alone, `DOUBLE_ROUND` for both. Every refusal in this area
-named the operator that fixes it; the flag runs them instead. Detection is
-`fpy2/backend/cpp/unfold_round.py`, which asks `is_native_ctx` on the
-specialized AST — before the analyses the emitter needs, and before the format
-inference the rewrite exists to make succeed. Two rows:
+names the operator that fixes it; the flag runs them instead. Detection is
+`fpy2/backend/unfold_round.py`, which asks this backend's answers
+(`fpy2/backend/cpp/unfold_round.py`, from `is_native_ctx`) on the specialized
+AST — before the analyses the emitter needs, and before the format inference
+the rewrite exists to make succeed. Two rows:
 
 | unsupported | recovery |
 |---|---|
@@ -524,14 +518,13 @@ no native mode is RTO, so the split moves the site rather than removing it;
 splitting *that* one needs RTO over RTO, which widens by a bit each time, or
 exactness, which those three operations have not got. It becomes reachable if an
 unbounded RTO operation becomes emittable — the bit-reinterpreting soft-float
-direction in [native-lowering-roadmap.md](native-lowering-roadmap.md).
+question in [Native lowering](#native-lowering).
 
 What is left:
 
 - **What `DOUBLE_ROUND` costs** is unmeasured: `FloatToFixed` states a
-  value-class branch per site, so an `FP16` add is 47 emitted lines and a
-  two-operation polynomial 135. The corpus does not exercise it, the flag being
-  off there.
+  value-class branch per site, and the corpus does not exercise it, the flag
+  being off there.
 - **A user-written fixed-point target never benefits.** The row is reachable
   only from inside the flow, where `FloatToFixed` produces a bounded context at
   a known position over an operand `UnfoldSpecial` has classified. A
@@ -556,9 +549,9 @@ bounds each expression by *its own* values. Reconciling the two is a **storage**
 question, so it lives in `emitter._emit_at`: it builds a *constructor* at the
 place's type and converts anything else (`_convert_storage`).
 
-> Do not push this into `format_infer`. An earlier version did, by overwriting
-> each contributor's `by_expr` entry with the join. Sound, strictly less precise,
-> and it makes a backend-independent analysis answer a C++ question: `[1.5, 2.5]`
+> Do not push this into `format_infer` by overwriting each contributor's
+> `by_expr` entry with the join. Sound, strictly less precise, and it makes a
+> backend-independent analysis answer a C++ question: `[1.5, 2.5]`
 > and `[3.0]` both came out bounded by `{3/2, 5/2, 3}`, so `round_elim`,
 > `const_fold`, error analysis and the FPCore backend all paid for a decision
 > only this backend cares about.
@@ -573,7 +566,7 @@ representation is fixed by the callee's own body.
 The refusal has to be ours rather than the C++ compiler's, because reference-bound
 names are spelled `const auto&` — *nothing in the emitted text states the element
 type*, so only C++ would object, and only sometimes.
-`test_a_shared_narrower_list_is_refused` pins seven shapes.
+`test_a_shared_narrower_list_is_refused` pins the shapes.
 
 Four `[32_64]` matrix instantiations refuse today:
 `_gen_return_param_or_literal`, `_gen_ternary_param`, `_gen_list_into_tuple`,
@@ -588,15 +581,12 @@ the function: a parameter's ABI, a callee's return, or a reference binding.
 
 Three things considered and not done:
 
-- **Raise the definition instead of converting at the place** (`place_floors`,
-  landed in `f05ea99`, removed; `cpp-old` is the last state with it). Measured
-  cost of removing it: the corpus failure set was unchanged and the matrix went
-  29 → 27 instantiations, both losses being "return an FP32 list parameter or an
-  FP64 literal list". A pure capability, fixing no defect — against which it has
-  to skip exactly the values with no storage of their own to raise, and getting
-  that set wrong is a *silent* miscompile for the `const auto&` reason above. It
-  got that wrong four times. Raising a *parameter* also changes the ABI, which is
-  fine for an entry point and wrong for a function compiled code calls.
+- **Raise the definition instead of converting at the place.** It gains only
+  "return an FP32 list parameter or an FP64 literal list", and it has to skip
+  exactly the values with no storage of their own to raise; getting that set
+  wrong is a *silent* miscompile for the `const auto&` reason above. Raising a
+  *parameter* also changes the ABI, which is fine for an entry point and wrong
+  for a function compiled code calls.
 - **Closing the callee-result case properly** is harder than propagating a floor
   across the call edge: a callee's return format is a *function* of its parameter
   formats, so a caller can only ask for parameter formats that *produce* a wider
@@ -610,11 +600,12 @@ Three things considered and not done:
 ### What stays boxed
 
 A list is a plain `std::vector<T>` wherever `fpy2.analysis.alias` proves nothing
-can observe the difference, and keeps the `std::shared_ptr<std::vector<T>>` handle otherwise. **All
-166 of the corpus's signature list levels come out unboxed**, so both shapes below
+can observe the difference, and keeps the `std::shared_ptr<std::vector<T>>` handle otherwise. **Every
+signature list level in the corpus comes out unboxed**, so both shapes below
 are ones the corpus does not contain — which is why they are written down.
-`test_unbox_profile.py` pins the count *and* the corpus size: an empty result
-only means something while the corpus is as large as when it was measured.
+`test_corpus_profile.py` pins the count (`EXPECTED_LEVELS`, `EXPECTED_BOXED`)
+*and* the corpus size (`EXPECTED_COMPILED`): an empty result only means
+something while the corpus is that large.
 
 **A list a local name and a container both hold.** *Settled.* A name read
 exactly once, by the construction that takes its value, hands the value over
@@ -651,11 +642,12 @@ was in it, so any `xss[i] = <list>` anywhere in the function rules it out.
 Function-wide by choice: nothing else in the analysis is flow-sensitive.
 
 **A materialized `range` is copied into the name bound to it.** *Open.*
-`std::vector<int64_t> t = _tmp1;` — seven instances, all
-`[... for ... in range(len(xs))]` after `ZipElim`. `CompToLoop._inlinable` keeps
-a `range` out of a name so it stays fused, but only where its operands are
-atoms, and `len(xs)` is not one. It is pure, though, so the gate is stricter
-than the property it is testing for; widening it to pure operands fuses these.
+`std::vector<int64_t> t = _tmp1;` — from `[... for ... in range(len(xs))]`,
+which `ZipElim` produces. `CompToLoop._inlinable` keeps a `range` out of a name
+so it stays a counted loop, but only where its operands are atoms, and
+`len(xs)` is not one. It is pure, though — no fill changes a length — so the
+gate is stricter than the property it tests for; accepting a `Len` / `Size` /
+`Dim` of an atom fuses these.
 
 **Not planned:** interprocedural precision beyond retention — a caller-driven
 representation choice with the callee specialized per argument representation. It
@@ -688,44 +680,30 @@ widening at the caller.
 ### Whether integer narrowing earns its keep
 
 The backend narrows a `RealType` value to an integer type when its bound says
-every value is a small integer — `acc = 0.0` becomes `uint8_t`. This was the root
-cause of several wrong answers, since an integer holds neither a signed zero nor
-a NaN; it no longer is, because the narrowing is gated on the bound genuinely
-excluding those, in the analysis rather than here.
+every value is a small integer — `acc = 0.0` becomes `uint8_t`. An integer holds
+neither a signed zero nor a NaN, so the narrowing is gated on the bound
+excluding both, in the analysis rather than here.
 
-What remains is a question of size, not correctness. Measured: 21 of the corpus's
-112 list element types are value-narrowed reals, plus scalars like `uint8_t acc`
-inside FP64 functions. Dropping it would trade smaller objects for emitted code
-that says `double` wherever FPy says real. *Integer*-typed FPy values keep integer
-storage regardless; `range(...)` needs an integer list and must stay one — that is
-what an early measured attempt broke.
+What remains is a question of size, not correctness: some of the corpus's list
+element types are value-narrowed reals, plus scalars like
+`uint8_t acc` inside FP64 functions. Dropping it would trade smaller objects for
+emitted code that says `double` wherever FPy says real. *Integer*-typed FPy
+values keep integer storage regardless; `range(...)` needs an integer list and
+must stay one.
 
 ### Casts pile up where every node picks its own type
 
 A guarded `fp.logb(x) - 10` emits
 
 ```cpp
-int8_t exp = static_cast<int8_t>(static_cast<float>(static_cast<int8_t>(std::ilogb(x))) - static_cast<float>(10));
+int8_t exp = static_cast<int8_t>((static_cast<int16_t>(static_cast<int8_t>(std::ilogb(x))) - static_cast<int16_t>(10)));
 ```
 
-where `static_cast<int8_t>(std::ilogb(x) - 10)` is meant. Two problems, and
-they have to be taken in this order.
-
-**The subtraction runs at `float`.** `_try_widen`'s second pass takes the first
-qualifying signature in *table order*, and the floats come first. The `S16`
-signature qualifies on every count and is never looked at. It has to prefer the
-narrowest instead; the storage ladder is already the tie-break for that.
-
-**Nothing folds a narrow-then-widen pair.** Fixing the above makes the line
-integer arithmetic and four casts:
-
-```cpp
-static_cast<int8_t>(static_cast<int16_t>(static_cast<int8_t>(std::ilogb(x))) - static_cast<int16_t>(10))
-```
-
-Each node converts its result to its own storage and its parent converts it
-back. Cast minimization is a separate concern from type selection, and doing
-the second without the first is not an improvement.
+where `static_cast<int8_t>(std::ilogb(x) - 10)` is meant. `_try_widen` already
+picks the narrowest qualifying signature (`int16_t`); what is missing is
+folding a narrow-then-widen pair. Each node converts its result to its own
+storage and its parent converts it back. Cast minimization is a separate pass
+from type selection.
 
 ### The `signbit` tie a sign-aware zero would drop
 
@@ -744,46 +722,28 @@ narrows per field. No case wants it yet.
 
 `ReduceFusion` replaces `any`/`all` over a comprehension with a running
 accumulator, skipping the intermediate `list[bool]`. Whether that is a win
-turns entirely on the list's *representation*, and the two cases go opposite
-ways. Measured at `n=1024`, `-O2`, pinned, min-of-trials, with each variant
-checksummed so a difference in speed is not a difference in answer. The harness
-was a one-off and is not in the tree; the numbers below are the record:
+turns on the list's *representation*: fusing is much faster where the list
+would be a `std::vector<bool>` (bit-packed) and slower where it would be a
+`std::array<bool, K>`.
 
-| | materialized | fused |
-|---|---|---|
-| length unknown — `std::vector<bool>` | 3491 | **720** |
-| length proven — `std::array<bool, K>` | **476** | 717 |
-
-So fusing is 4.8x faster where the length is unproven and a 1.5x loss where it
-is proven. The bit-packing is the whole of it: a `std::vector<uint8_t>` measures
-476, level with the stack array, so the heap allocation costs nothing and
-`std::vector<bool>`'s packing costs 7.3x.  (That control and the `AMax` number
-below were hand-written C++, not FPy output.)
-
-Confirmed by toggling the pass rather than comparing two programs: the same
-kernel with `ReduceFusion` monkeypatched to the identity is 475 sized and 3500
-unsized against 719 / 721 fused, with the checksum unchanged either way.
-
-**The pass pays exactly where the length is not proven, and is applied only
-there.** It runs after `Specialize`, which proves the lengths, and with
-`arrays` on (proven lengths as `std::array`) it skips a comprehension of proven
-length. Run before `Specialize`, it also hid a guard's refinement from format
-inference: `if any([fp.isnan(s) for s in xs]): return ...` refines `xs` past
-it, the fused `acc = acc or b` loop does not, so a callee was specialized on a
-NaN-capable argument. That still happens where the length is unproven.
+**So the pass runs only where the length is not proven.** It runs after
+`Specialize`, which proves the lengths, and with `arrays` on (proven lengths as
+`std::array`) it skips a comprehension of proven length. Fusing also hides a
+guard's refinement from format inference: `if any([fp.isnan(s) for s in xs]):
+return ...` refines `xs` past it, the fused `acc = acc or b` loop does not, so a
+callee can be specialized on a NaN-capable argument where the length is
+unproven.
 
 Spelling a vector's `bool` element `uint8_t` would remove the cliff and make
-materializing win everywhere — considered and declined, since it would make one
-FPy type spell its element two ways depending on representation.
+materializing win everywhere — declined, since it would make one FPy type spell
+its element two ways depending on representation.
 
 **The other reductions do not want fusing.** `Sum` / `AMin` / `AMax` allocate
 too, but their element is a float, so the unsized form is a plain
-`std::vector<float>` with no specialization to pay for: sized and unsized agree
-to ~1%, and `sum` is already at the latency of a serial add chain that fusing
-does not shorten. For `AMax` it is worse than neutral — a hand-written fused
-`max([logb(x) for x in xs])` measures 11% *slower* (3703 against 3343), because
-the accumulator has to survive an opaque `logbf` call and so spills and reloads
-every iteration, where the materialized fill loop keeps its registers.
+`std::vector<float>` with no bit-packing to pay for, and `sum` is already at the
+latency of a serial add chain that fusing does not shorten. A fused `AMax` can
+be slower: its accumulator must survive an opaque call such as `logbf` and so
+spills every iteration.
 
 ### Narrowing inside `std::accumulate`, so `Sum` can fuse
 
@@ -805,11 +765,9 @@ docstring for the transform side.
 ### A slot store's refusal is untested
 
 `_emit_at(..., cannot_convert=True)` refuses a value whose own storage cannot
-reach the slot's. Nothing exercises the refusal: disabling it leaves all 612
-backend tests passing, and three attempts at a witness compiled instead, because
-`format_infer`'s alias replay widens a slot's element to take the store before
-the check runs. The same shape as `_convert_storage`, reached 37 times with
-`src == want` every time.
+reach the slot's. No test exercises the refusal: `format_infer`'s alias replay
+widens a slot's element to take the store before the check runs, so a
+candidate witness compiles instead.
 
 Not evidence the check is wrong — evidence the storages agree by the time
 anything asks. A witness needs a slot whose element storage is fixed by
@@ -832,13 +790,11 @@ entry at all.  The only spelling that compiles today is `n - (n / f) * f`,
 which is correct but obscure and leans on `/` truncating.
 
 **This is reachable from a transform, not just from hand-written source.**
-`SplitLoop`'s dynamic path emits `Fmod` under `fp.INTEGER` for both `PEEL` and
-`STRICT`, so a split over a list whose length is not statically known does not
-compile.  It is latent because the static path computes the remainder in Python
-and emits no `fmod`, so it only bites when the length is unknown — which is the
-case a real kernel has.  `docs/todos/split-mask-tail.md` adds a `use_fmod` flag
-so the caller picks the spelling its backend wants; that defers the policy but
-does not close this, since neither choice compiles here.
+`SplitLoop`'s dynamic path emits a remainder under `fp.INTEGER` for both `PEEL`
+and `STRICT` — `Fmod`, or `Mod` with `use_fmod=False` — so such a split over a
+list whose length is not statically known does not compile.  The static path
+computes the remainder in Python, and `MASK` needs none, so it only bites when
+the length is unknown — which is the case a real kernel has.
 
 Two fixes, independent:
 
@@ -854,19 +810,69 @@ Two fixes, independent:
   transforms, at the cost of re-measuring everything that consumes those
   bounds.
 
-### `fpy2/backend/cpp/README.md`
-
-A short package README pointing at this file and listing the public surface
-(`CppCompiler.compile` / `headers` / `helpers` / `prelude`, exception types).
-
 ## Comprehension lowering: in the pipeline
 
-`_to_statement_form` runs `Hoistable`, the derived-iterable unfolds and
-`CompToLoop` to a fixpoint, so no comprehension, `zip` or `enumerate` reaches
-the emitter: each of `_visit_list_comp`, the `Zip` case and the `Enumerate`
-case is a tripwire that names a backend bug. Why each lowering is total, and
-what it cost, is §8 and §10 of
-[backend-independence.md](backend-independence.md).
+`StatementForm` (`fpy2/transform/statement_form.py`) runs `Hoistable`, the
+derived-iterable unfolds and `CompToLoop` to a fixpoint, so no comprehension,
+`zip` or `enumerate` reaches the emitter: each of `_visit_list_comp`, the `Zip`
+case and the `Enumerate` case is a tripwire that names a backend bug. Its
+docstring says why the fixpoint is needed and why it terminates.
+
+## Native lowering
+
+`CppCompiler(unfold=...)` rewrites a rounding the op table cannot spell into
+integer arithmetic that compiles to plain C++ with no support library — see
+*Recovering from an unsupported rounding instead of refusing*. The sequence is
+`_LADDER` in `fpy2/backend/unfold_round.py`, after `Specialize`:
+
+```
+unfold_special    NaN / infinity / zero -> branches on the operand
+unfold_overflow   IEEEContext      -> MPSFloatContext + bound checks
+float_to_fixed    unbounded float  -> MPFixedContext at a position from logb
+rescale_fixed     MPFixedContext   -> position zero, integer values
+```
+
+`unfold_special` goes first: it states the specials once, outside, so
+`float_to_fixed` emits no ladder of its own (value classes read the branches)
+and `logb` is computed once. `unfold_overflow` precedes `float_to_fixed`, so the
+latter sees an unbounded format and does the position axis alone.
+`unfold_neg_zero` is not in the sequence: the zero branch has already said what
+each zero rounds to. Each operator finds its sites by *active context*, so a
+rounding under a `with` and one under the function's annotation are the same to
+it. `test_lowered_roundtrip.py` checks the sequence bit-exact against the
+interpreter from `FP32` and `FP64` sources across fourteen targets.
+
+The ideas it rests on:
+
+- **Integer rounding needs no integer type.** `std::trunc` and friends are
+  `double -> double`, so the rounding stays in a float type: it keeps the
+  signed zero, needs no integer wide enough for the value, and covers all eight
+  FPy modes — five as one libm call, `RAZ` / `RTO` / `RTE` composed.
+- **A context's unrepresentable values compile to assertions**, derived from
+  the context's flags and from the operand's value class
+  (`fpy2/analysis/value_class.py`), so neither a format admitting NaN nor an
+  operand a branch already ruled out gets a guard.
+- **A width comes from a branch, not only from a format.** The scale-in
+  `(2 ** -exp) * x` is bounded only because `|x| < infval` (the bound check)
+  and `logb(x) >= emin` (the subnormal branch) refine it —
+  `FormatInfer._refined`.
+- **A scale is `ldexp`, not `pow`**: `std::pow(2, n)` is not required to be
+  exact (`_emit_scale_by_pow2`).
+
+Open:
+
+- **Gap 1: cosmetics.** Redundant casts on integer literals, e.g.
+  `static_cast<double>(16777216) * static_cast<double>(x)`.
+- **Gap 2: a parameterized recipe** — one entry point taking a function, a
+  location and a target descriptor, for a caller lowering by hand. Tracked as
+  item 7 of [scheduling-language.md](scheduling-language.md).
+- **Where should the integer width come from?** The bound check keeps the
+  operand below `infval`, so the rescaled integer fits `pmax + 1` bits; the
+  transform *asserts* this rather than the analysis deriving it.
+- **Is the scaled form the right final shape?** It costs two scalings per
+  rounding. Reinterpreting the float's bits and shifting the significand, as a
+  hand-written soft-float does, would remove `ldexp`, `logb` and the float
+  round-trip entirely.
 
 ## Out of scope
 

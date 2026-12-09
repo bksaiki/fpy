@@ -5,21 +5,8 @@ Every `nn.Linear` of an LLM computes through a Triton kernel emitted from an
 MMA design, and the effect of each design's arithmetic on the model's
 next-token predictions is measured: the paper's RQ1.
 
-Earlier stages -- local per-layer metrics, the one-parameter-at-a-time
-sweep, the precision calibration, perplexity, zero-shot, MATH-500 decoding,
-MT-Bench, quantized checkpoints, `fp8-block`, split-K -- were removed after
-`0d9673b7`.  Their record and code: `git show
-0d9673b7:docs/todos/mmasim-serving.md`.
-
-## Working policy
-
-- **Pause after each phase for review.**  **Do not commit**: the repository
-  owner does.
-- **Run only the tests relevant to the phase**; the full suite once, at the
-  end.
-- **Comments stay succinct**; process notes belong here.
-- `pytest -n 8`, never `-n auto`; `evaluation/dse/llm/tests` and `evaluation/common/mma/core/tests` serially: they load models
-  on the GPU (12 GB).
+`evaluation/dse/llm/tests` and `evaluation/common/mma/core/tests` run
+serially: they load models on the GPU (12 GB).
 
 ## The harness
 
@@ -59,9 +46,8 @@ does (bit for bit, `test_quant.py`).
   worst case for a truncating design, as libraries' split-K shortens it.
 - **Engine: `transformers`,** each linear layer's `forward` replaced
   (`swap.patch`): deterministic and eager.
-- **Harness: FP32** (2026-10-21).  FP64 non-matmul operations were identical
-  above the FP32 floor and lowered it 6-40x; a difference below FP32
-  inference's own rounding shows in no deployment.
+- **Harness: FP32.**  A difference below FP32 inference's own rounding
+  shows in no deployment.
 - **Non-matmul operations in `transformers`' reference PyTorch.**  Qwen3.5's
   linear attention falls back to it without `causal-conv1d` and
   `flash-linear-attention`; installing either switches those layers to
@@ -97,7 +83,7 @@ random 2048-token segments paired across designs:
 
 ## The design space
 
-`sweep.grid()`: each generation's BF16 and FP8 instruction (Blackwell/Hopper,
+`config.grid()` (`evaluation/config.py`): each generation's BF16 and FP8 instruction (Blackwell/Hopper,
 Ada, CDNA3, CDNA2; Blackwell's FP8 is MXFP8; CDNA2 has none), each over `F`
 10-28 (its own added; the paper's `k`), and each again with `c` added the
 other vendor's way (a separate join keeps `F2 = F + 7`); the accumulator and
@@ -106,8 +92,8 @@ accumulator is fixed by the instruction encoding, so it is not swept.
 
 ## Results
 
-**Done** (2026-10-29; Qwen3.5-0.8B, seed 0, a fresh run;
-`results/sweep/sweep-grid-Qwen3.5-0.8B.csv`, `plot_grid.py`).  105 measured,
+Qwen3.5-0.8B, seed 0 (`results/sweep/sweep-grid-Qwen3.5-0.8B.csv`,
+`plot_grid.py`).  105 measured,
 8 refused (CDNA3 FP8 with `c` added with the products: "`sum` is exact, and
 no storage holds its elements and partial sums").
 - **The dashed lines are CDNA3's post adder,** which rounds toward -inf:
@@ -117,11 +103,8 @@ no storage holds its elements and partial sums").
   grid leaves it out.
 - **Accumulator width caps `F`:** Hopper's and Ada's FP8 flatten past `F` 13
   at their E8M13 accumulators; the FP32 ones fall to the floor.
-- **Cost:** 12.8 h on a TITAN V: 24 min compiling (one at a time, 9-20 s a
-  design, MXFP8 ~75 s with its per-`k` kernels, 11-14 s as one kernel
-  since), then per run 1.4-2.1 min for
-  FP8, 2.3-4.4 min for BF16, 15 min for CDNA2 with `c` after the products.
-  Recorded per row (`compile_seconds`, `seconds`, `free_seconds`).
+- **Cost:** 12.8 h on a TITAN V, recorded per row (`compile_seconds`,
+  `seconds`, `free_seconds`).
 - **Floors:** amplified 1.6e-12 (`bf16`), 7.4e-12 (FP8); observed (K₀)
   5.0e-05, 9.4e-03 to 9.9e-03.
 
@@ -145,13 +128,6 @@ gain ~1 on average, so frozen and free should agree on a linear metric
 (Δ NLL) in expectation; KL, quadratic, differs by K₀.  **Provisional:** the
 paper claims only what the amplified run defines.  Reopen to test: frozen
 and free Δ NLL over `F`, ~50 segments.
-
-## After the last phase
-
-    .venv/bin/python -m pytest -n 8 tests/unit
-    .venv/bin/python -m pytest -n 8 examples/mmasim/tests evaluation/common/mma/tests
-    .venv/bin/python -m pytest evaluation/common/mma/core/tests evaluation/dse/llm/tests
-    .venv/bin/ruff check evaluation/common/mma evaluation/dse/llm
 
 ## Sources
 
