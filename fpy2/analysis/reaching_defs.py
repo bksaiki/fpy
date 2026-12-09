@@ -265,7 +265,7 @@ class _ReachingDefs(DefaultVisitor):
         self.ast = ast
         self.def_ids = def_ids
         self.reachability = Reachability.analyze(ast)
-        self.live_at_join = LiveVars.analyze_joins(ast) if isinstance(ast, FuncDef) else None
+        self.live_at_join = LiveVars.analyze(ast).live_at_join if isinstance(ast, FuncDef) else None
 
         self.indices = Unionfind()
         self.idx_to_def = {}

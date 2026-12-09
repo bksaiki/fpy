@@ -229,7 +229,7 @@ def _covers(site: _Site, facts: _Facts) -> bool:
 
 def _varies(site: _Site, facts: _Facts) -> list[str]:
     """The names the factor reads that do not hold still across the reduction."""
-    names = LiveVars.analyze(site.factor)
+    names = LiveVars.analyze(site.factor).live
     if site.loop is None:
         return sorted(str(n) for n in names if n in site.fixed)
     assert site.prod_stmt is not None
@@ -283,7 +283,7 @@ def _why_not(site: _Site, facts: _Facts) -> str | None:
     at_prod = facts.def_use.reach[site.prod_stmt]
     at_red = facts.def_use.reach[site.red_stmt]
     moved = sorted(
-        str(n) for n in LiveVars.analyze(site.factor)
+        str(n) for n in LiveVars.analyze(site.factor).live
         if at_prod.get(n) is not at_red.get(n)
     )
     if moved:

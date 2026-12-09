@@ -90,6 +90,10 @@ No behavior change.
 
     .venv/bin/python -m pytest -n 4 -q tests/unit/analysis tests/unit/transform tests/unit/rewrite tests/unit/backend/triton
 
+**Done.**  `LiveVarsAnalysis` is a dataclass; `ReachingDefs` still reads
+`live_at_join` only for a function.  One test added: an expression's
+`live_at_join` is empty, which `analyze_joins` could not express.
+
 ### Phase 3 - `SyntaxCheckAnalysis`
 
 `analysis/syntax_check.py`: `check` returns `SyntaxCheckAnalysis(free_vars)`,

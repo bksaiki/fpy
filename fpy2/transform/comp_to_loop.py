@@ -97,7 +97,7 @@ def dependent_clauses(e: ListComp) -> list[int]:
     out: list[int] = []
     bound: set[NamedId] = set()
     for j, (target, iterable) in enumerate(zip(e.targets, e.iterables)):
-        if j > 0 and LiveVars.analyze(iterable) & bound:
+        if j > 0 and LiveVars.analyze(iterable).live & bound:
             out.append(j)
         bound |= _bound_names(target)
     return out
@@ -209,14 +209,14 @@ class _CompToLoopInstance(SiteRewriter):
         A slot fill mutates a list other names may hold, so its element may
         read only what *e* binds.
         """
-        if any(target in LiveVars.analyze(x) for x in (e.elt, *e.iterables)):
+        if any(target in LiveVars.analyze(x).live for x in (e.elt, *e.iterables)):
             return False
         if not slot:
             return True
         bound: set[NamedId] = set()
         for t in e.targets:
             bound |= _bound_names(t)
-        return not (LiveVars.analyze(e.elt) - bound)
+        return not (LiveVars.analyze(e.elt).live - bound)
 
     def _take_fill(self, e: ListComp) -> tuple[NamedId, tuple[Expr, ...]] | None:
         """The place the loops of *e* may write into, taken once.

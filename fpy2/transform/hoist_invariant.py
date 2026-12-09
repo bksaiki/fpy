@@ -138,7 +138,7 @@ def _may_be_mutated(
         return True
     return any(
         d is not None and alias.region_of(d) is not None
-        for d in map(reaching.get, LiveVars.analyze(e))
+        for d in map(reaching.get, LiveVars.analyze(e).live)
     )
 
 
@@ -231,7 +231,7 @@ def _why_not(
 
     reaching = ctx.def_use.reach[stmt]
     varies = sorted(
-        str(name) for name in LiveVars.analyze(stmt.expr)
+        str(name) for name in LiveVars.analyze(stmt.expr).live
         if not _from_before(reaching.get(name), loop, body, taken)
     )
     if varies:
@@ -326,7 +326,7 @@ def _invariant_exprs(
     def ok(e: Expr) -> bool:
         if isinstance(e, Var):
             return False
-        names = LiveVars.analyze(e)
+        names = LiveVars.analyze(e).live
         if not names:
             return False
         if not all(_from_before(reaching.get(n), loop, body, taken) for n in names):

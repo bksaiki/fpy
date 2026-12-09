@@ -1,8 +1,21 @@
 """Live variable analysis for the FPy AST."""
 
+from dataclasses import dataclass
+
 from ..ast import *
 
 _LiveSet = set[NamedId]
+
+
+@dataclass
+class LiveVarsAnalysis:
+    """Result of :meth:`LiveVars.analyze`."""
+
+    live: set[NamedId]
+    """The variables live on entry; for a block, with nothing live after it."""
+
+    live_at_join: dict[Stmt, frozenset[NamedId]]
+    """The variables live at each join: after an `if`, and at a loop's head."""
 
 class LiveVarsInstance(Visitor):
     """Single-use live variable analyzer"""
@@ -228,17 +241,10 @@ class LiveVars:
     """Live variable analysis for the FPy AST."""
 
     @staticmethod
-    def analyze(ast: FuncDef | StmtBlock | Expr) -> _LiveSet:
-        """The variables live on entry to *ast*; for a block, with nothing live
-        after it."""
+    def analyze(ast: FuncDef | StmtBlock | Expr) -> LiveVarsAnalysis:
+        """Live variables of *ast*."""
         if not isinstance(ast, FuncDef | StmtBlock | Expr):
             raise TypeError(f'expected a \'Function\', \'StmtBlock\' or \'Expr\', got {ast}')
-        return LiveVarsInstance(ast).analyze()
-
-    @staticmethod
-    def analyze_joins(func: FuncDef) -> dict[Stmt, frozenset[NamedId]]:
-        """The variables live at each join in *func*: after each `if`, and at
-        each loop's head."""
-        inst = LiveVarsInstance(func)
-        inst.analyze()
-        return inst.live_at_join
+        inst = LiveVarsInstance(ast)
+        live = inst.analyze()
+        return LiveVarsAnalysis(live, inst.live_at_join)
