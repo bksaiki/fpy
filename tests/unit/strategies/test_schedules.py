@@ -1,7 +1,6 @@
 """End-to-end tests for composed schedules.
 
-These pin the two guiding schedules from
-``docs/todos/scheduling-operators.md``: a loop schedule (inline the
+These pin two guiding schedules: a loop schedule (inline the
 helper, bake the captured constant, eliminate the derived iterable,
 unroll, clean up) and a precision schedule (pin formats, delete the
 roundings the pinned context made identities, clean up).

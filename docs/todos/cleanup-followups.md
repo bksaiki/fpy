@@ -1,6 +1,6 @@
 # Cleanup follow-ups
 
-Open items left by the 2026-11 code review and cleanup (commits `92bf97c2` through `43f05ad9`).
+Open items left by the 2026-11 code review and cleanup (#369, #370).
 
 ## Semantics questions
 
@@ -18,6 +18,14 @@ Open items left by the 2026-11 code review and cleanup (commits `92bf97c2` throu
   overflow to infinity (`_overflow_to_infinity`: any direction but RTZ), while
   `ExpContext` rounds it to `maxval` (RAZ and RTE only).
 
+## Bugs
+
+- **Format inference refines from `abs(x)` as if it were exact.**
+  `_implied_magnitude` reads `abs(x) <= c` as `|x| <= c`, but `abs` rounds
+  under its context: under `MPFixedContext(-1, RTZ)`, `abs(1.9) <= 1`, and
+  the arm claims `|x * 1| <= 1`.  Refine only where the `abs` rounds exactly,
+  as digit bound's `_bound_by_test` does.
+
 ## Small fixes
 
 - **`AllocSite.kind` is a `str` used as an enum** (`analysis/alias.py`; compared
@@ -31,5 +39,5 @@ Open items left by the 2026-11 code review and cleanup (commits `92bf97c2` throu
 
 ## In code
 
-- `analysis/format_infer/analysis.py:2415`: `# TODO: we can round each value in
-  the set individually`.
+- `analysis/format_infer/analysis.py` `_bound_if_fits`, the `SetFormat` case:
+  `# TODO: we can round each value in the set individually`.

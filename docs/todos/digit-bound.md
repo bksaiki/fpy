@@ -43,7 +43,8 @@ may share an object (over-approximate).
 
 **Variables.**  A real `v` has `msb(v)`, exactly `E(v)`, and `lsb(v)`, a lower
 bound on `G(v)`; an integer `n` has `val(n)`, exactly `n`.  A list's terms are
-its innermost element's.  `msb` is exact because `logb` reads it as a value.
+its innermost element's.  A tuple has terms per field, and a list of tuples
+per element field.  `msb` is exact because `logb` reads it as a value.
 An infinite `E` or `val` is an arbitrarily low or high integer, and a bound in
 the false direction is guarded (Literals).
 
@@ -102,7 +103,7 @@ Exact operations, each a theorem about the exact result `z`:
 | `a + b`, `a - b` | `E(z) <= max(E(a), E(b)) + 1`; `G(z) >= min(G(a), G(b))` |
 | `logb(x)` | `z = E(x)` |
 | `2 ** n` | `E(z) = n`, `G(z) = n` |
-| `max(a, b)` of integers | `z >= a`, `z >= b` |
+| `max(a, b)`, `min(a, b)` | `G(z) >= min(G(a), G(b))`; of integers, `z >= a`, `z >= b`, and `z <= max(a, b)` where both have a term (dually for `min`) |
 
 Rounding `y = rnd_C(z)`; `c = 0` for deterministic `RTZ`, else `1`:
 
@@ -116,6 +117,13 @@ Rounding `y = rnd_C(z)`; `c = 0` for deterministic `RTZ`, else `1`:
 | unknown class or parameters | none | none |
 
 `val(y) = z` only where `C` represents every integer in `z`'s range.
+`msb(y) <= E(z)` where format inference proves the rounding exact.  An
+explicit `round(x)` or cast also has `lsb(y) >= lsb(x)`, where `lsb(x)`
+varies with no index, and under a float context `lsb(y) >= msb(x) - p + 1`:
+rounding leaves `x`'s binade only upward, to an infinity, or among the
+subnormals.  Both are skipped where an overflow may land on a finite value,
+which can have digits below both (rounding twice the largest value is
+finite: a directed mode, saturation, wrapping).
 
 **`sum(xs)`**: one element is `xs[0]`.  For `n >= 2`, the exact sum's `E <=
 max_i E(xs[i]) + ceil(log2 n)` on a witness (Aggregates); under `RTZ` that
@@ -131,17 +139,21 @@ runs: an upper bound under the term's `high`, a value's lower one under its
 `low`, each stated again once `finite(v)` is established (section 7), and
 both under the literals of the arms around the site.  `finite(v)` implies
 neither literal: it holds only where `v` runs, and an implication would carry
-it to the values `v` is computed from, which run elsewhere too.  One function states every format
-bound, and each later round restates it (section 7).
+it to the values `v` is computed from, which run elsewhere too.  A
+parameter's, in a walk no caller binds, implies its `high`: it runs wherever
+the function does.  One function states every format bound, and each later
+round restates it (section 7).
 
 Obligation: each row is a theorem of the operation for every exact or virtual
 assignment; the guards cover exactly where it is not.
 
 ### Finiteness
 
-Implications between literals at one point.  **Backward**, through strict
-operations (`+`, `-`, `*`, `round`, `sqrt`, `neg`, `abs`, `trunc` and kin, `2
-** k` in `k`, a dividend, `sum`'s elements): `high(y)` implies the operand's.
+Implications between literals at one point.  **Base cases**: a constant's
+`high` is established; a parameter's follows from `finite` (Format bounds).
+**Backward**, through strict operations (`+`, `-`, `*`, `round`, `sqrt`,
+`neg`, `abs`, `trunc` and kin, `2 ** k` in `k`, a dividend, `sum`'s
+elements): `high(y)` implies the operand's.
 **Forward**, through total operations under a context that does not overflow,
 and through any value that is one of its sources (a phi, a join, a merged
 return, a selection): the operands' `high` implies the result's.  A `with`
@@ -193,6 +205,11 @@ index functions, wherever they are defined.
   iteration's objects alone.  A region a callee may write has no bound but its
   format bound.
 
+A list of tuples' fields -- a literal's whose elements share them, a
+comprehension's of one clause, a builder's -- are read as its element terms
+are, or at any index where they do not vary with its element.  A region
+summary's read, or one inside its builder at another index, has none.
+
 Obligation: an index function's definition denotes its object at every use
 -- its stores build it, and an element read before it is written is
 uninitialized, which no bound has to cover.  A region summary's read is one of
@@ -217,13 +234,29 @@ share a copy.  Obligation: the copy's point is the index read (section 6).
   non-zero.  An arm reached only where some `d` is not finite is dropped under
   `high(d)`.  Where format inference proves an arm has no finite non-zero
   value (`nodigits(A)`, `zero(A)` for an `if` expression), the other arm alone
-  bounds the phi, under `high(phi)` unless `finite(A)` too.
+  bounds the phi, under `high(phi)` unless `finite(A)` too.  An arm that
+  leaves some phi never finite is dropped, for every phi, under that phi's
+  `high`; where it leaves it only infinite, also under its value's
+  finiteness (a NaN's value is unconstrained), and a phi with no merged value
+  is the other arm's value there.  An arm where `abs(x) >= c` or `abs(x) >
+  c` holds, `c > 0` a constant (the test, a conjunct, or a negated test's
+  other arm), states `msb(x) >= floor(log2 c)` under its literal where the
+  `abs` rounds exactly: a NaN fails every comparison, so reaches a negated
+  test's arm, but its `E` is `+inf`.
 - **A `for` loop** is one generic iteration.  A carried scalar's phi joins the
   pre-loop value with the body's at a copy over the loop, the iteration
   before; past the loop it is the pre-loop value or a copy at the last
-  iteration.  A list it carries
-  is a summary (Lists).
-- **A `while` loop** is a binder no copy moves: its phis are fresh, format-bounded.
+  iteration.  A list it carries is a summary (Lists).  A carried integer's
+  value is fresh at the top of an iteration and past the loop.  Where the
+  body never lowers it (the store refutes a value below the top's), the value
+  past the loop is at least the pre-loop value, and at least every
+  iteration's where the loop surely runs (over an iterable of known non-zero
+  length): a loop that may not run has only a virtual iteration.  Dually
+  where the body never raises it.  These bounds are stated once the walk
+  ends, from queries; a copy made before lacks them, which only weakens it.
+- **A `while` loop** is a binder no copy moves: its phis are fresh,
+  format-bounded, and a carried integer's value past it is bounded by the
+  pre-loop value as in a `for` loop, never by its iterations'.
 
 ### Calls and returns
 
@@ -234,9 +267,14 @@ return's terms copied at a witness over the callee's binders, joined.  A return
 that format inference proves produces no finite value (`nofinite(r)`) is
 skipped under the result's `high`: each return stands in by a term no further
 out than its own, and short of the result's under `nofinite(r)`, so one `max`
-over the stand-ins skips every such return.  A
-callee analyzed once for several sites holds at another only where that
-site's arguments satisfy what it assumed.
+over the stand-ins skips every such return.  A returned tuple's fields are
+merged field by field, each one of the returns', where every return has
+them.  A callee analyzed once for several sites holds at another only where
+that site's arguments satisfy what it assumed.  `Specialize` analyzes each
+specialization under the relations of a call reaching it, so its own calls
+carry them on.  Calls passing the same terms share one, which assumes only
+what each proves; once analyzed it keeps what it assumed, and a call proving
+less gets its own.
 
 ## 5. Queries and soundness
 
@@ -245,7 +283,8 @@ site's arguments satisfy what it assumed.
 `A(y)`: `low(msb y)` and `high(msb y)` (the instance is finite and non-zero),
 what each `with` around `y` establishes, the literals of the arms around it,
 the definitions value-class inference proves finite there, what its call
-sites assume, every literal established (section 7), and what follows by the
+sites assume, every literal established (section 7) -- a constant's or
+parameter's finiteness among them (Finiteness) -- and what follows by the
 implications.
 
 An answer is cached with its **epoch**, which begins at the first query after
@@ -266,11 +305,13 @@ inference's bounds contain every finite value, `P(y[i]) <= prec(y)`.
 
 A summary is one set of variables, its **representative**; a copy (an element
 read, a witness) is another, renaming the variables -- and literals -- whose
-signature meets a moved class, with every constraint over them replayed.
-A literal of a variable that moves renames with it; the variable is copied
-where the literal is met first, with its implications but not its
-constraints: a literal is a free Boolean, which nothing about the variable's
-value bears on.
+signature meets a moved class, with the constraints over them replayed but
+those naming the copy's own variables, which already hold pointwise, and
+those an earlier replay added, which already hold at another index: skipping
+only weakens.  A literal of a variable that moves renames with it; the
+variable is copied where the literal is met first, with its implications but
+not its constraints: a literal is a free Boolean, which nothing about the
+variable's value bears on.
 
 **Lemma (copies).**  For any execution in the concretization and each copy at
 the point its key denotes, the exact or virtual assignment there satisfies
@@ -288,16 +329,17 @@ inference's formats, in three ways:
 | read | role | how it enters |
 |---|---|---|
 | `logb`'s and the integer range | a bound on a term | a **format-bound site**, restated each round |
-| finite, no digits, no finite value, zero, an integer exact under its context | which constraints apply | a **fact literal**: the stronger constraint, beside the always-sound one, stated once it is established |
+| finite, no digits, no finite value, zero, an integer exact under its context, a rounding exact | which constraints apply | a **fact literal**: the stronger constraint, beside the always-sound one, stated once it is established |
 | constants, whether an integer range is known, which arms share index spaces, which calls are walked | which terms and spaces exist | read once, from format inference's first round, which the store does not influence |
 
 So the walk emits one system whatever format inference later proves.  A fact
 literal is **established** where a format proves it: it holds everywhere, the
 solver states it as a fact, and a constraint stated after drops it from its
-guard.  It guards only constraints about its own value, and implies nothing:
-the fact holds only where that value runs.  A constraint that needs the fact
-waits at its site until it is established, and is stated then: before, it
-would bind no query.
+guard.  It guards constraints wherever that value runs -- about the value,
+or, as an exact `abs` does `msb(x)`, about what the fact says of another --
+and implies nothing but a parameter's `high` (Format bounds): the fact
+holds only where that value runs.  A constraint that needs the fact waits at its site until it is
+established, and is stated then: before, it would bind no query.
 
 **Rounds.**  The walk runs once, after format inference's first pass.  Each
 later pass meets every bound with the previous pass's and with the store's,
@@ -323,20 +365,27 @@ That is materialization, as in the summary domains this design follows.
 What differs is that nothing removes a copy: those domains project a
 materialized element away after its use, and joins and fixpoints keep their
 state a fixed size, while this store only grows, solved at query time.  So
-every copy stays, and each costs what it duplicates.  A copy duplicates
-only constraints that describe the program, not ones other copies made --
-duplicating those too made copies grow with every earlier one, exponentially
-in a list written in a nested loop whose values another loop also copies --
-but the store still grows with each copy.  It costs a relation that runs
-through a copy of a copy: an aggregate over a list read as a summary keeps
+every copy stays, and each costs what it duplicates.  A copy does not
+replay what other copies added (section 6), so a relation that runs through
+a copy of a copy is lost: an aggregate over a list read as a summary keeps
 its reach but not its grid (`test_a_concatenation_carries_its_operands_reach`).
 
-Alternatively, a fact across iterations can be proved once, as an invariant,
-instead of copied: a monotone carried value is (`_bound_carried`).  If every
-loop-carried fact were, copies would remain only for list reads, which could
-be projected away after use.  Open: which facts the copies give that no
-invariant does, and whether a store of invariants and projected reads keeps
-the precision the copies give.
+A fact across iterations can instead be proved once, as an invariant, as a
+monotone carried integer's is (Control).  Open: which facts the copies give
+that no invariant does, and whether a store of invariants, with list reads
+projected away after use, keeps the precision the copies give.
+
+## Open question: a region summary's read
+
+A list written in a `while` loop is a region summary, and a read of it has
+no value term, so an iteration's value does not reach code past the loop
+through the list.  Left out until a program needs it.
+
+## Open question: how far tuple fields go
+
+A tuple, a literal list of tuples, a comprehension of pairs and a returned
+tuple have per-field terms.  A list of tuples carried by a loop, and a
+nested tuple, stay format-bounded until a program needs them.
 
 ## Status
 

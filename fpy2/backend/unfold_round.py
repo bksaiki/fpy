@@ -301,7 +301,7 @@ _LADDER: tuple[Callable[[FuncDef, Cursor], EditLog], ...] = (
     lambda f, w: FloatToFixed.apply_with_edits(f, where=w),
     lambda f, w: RescaleFixed.apply_with_edits(f, where=w),
 )
-"""The sequence of `docs/todos/native-lowering-roadmap.md`.
+"""The sequence in *Native lowering* of `docs/todos/backend-cpp.md`.
 
 `UnfoldSpecial` first, so the branches it states are upstream of everything and
 `FloatToFixed` emits no ladder of its own; `UnfoldOverflow` before

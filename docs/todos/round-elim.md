@@ -6,144 +6,92 @@
 rounding to the active context is provably an identity:
 
 - **Arithmetic ops** (`Add` / `Sub` / `Mul` / `Abs` / `Neg`) whose
-  unrounded `F` is contained in `C.F` get hoisted into a
-  `with fp.REAL:` preamble.  Each operand is bound to a fresh
-  `_tN` under the *current* (original) context before being passed
-  into the REAL block.  Operands that are already `Var` references
-  skip the bind (a copy `_t = v` has no rounds to preserve).
-- **Explicit `Round` / `Cast` nodes** whose argument
-  bound is already contained in the target context collapse to the
-  argument — a pure node-level rewrite that fires anywhere, even
-  inside positions where statement-level hoists are suppressed.
-  The other two rounding nodes, `RoundAt` and `RoundInt`, are not
-  handled.
+  unrounded format is contained in the scope's get hoisted into a
+  `with fp.REAL:` preamble.  Each non-`Var` operand is first bound to a
+  fresh `_tN` under the original context.
+- **Explicit `Round` / `Cast` nodes** whose argument's bound is contained
+  in the target context collapse to the argument — a node-level rewrite
+  that fires anywhere, including positions where hoisting is not allowed.
+  `RoundAt` and `RoundInt` are not handled.
 
-The decision uses the public helpers `exact_binop`, `exact_unop`,
-and `round_is_identity` from `fpy2.analysis.format_infer`.
+The decision is `unrounded_format` followed by `round_is_identity`, both
+in `fpy2/analysis/format_infer/analysis.py`, plus a check that the
+unrounded format is *strictly* tighter than the scope's.  The bounds are
+branch-refined, so a comparison against a literal can make a rounding
+eliminable inside the arm where it holds.
 
-Those read bounds that are now **branch-refined** — a comparison against a
-literal narrows the tested variable inside the arm where it holds — so
-`round_is_identity` fires in places it did not before, and this pass eliminates
-correspondingly more.  Sound, and worth knowing when reading its output.
+Hoists fire only on expressions in `Hoistability.strict`
+(`fpy2/analysis/hoistability.py`) — those evaluated once, unconditionally,
+whenever their statement runs.  Run `to_hoistable` (and `comp_to_loop` for
+comprehensions) first to open ternary arms, `and`/`or` tails and `while`
+conditions; the cpp pipeline does, via `StatementForm`.
 
-Hoisting is suppressed inside `ListComp` element / iterable
-positions and inside `IfExpr` branches — those positions either
-reference loop-scoped variables or are conditionally evaluated,
-neither of which is sound for unconditional statement-level
-preambles.
-
-The `IfExpr` half of that is unreachable on the cpp path:
-`fpy2.transform.Hoistable` runs before this pass in `specialize()` and has
-already made an `IfStmt` of every ternary whose arms are not atoms, so the arms
-arrive as branches with statement slots of their own and the hoist fires in
-them.  A schedule gets the same by running `fpy2.strategies.to_hoistable` first.
-The suppression stays for the programs that reach this pass without it.
-
-The unconditional-bind scheme intentionally produces redundant
-copies (`_t = literal`, per-op REAL blocks for nested
-eliminations).  Idempotence falls out: a second RoundElim pass
-sees only `Var`-argumented ops under REAL, none of which trigger
-another hoist.  The slack in the intermediate AST is the trade
-for keeping the local rewrite small — downstream cleanup is
-expected to do the rest.
+The bind-everything scheme produces redundant copies (`_t = literal`,
+per-op REAL blocks for nested eliminations), left to `ConstFold`,
+`CopyPropagate` and `DeadCodeEliminate`.  Idempotence follows: a second
+pass sees only `Var`-argument ops under REAL, none of which hoist.
 
 ## Open items
 
-### `insert_round` is not this pass read backwards
+### Composing with `insert_round`
 
-`_is_eliminable` hoists only where the unrounded format is *strictly tighter*
-than the scope's: an unbounded scope makes `round_is_identity` vacuously true
-while giving downstream consumers nothing to narrow with, and the cpp backend's
-storage selection cannot pick a type for a saturated format. Those are exactly
-the cases `insert_round` exists to undo, so composing the two is not obviously
-terminating — see the open questions in
-[rounding-axes.md](rounding-axes.md).
-
-### Widen the candidate set past the arithmetic ops
-
-`_is_eliminable` handles `Add` / `Sub` / `Mul` / `Abs` / `Neg`, and
-`insert_round`'s `_ROUNDABLE` is the same five plus `Round` / `Cast`.
-`split_round` began with that set too, and the question was settled there
-empirically: **33 of the 35 real-valued operations do round to the active
-context**, the exceptions being `min` and `max`, which *select* an operand and
-hand it back carrying its own format. See `_NOT_SPLITTABLE` in
-`fpy2/transform/split_round.py`, which also excludes the exact queries and
-projections (`len` / `size` / `dim` / `fst` / `snd`) and the non-finite constants.
-
-So `sqrt`, `fma`, `div`, the transcendentals and `pi` are all as eliminable as a
-multiply, and today `elim_round` and `insert_round` silently report no site on
-them. The premise is `round_is_identity`, which is about a *value* and a format
-and so does not care what produced the value — the same argument that widened
-`split_round`. What each pass additionally needs is a way to name the unrounded
-result: the entries below (`Sum`, `Call`) are two instances of that, and the
-general version is a per-operation exact-image helper alongside `exact_binop` /
-`exact_unop`.
+`_is_eliminable` hoists only where the unrounded format is strictly
+tighter than the scope's: an unbounded scope (e.g. `fp.INTEGER`) makes
+`round_is_identity` vacuously true while giving downstream consumers
+nothing to narrow with, and the cpp backend's storage selection cannot
+pick a type for a saturated format.  Those are cases `insert_round` may
+produce, so applying the two to a fixpoint is not obviously terminating.
 
 ### Extend to `Sum`
 
-`Sum(xs)` is a rounded op — pairwise reductions accumulate rounds
-at each step.  `_sum_bound` in `format_infer/analysis.py` already
-simulates the unrounded reduction (`af_acc = af_elt + … n-1 times`)
-and checks containment.  RoundElim can reuse that by exposing the
-unrounded simulation as a public helper (`exact_sum(elt_fmt, n)`),
-then handling `Sum` in `_unrounded_format` and `_visit_expr`.
-Hoist shape is identical to the binary-op case.
+Widening the candidate set in general is item 3 of
+[rounding-axes.md](rounding-axes.md); `Sum` and `Call` need more than a
+`match` case in `unrounded_format`.
+
+`Sum(xs)` rounds at each step of its fold.  `_sum_bound` in
+`format_infer/analysis.py` already simulates the unrounded fold
+(`n - 1` exact additions in `AbstractFormat`) and checks containment.
+Expose it as a public helper (`exact_sum(elt_fmt, n)`) and handle `Sum`
+in `unrounded_format` and `_is_eliminable`.  The hoist shape is the
+binary-op one.
 
 ### Extend to `Call` to known FPy `Function`s
 
-A call's return value is implicitly rounded to the caller's active
-context.  When the callee is a known `Function` and format
-inference recorded its sub-analysis
-(`format_info.by_call[call_node]`), the return-format is
-available.  If the return-format fits in the caller's `C.F`, the
-round on the call is the identity — hoist the call into REAL.
-Care needed: the callee's body may have its own rounding
-internals; the *return* round is what we're eliminating, not the
-callee's interior rounds.
+A call's return value is implicitly rounded to the caller's context.
+When the callee is a known `Function` and format inference recorded its
+sub-analysis (`FormatAnalysis.by_call[call_node]`), the return format is
+available; if it fits the caller's scope, the round on the call is the
+identity — hoist the call into REAL.  Only the *return* round is
+eliminated, not the callee's interior rounds.
 
-### Relax hoist suppression inside `ListComp` iterables
+### Hoist out of a comprehension's first iterable
 
-The first iterable of a list comp is evaluated at the enclosing
-block's scope (it doesn't reference any loop target).  It's safe
-to hoist.  Later iterables in multi-stage comps can reference
-earlier targets, so they must stay suppressed.  Implementation:
-in `_visit_list_comp`, pass the statement-level `_Ctx` to the
-first iterable and `None` to the rest.
+A list comp's first iterable is evaluated once, in the enclosing scope,
+so it is strict; later iterables may reference earlier targets and are
+not.  `Hoistability`'s `_visit_list_comp` seals all of them.  Unsealing
+the first is a change to `fpy2/analysis/hoistability.py`, which every
+hoisting pass would see.  Low priority: `comp_to_loop` already gives it a
+slot.
 
-Lower priority — multi-iterable comps are rare in FPy programs.
+### Return the post-rewrite `FormatAnalysis`
 
-### Re-run `FormatInfer` on the output for downstream consumers
+`RoundElim.apply` runs `FormatInfer` to decide the rewrites but returns
+only the `FuncDef`.  A consumer wanting the tighter formats re-analyzes
+the output; a variant returning both would save that call.  Add it when
+a consumer asks.
 
-`RoundElim.apply` runs `FormatInfer` to *decide* the rewrites but
-doesn't refresh it on the output.  Consumers calling
-`FormatInfer.analyze(round_elim_output)` get the tighter formats
-the rewrite enables (hoisted ops report unrounded `F`).  A wrapper
-that returns the rewritten `FuncDef` *and* its post-rewrite
-`FormatAnalysis` would save the duplicated analyze call.  Trivial
-to add when a downstream consumer asks for it.
+### Lift fully eliminable function bodies to `fp.REAL`
 
-### Lift fully-eliminable function bodies to a `fp.REAL` decoration
+When every rounded op in a body is eliminated, the function runs under
+REAL.  Replacing its `ctx` with `fp.REAL` and dropping the per-op
+hoists would simplify the AST.  Cosmetic: semantics are already
+equivalent.
 
-When *every* rounded op in a function body is eliminated, the
-function effectively executes under REAL.  Replacing the
-function's declared `ctx` with `fp.REAL` (and dropping the
-now-redundant per-op hoists) would simplify the AST further.
-Pattern detection is straightforward — after `RoundElim`, walk
-the body and check for any remaining rounded ops outside
-`with fp.REAL:` blocks.  Mostly cosmetic; the runtime semantics
-are already equivalent.
+### Per-value `SetFormat` rounding in format inference
 
-### Phase B: per-value `SetFormat` rounding in `_bound_if_fits`
-
-Not RoundElim-specific but related: format inference's SetFormat
-fast path is fits-or-bail.  A precise per-value image
-(`{C.round(v) for v in F.values}` via `Context.round`) would let
-RoundElim eliminate more rounds (constants like `fp.round(1/3)`
-become singleton `SetFormat({rounded_value})` rather than
-widening to the scope's format).  Tried once and rolled back —
-the per-value work in tight loops caused the cpp infra's
-`whetsone1` example to hang.  Re-attempt with either a size cap
-on the SetFormat or an explicit fall-back when iteration count
-crosses a threshold.
-
-Tracked as a TODO comment in `_bound_if_fits` itself.
+`_FormatInferInstance._bound_if_fits` gives up on a `SetFormat` that does
+not fit the scope (see its TODO).  Rounding each value
+(`{C.round(v) for v in F.values}`) would let `fp.round(1/3)` become a
+singleton set rather than the scope's format, so RoundElim eliminates
+more.  The per-value work needs a bound — a cap on the set size, or a
+fallback past an iteration count — since it runs inside loop fixpoints.

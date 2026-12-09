@@ -530,9 +530,8 @@ class TestAiming:
 class TestTheWholeSchedule:
 
     def test_it_reaches_the_target_form(self):
-        """`docs/todos/algebraic-rewrites.md`: the loop body is one multiply,
-        one round and one store, and the scaling is a single multiply after an
-        integer accumulation."""
+        """The loop body is one multiply, one round and one store, and the
+        scaling is a single multiply after an integer accumulation."""
         out = _full_schedule(fused_sum)
         src = _text(out, out.ast)
         assert 'ts[t10] = t14' in src

@@ -46,8 +46,9 @@ scalar and the aggregate spine stays inline:
 
 Idempotent: a second pass finds only atoms in the positions it names.
 
-The design notes are in ``docs/todos/backend-independence.md``; the precondition
-is :class:`~fpy2.transform.Hoistable`, whose module docstring says what it
+The design notes are *Hoistable form* in
+``docs/todos/backend-independence.md``; the precondition is
+:class:`~fpy2.transform.Hoistable`, whose module docstring says what it
 guarantees and why.
 """
 
