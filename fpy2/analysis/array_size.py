@@ -30,7 +30,7 @@ from ..types import ListType, TupleType, Type
 from ..utils import Gensym, NamedId, Unionfind
 from .context_use import ContextUse, ContextUseAnalysis, ContextUseSite
 from .define_use import AssignDef, DefineUseAnalysis, Definition, DefSite, PhiDef
-from .partial_eval import PartialEval, PartialEvalInfo, Value
+from .partial_eval import PartialEval, PartialEvalAnalysis, Value
 from .type_infer import TypeAnalysis, TypeInfer
 
 __all__ = [
@@ -232,14 +232,14 @@ class _CalleeCache:
     a diamond-shaped call graph from re-analyzing a callee on every path to it.
     """
 
-    pre: dict[FuncDef, tuple[PartialEvalInfo, TypeAnalysis]]
+    pre: dict[FuncDef, tuple[PartialEvalAnalysis, TypeAnalysis]]
     ret: dict[_CalleeSignature, ArraySizeBound]
 
     def __init__(self) -> None:
         self.pre = {}
         self.ret = {}
 
-    def analyses(self, func: FuncDef) -> tuple[PartialEvalInfo, TypeAnalysis]:
+    def analyses(self, func: FuncDef) -> tuple[PartialEvalAnalysis, TypeAnalysis]:
         if func not in self.pre:
             partial_eval = PartialEval.apply(func)
             type_info = TypeInfer.check(func, def_use=partial_eval.def_use)
@@ -251,7 +251,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
     """Single-use visitor that performs array-size inference."""
 
     func: FuncDef
-    partial_eval: PartialEvalInfo
+    partial_eval: PartialEvalAnalysis
     type_info: TypeAnalysis
 
     by_expr: dict[Expr, ArraySizeBound]
@@ -270,7 +270,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
     def __init__(
         self,
         func: FuncDef,
-        partial_eval: PartialEvalInfo,
+        partial_eval: PartialEvalAnalysis,
         type_info: TypeAnalysis,
         arg_sizes: tuple[ArraySizeBound, ...] | None = None,
         cache: _CalleeCache | None = None,
@@ -1127,7 +1127,7 @@ class ArraySizeInfer:
     def analyze(
         func: FuncDef,
         *,
-        partial_eval: PartialEvalInfo | None = None,
+        partial_eval: PartialEvalAnalysis | None = None,
         type_info: TypeAnalysis | None = None,
         arg_sizes: tuple[ArraySizeBound, ...] | None = None,
         seed_from_asserts: bool = True,

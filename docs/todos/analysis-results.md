@@ -140,6 +140,10 @@ alone; its comment about returning a `bool` went.  `tests/infra/analysis`'s
 
     .venv/bin/python -m pytest -n 4 -q tests/unit/analysis tests/unit/transform tests/unit/backend
 
+**Done.**  A whole-word rename across the 12 files.  Prose about escape
+*summaries* and `Alias.analyze`'s `summaries=` parameter keep the word: it
+names their role.
+
 ### After the last phase
 
 - `docs/source/dev/ast.rst`: the `autoclass` entries for the new result

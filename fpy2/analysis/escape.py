@@ -14,7 +14,7 @@ from .define_use import DefineUse, DefineUseAnalysis
 
 
 @dataclass(frozen=True)
-class EscapeSummary:
+class EscapeAnalysis:
     """Which of a function's parameters outlive a call to it, and which it may
     store into, by index."""
 
@@ -34,11 +34,11 @@ class Escape:
     @staticmethod
     def analyze(
         func: FuncDef,
-        summaries: dict[FuncDef, EscapeSummary] | None = None,
+        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
         def_use: DefineUseAnalysis | None = None,
         alias: AliasAnalysis | None = None,
-    ) -> EscapeSummary:
-        """*func*'s :class:`EscapeSummary`.
+    ) -> EscapeAnalysis:
+        """*func*'s :class:`EscapeAnalysis`.
 
         Args:
             func: the function to summarize.
@@ -57,7 +57,7 @@ class Escape:
             )
 
         params = alias.param_regions(func, def_use)
-        return EscapeSummary(
+        return EscapeAnalysis(
             frozenset(
                 i for i, region in params.items()
                 if any(_retains(alias, r, func.args[i]) for r in alias.within(region))

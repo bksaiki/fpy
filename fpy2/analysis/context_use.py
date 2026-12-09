@@ -9,7 +9,7 @@ from ..number import REAL, Context
 from ..types import ContextParam
 from ..utils import Gensym, NamedId, default_repr
 from .define_use import DefineUse, DefineUseAnalysis
-from .partial_eval import PartialEval, PartialEvalInfo
+from .partial_eval import PartialEval, PartialEvalAnalysis
 
 __all__ = [
     'ContextScope',
@@ -138,13 +138,13 @@ class _ContextUseInstance(DefaultVisitor):
     """Per-IR instance of context-use analysis."""
 
     func: FuncDef
-    eval_info: PartialEvalInfo
+    eval_info: PartialEvalAnalysis
     gensym: Gensym
 
     scopes: list[ContextScope]
     uses: dict[ContextScope, set[ContextUseSite]]
 
-    def __init__(self, func: FuncDef, eval_info: PartialEvalInfo) -> None:
+    def __init__(self, func: FuncDef, eval_info: PartialEvalAnalysis) -> None:
         self.func = func
         self.eval_info = eval_info
         self.gensym = Gensym()
@@ -288,7 +288,7 @@ class ContextUse:
         func: FuncDef,
         *,
         def_use: DefineUseAnalysis | None = None,
-        partial_eval: PartialEvalInfo | None = None,
+        partial_eval: PartialEvalAnalysis | None = None,
     ) -> ContextUseAnalysis:
         """
         Runs context-use analysis on a function.

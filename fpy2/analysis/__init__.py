@@ -23,11 +23,11 @@ from .context_use import (
 )
 from .define_use import DefCtx, DefineUse, DefineUseAnalysis, UseSite
 from .defs import Defs, DefsAnalysis
-from .escape import Escape, EscapeSummary
+from .escape import Escape, EscapeAnalysis
 from .format_infer import FormatAnalysis, FormatInfer
 from .hoistability import Hoistability, HoistabilityAnalysis
 from .live_vars import LiveVars, LiveVarsAnalysis
-from .partial_eval import PartialEval, PartialEvalInfo, base_env
+from .partial_eval import PartialEval, PartialEvalAnalysis, base_env
 from .purity import Purity, PurityAnalysis
 from .reachability import Reachability
 from .reaching_defs import (
