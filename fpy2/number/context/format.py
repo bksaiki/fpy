@@ -16,6 +16,14 @@ __all__ = [
     'SizedFormat',
 ]
 
+def _exact(x: Real | RealFloat | str) -> Fraction:
+    """*x*, finite, as an exact rational."""
+    match x:
+        case Float() | RealFloat():
+            return x.as_rational()
+        case _:
+            return Fraction(x)
+
 
 class Format(ABC):
     """
@@ -99,8 +107,7 @@ class OrdinalFormat(Format):
         """
         ...
 
-    @abstractmethod
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
+    def to_fractional_ordinal(self, x: Real | RealFloat | str) -> Fraction:
         """
         Maps a number to a (fractional) ordinal number.
 
@@ -108,14 +115,25 @@ class OrdinalFormat(Format):
         have to be representable under this format.
         If `x` is representable, then
         `self.to_ordinal(x) == self.to_fractional_ordinal(x)`.
-        If `x` is not representable, then
-        `self.to_fractional_ordinal(x)` is not an integer;
-        it is up to the format to decide how to interpolate
-        between representable numbers.
+        Otherwise, between its neighbors `y1 < x < y2`, it is
+        `to_ordinal(y1) + (x - y1) / (y2 - y1)`: linear, so increasing.
 
-        Raises a `ValueError` when `x.is_nar()` is `True`.
+        Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
-        ...
+        below, above = self._neighbours(x)
+        i = Fraction(self.to_ordinal(below))
+        if below == above:
+            return i
+        lo, hi = below.as_rational(), above.as_rational()
+        return i + (_exact(x) - lo) / (hi - lo)
+
+    def dist(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Fraction:
+        """
+        The signed count of steps from `y` to `x`, in units of the gap
+        between neighbors: `to_fractional_ordinal(x) - to_fractional_ordinal(y)`.
+        Positive if `x > y`, negative if `x < y`, zero if equal.
+        """
+        return self.to_fractional_ordinal(x) - self.to_fractional_ordinal(y)
 
     @abstractmethod
     def from_ordinal(self, x: int) -> Float:
@@ -284,7 +302,6 @@ class OrdinalFormat(Format):
         if x.isinf:
             raise ValueError('x is infinite', x)
         return self._next_towards(x, Float(isinf=True, s=True))
-
 
 class SizedFormat(OrdinalFormat):
     """

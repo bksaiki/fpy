@@ -1,5 +1,4 @@
 from enum import IntEnum
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr, enum_repr
@@ -181,11 +180,6 @@ class EFloatFormat(EncodableFormat):
         if not self.representable_in(x) and self._mpb_fmt.representable_in(x):
             raise TypeError(f'Expected a representable \'Float\', got x={x}')
         return self._mpb_fmt.to_ordinal(x)
-
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mpb_fmt.to_fractional_ordinal(x)
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self._mpb_fmt.unbounded_params()

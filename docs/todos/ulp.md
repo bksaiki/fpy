@@ -50,7 +50,7 @@ format, and is out of scope.
 
 ## Design
 
-The neighbours are part of rounding's specification: for `x` not
+The neighbors are part of rounding's specification: for `x` not
 representable, every rounding mode picks one of `next_down(x)` and
 `next_up(x)` (RTP/RTN, RAZ/RTZ the pair by sign, nearest by distance, RTO
 the odd one).  So everything here is defined wherever rounding is, on the
@@ -63,22 +63,22 @@ RTP gives `max` past it; `next_up` gives `infval`).
 - **Inputs:** any finite `x` that `Context.round` accepts (`Real |
   RealFloat | str`).
 - **Non-finite inputs raise.**  Infinities and NaN have no ordinal, so no
-  ordinal, distance, neighbour or ulp; mapping an infinity (say to
+  ordinal, distance, neighbor or ulp; mapping an infinity (say to
   `±infval`) is the caller's job.
 - **`infval`** is the bounded format's own "next value after the maximum"
   (`SizedFormat.infval`): `max` plus its binade spacing, in every bounded
   format, with or without infinities.  Beyond `±infval` there is nothing:
   a finite `|x| > infval` raises.  An unbounded format has no `infval`.
-- **Neighbours are rounding with the mode left open.**  Every context's
+- **Neighbors are rounding with the mode left open.**  Every context's
   `_round_at` handles special values, then an exact zero, then rounds raw
   in the format's unbounded `(p, n)` system -- `x.round(p, n, rm)` -- then
   applies its overflow rule.  Every ordinal format is such a system cut by
   bounds (MPS/MPB float `(p, n)`, MP/MPB fixed `(None, n)`, exponential
   `(1, None)`, EFloat its MPB format's).  So an unrepresentable `x` lies
-  between neighbours `y1 < x < y2` that are that raw rounding with RTN and
+  between neighbors `y1 < x < y2` that are that raw rounding with RTN and
   RTP, and the cut needs no code of its own: `to_ordinal` accepts exactly
   the format's values and `±infval`, so it raises beyond.  One method,
-  `OrdinalFormat._neighbours`, shared by everything below.
+  `OrdinalFormat._neighbors`, shared by everything below.
 - **The format names its system** (`unbounded_params()`, its `(p, n)`):
   a context's `round_params` is not it -- it adds the stochastic bits and is
   `(None, None)` without them.  Preparing an input (`_round_prepare`: MPFR
@@ -90,7 +90,7 @@ RTP gives `max` past it; `next_up` gives `infval`).
 - **Ordinals span `[−infval, infval]`:** `to_ordinal(±infval) =
   ±(ord(max) + 1)`, and `from_ordinal` inverts it.  The `infval` flag on
   both goes.
-- **`fo` (`to_fractional_ordinal`)** is linear between neighbours,
+- **`fo` (`to_fractional_ordinal`)** is linear between neighbors,
   `fo(x) = ord(y1) + (x − y1)/(y2 − y1)` -- so strictly increasing; the
   contract no longer leaves the interpolation "up to the format".  Zeros
   are 0.
@@ -100,7 +100,7 @@ RTP gives `max` past it; `next_up` gives `infval`).
   `x < y`, zero if equal (`dist(+0, −0) = 0`).
 - **`metrics.ordinal_error`** is `|dist(x, y)|`.
 
-### Neighbours
+### Neighbors
 
 - **On representable values** they step through ordinals: `next_up(max) =
   infval`, `next_down(infval) = max`, and a step outward from `±infval`
@@ -116,7 +116,7 @@ RTP gives `max` past it; `next_up` gives `infval`).
 
 ### Ulps
 
-The gaps between neighbours, each defined exactly where its neighbour is:
+The gaps between neighbors, each defined exactly where its neighbor is:
 
     ulp_up(x)   = next_up(x)   − round_down(x)
     ulp_down(x) = round_up(x)  − next_down(x)
@@ -178,11 +178,11 @@ value past `±MAX_VAL`, giving `±∞` as before.
 `OrdinalFormat.unbounded_params()` in each ordinal format;
 `_round_prepare`'s body as a shared function of `(x, p, n)` in `format.py`,
 which `Context._round_prepare` calls with its `round_params`; and
-`OrdinalFormat._neighbours(x)`: prepare `x`, round it raw with RTN and RTP,
+`OrdinalFormat._neighbors(x)`: prepare `x`, round it raw with RTN and RTP,
 a zero as `+0`, and check both with `to_ordinal` -- non-finite or beyond
 `±infval` raises.  Nothing calls it yet.
 
-Test: one property test -- for any context and finite `x`, `_neighbours`
+Test: one property test -- for any context and finite `x`, `_neighbors`
 raises exactly when `|x| > infval`; otherwise `y1 ≤ x ≤ y2`, `y1 == y2`
 exactly when `x` is a value, and their ordinals differ by at most one.
 
@@ -190,17 +190,17 @@ exactly when `x` is a value, and their ordinals differ by at most one.
 
 **Done.**  `round_prepare(x, p, n)` lives in `gmputils`, beside
 `mpfr_value` -- the value layer both formats and contexts depend on -- and
-`Context._round_prepare` calls it with `round_params()`.  `_neighbours`
+`Context._round_prepare` calls it with `round_params()`.  `_neighbors`
 calls `RealFloat.round` directly, never a context, so `Format` depends on
-nothing above it.  The neighbours come back without the rounding's flags.
+nothing above it.  The neighbors come back without the rounding's flags.
 Where a format has no `±infval` the test takes its range's end instead:
-the exponential format has no lower neighbour below its least value, and
+the exponential format has no lower neighbor below its least value, and
 an unsigned fixed format's `−infval` is one quantum below zero.  The test
 fails if the bound check is dropped or RTN becomes RTZ.
 
 ### Phase 3 - Fractional ordinals and distance
 
-`to_fractional_ordinal` through `_neighbours` -- linear,
+`to_fractional_ordinal` through `_neighbors` -- linear,
 `±infval` its ends, beyond and non-finite raising, `round`'s inputs;
 `dist` on `OrdinalFormat` and `OrdinalContext`; `metrics.ordinal_error`
 through `dist`.
@@ -210,7 +210,18 @@ the format `dist(x, y1) · (y2 − y1) = x − y1`.
 
     .venv/bin/python -m pytest -q tests/unit/number tests/unit/libraries
 
-### Phase 4 - Neighbours on representable values
+**Done.**  `to_fractional_ordinal` and `dist` are defined once, on
+`OrdinalFormat`; the six per-format interpolations went, and with them
+`MPBFloatFormat`'s counting past `infval`.  The interpolation takes `x`
+exactly (`_exact`), not its re-roundable stand-in, so a non-dyadic `x`
+gives an exact fractional ordinal.  `ordinal_error` still converts its
+inputs to `Float` first, so its result stays dyadic.
+`test_to_fractional_ordinal_common`, which expected an answer for every
+finite `x`, went: beyond `±infval` there is none, and `test_dist` covers
+the rest.  `test_dist` fails if the interpolation is replaced by a
+constant.
+
+### Phase 4 - Neighbors on representable values
 
 The zero-sign rule, `next_towards(x, x) = x`, a step outward from
 `±infval` raising, non-finite inputs raising (which turns the `−∞` crash
@@ -223,10 +234,10 @@ no infinities (`next_up(max)` still `infval`) -- and `dist(next_up(x), x)
 
     .venv/bin/python -m pytest -q tests/unit/number/test_context.py
 
-### Phase 5 - Neighbours off the format
+### Phase 5 - Neighbors off the format
 
 The five operations accept any finite `x` that `round` accepts, through
-`_neighbours`; `|x| > infval` raises.  `Context` and `Float` widen
+`_neighbors`; `|x| > infval` raises.  `Context` and `Float` widen
 their signatures.
 
 Test: one property test, parametrized over rounding modes -- the rounding
@@ -240,7 +251,7 @@ identity, and `dist(next_up(x), round_down(x)) = 1` off the format.
 `Context` and `Float` delegate to.
 
 Test: one property test -- each ulp is the gap its identity names, and
-raises exactly where its neighbour does -- and the edges (`max`,
+raises exactly where its neighbor does -- and the edges (`max`,
 `±infval`, `±0`, `±∞`, NaN).
 
     .venv/bin/python -m pytest -q tests/unit/number/test_context.py
@@ -252,7 +263,7 @@ raises exactly where its neighbour does -- and the edges (`max`,
   unrepresentable `x` and raise on non-finite ones; the zero and
   `next_towards` edges change; `dist` and the ulps added.
 - `docs/source/libraries/metrics.rst`: `ordinal_error` through `dist`.
-- `docs/todos/unfold-rto.md`: record that a neighbour is a strict directed
+- `docs/todos/unfold-rto.md`: record that a neighbor is a strict directed
   rounding (it differs from RTP/RTN only on representable values).
 - Full suites and lint, once:
 

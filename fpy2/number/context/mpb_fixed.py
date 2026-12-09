@@ -3,7 +3,6 @@ This module defines fixed-pont numbers with a maximum value,
 that is, multiprecision and bounded. Hence "MP-B".
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, default_or, default_repr
@@ -159,11 +158,6 @@ class MPBFixedFormat(SizedFormat):
             if i in (self._neg_maxval_ord - 1, self._pos_maxval_ord + 1):
                 return i
         raise ValueError(f'Expected a representable \'Float\' or `±infval`, got x={x}')
-
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mp_fmt.to_fractional_ordinal(x)
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self._mp_fmt.unbounded_params()

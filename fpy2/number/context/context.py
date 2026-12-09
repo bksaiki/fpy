@@ -238,7 +238,7 @@ class OrdinalContext(Context):
         """
         return self.format().to_ordinal(x)
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
+    def to_fractional_ordinal(self, x: Real | RealFloat | str) -> Fraction:
         """
         Maps a number to a (fractional) ordinal number.
 
@@ -246,14 +246,20 @@ class OrdinalContext(Context):
         have to be representable under this context.
         If `x` is representable, then
         `self.to_ordinal(x) == self.to_fractional_ordinal(x)`.
-        If `x` is not representable, then
-        `self.to_fractional_ordinal(x)` is not an integer;
-        it is up to the context to decide how to interpolate
-        between representable numbers.
+        Otherwise, between its neighbors `y1 < x < y2`, it is
+        `to_ordinal(y1) + (x - y1) / (y2 - y1)`: linear, so increasing.
 
-        Raises a `ValueError` when `x.is_nar()` is `True`.
+        Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
         return self.format().to_fractional_ordinal(x)
+
+    def dist(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Fraction:
+        """
+        The signed count of steps from `y` to `x`, in units of the gap
+        between neighbors: `to_fractional_ordinal(x) - to_fractional_ordinal(y)`.
+        Positive if `x > y`, negative if `x < y`, zero if equal.
+        """
+        return self.format().dist(x, y)
 
     def from_ordinal(self, x: int) -> Float:
         """

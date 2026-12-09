@@ -72,15 +72,6 @@ class TestOrdinalContext():
         assert ctx.to_ordinal(x) == ord
 
     @given(
-        common_contexts().filter(
-            lambda ctx: isinstance(ctx, fp.OrdinalContext)),
-        floats(prec_max=16, exp_min=-100, exp_max=100, allow_infinity=False, allow_nan=False)
-    )
-    def test_to_fractional_ordinal_common(self, ctx: fp.OrdinalContext, x: fp.Float):
-        frac_ord = ctx.to_fractional_ordinal(x)
-        assert isinstance(frac_ord, Fraction)
-
-    @given(
         _ordinal_contexts().filter(lambda ctx: not isinstance(ctx, fp.SizedContext)),
         floats(prec_max=16, exp_min=-100, exp_max=100, allow_infinity=False, allow_nan=False)
     )
@@ -166,7 +157,7 @@ class TestOrdinalContext():
             lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
         ))
     def test_neighbours(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat]):
-        """`x` lies between its neighbours, equal exactly when `x` is a value
+        """`x` lies between its neighbors, equal exactly when `x` is a value
         and otherwise one ordinal apart; only past `±infval` has none."""
         ctx, x = ctx_x
         fmt = ctx.format()
@@ -179,6 +170,27 @@ class TestOrdinalContext():
         below, above = fmt._neighbours(x)
         assert below <= x <= above
         assert fmt.to_ordinal(above) - fmt.to_ordinal(below) == (0 if below == x else 1)
+
+
+    @given(
+        _ordinal_contexts().flatmap(
+            lambda ctx: st.tuples(
+                st.just(ctx),
+                real_floats(prec_max=16, exp_min=-100, exp_max=100),
+                real_floats(prec_max=16, exp_min=-100, exp_max=100),
+            )))
+    def test_dist(self, ctx_x_y: tuple[fp.OrdinalContext, fp.RealFloat, fp.RealFloat]):
+        """`dist`'s sign is the comparison's, and between neighbors it
+        counts in units of their gap."""
+        ctx, x, y = ctx_x_y
+        try:
+            d = ctx.dist(x, y)
+            below, above = ctx.format()._neighbours(x)
+        except ValueError:
+            return      # beyond `±infval`: `test_neighbours`
+        assert (d > 0, d < 0) == (x > y, x < y)
+        lo, hi = below.as_rational(), above.as_rational()
+        assert ctx.dist(x, below) * (hi - lo) == x.as_rational() - lo
 
 
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:

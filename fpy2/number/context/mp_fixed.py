@@ -4,7 +4,6 @@ but no most-significand digit, that is, a fixed-point number with arbitrary prec
 Hence, "MP-F".
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, default_or, default_repr
@@ -129,31 +128,6 @@ class MPFixedFormat(OrdinalFormat):
         if x.is_nar():
             raise ValueError(f'Expected a finite value for={x}')
         return self._to_ordinal(x.as_real())
-
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
-
-        if self.representable_in(x):
-            return Fraction(self._to_ordinal(x.as_real()))
-
-        xr = x.as_real()
-        above = xr.round(min_n=self.nmin, rm=RoundingMode.RTP)
-        below = xr.round(min_n=self.nmin, rm=RoundingMode.RTN)
-        below_ord = self._to_ordinal(below)
-
-        delta = above - below
-        if delta.is_zero():
-            # if the distance between representable values is zero,
-            # then the value is exactly representable (this should only happen for
-            # -0 when negative zero is not enabled)
-            return Fraction(below_ord)
-
-        delta_x = xr - below
-        t = delta_x.as_rational() / delta.as_rational()
-        return Fraction(below_ord) + t
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return None, self.nmin

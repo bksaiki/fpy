@@ -5,7 +5,6 @@ This module implements exponential numbers, i.e.., numbers equal to
 TODO: stochastic rounding
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr
@@ -142,28 +141,6 @@ class ExpFormat(EncodableFormat):
         if not self.representable_in(x) and x != self.infval():
             raise ValueError(f'not representable under this format: x={x}')
         return self._to_ordinal(x)
-
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
-
-        if self.representable_in(x):
-            return Fraction(self.to_ordinal(x))
-
-        xr = x.as_real()
-        above = xr.round(self.pmax, rm=RoundingMode.RTP)
-        below = xr.round(self.pmax, rm=RoundingMode.RTN)
-        if above == below:
-            return Fraction(self._to_ordinal(above))
-
-        delta_x: RealFloat = xr - below
-        delta: RealFloat = above - below
-        t = delta_x.as_rational() / delta.as_rational()
-
-        below_ord = self._to_ordinal(below)
-        return Fraction(below_ord) + t
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self.pmax, None

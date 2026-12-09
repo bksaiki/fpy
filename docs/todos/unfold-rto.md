@@ -8,7 +8,7 @@ mpfx-lean [#34](https://github.com/bksaiki/mpfx-lean/pull/34) (`Mpfx/Eft.lean`)
 proves that, in a float format `F`, round-to-odd arithmetic is computed by
 nearest-even operations in `F`, an error-free transformation, and a final
 step, `round_finalize(h, l)`: `h` if `l = 0` or `h` is odd, else `h`'s
-neighbour toward `l`.  Each theorem holds under conditions on the operands'
+neighbor toward `l`.  Each theorem holds under conditions on the operands'
 formats `A(p, e, B)`, which format inference already computes:
 
 | op | condition (operands `xᵢ ∈ Fᵢ`, all values of `F`) |
@@ -33,7 +33,7 @@ under a directed or saturating target, and directed arithmetic with
 ## What blocks it
 
 `round_finalize` needs two facts about `F`'s representable values: the
-neighbour of `h` and whether `h` is odd.  No current operation names
+neighbor of `h` and whether `h` is odd.  No current operation names
 either.  We want the rewrite's output to be plain FPy, so something must be
 added, or the facts derived -- without admitting operations we do not need.
 
@@ -46,7 +46,7 @@ Leaning so far:
 
 ## Open questions
 
-### What do the neighbour operations mean off the representable values?
+### What do the neighbor operations mean off the representable values?
 
 `unfold_rto` only applies them to values of `F` (`h` is a nearest-even
 result).  A language operation must answer for every real.
@@ -58,7 +58,7 @@ result).  A language operation must answer for every real.
   value.
 - Defined on representable values only, undefined elsewhere?
 
-### Which neighbours: toward ±∞ or away from / toward zero?
+### Which neighbors: toward ±∞ or away from / toward zero?
 
 `next_up`/`next_down` (RTP/RTN off the representable values) or
 `next_above`/`next_below` (RAZ/RTZ)?  Round-to-odd is symmetric in sign,
@@ -87,7 +87,7 @@ and the step away from zero has no power-of-two edge.
 
 Only on representable values?  Through the significand (`x / ulp(x)`), the
 last digit, or ties-to-even (`RNE` sends the midpoint of a value and its
-neighbour to the even one)?
+neighbor to the even one)?
 
 ### Can the output compile?
 
