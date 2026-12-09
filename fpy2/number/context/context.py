@@ -276,61 +276,52 @@ class OrdinalContext(Context):
         """
         return self._bind(self.format().minval(s))
 
-    def next_towards(self, x: Float, y: Float) -> Float:
+    def next_towards(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards `y`.
+        Returns the next value after `x` towards `y`: `next_up(x)` or
+        `next_down(x)`, and `x` itself if `y == x`.  `y` may be infinite.
 
-        Raises a `ValueError` if
-        - `x` or `y` is not representable under this context, or
-        - `x` or `y` is `NaN`, or
-        - `x` is infinite
-        - `x == y`
+        Raises a `ValueError` if `x` is not finite, `y` is NaN, or the step
+        lies beyond `±infval`.
         """
         return self._bind(self.format().next_towards(x, y))
 
-    def next_towards_zero(self, x: Float) -> Float:
+    def next_towards_zero(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards zero.
+        Returns the next value after `x` towards zero: off this context's
+        values, `x` rounded towards zero.  A zero is its own.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite
-        - `x == 0`
+        Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
         return self._bind(self.format().next_towards_zero(x))
 
-    def next_away_zero(self, x: Float) -> Float:
+    def next_away_zero(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` away from zero.
+        Returns the next value after `x` away from zero: off this context's
+        values, `x` rounded away from zero.  Past `±MAX_VAL`, it is `±infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite
-        - `x == 0`
+        Raises a `ValueError` if `x` is not finite or the step lies beyond
+        `±infval`.
         """
         return self._bind(self.format().next_away_zero(x))
 
-    def next_up(self, x: Float) -> Float:
+    def next_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards positive infinity.
+        Returns the next value after `x` towards positive infinity: off this
+        context's values, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite
+        Raises a `ValueError` if `x` is not finite or the step lies beyond
+        `±infval`.
         """
         return self._bind(self.format().next_up(x))
 
-    def next_down(self, x: Float) -> Float:
+    def next_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards negative infinity.
+        Returns the next value after `x` towards negative infinity: off this
+        context's values, `x` rounded down.  Past `-MAX_VAL`, it is `-infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite
+        Raises a `ValueError` if `x` is not finite or the step lies beyond
+        `±infval`.
         """
         return self._bind(self.format().next_down(x))
 

@@ -181,6 +181,62 @@ class TestOrdinalContext():
             assert ctx.dist(x, below) * (b - a) == x.as_rational() - a
 
 
+    def test_next_edges(self):
+        """IEEE 754's edges, except past `±MAX_VAL`, which is `±infval`;
+        no infinity or NaN has a next value."""
+        ctx = fp.FP32
+        mx, mn, iv = ctx.maxval(), ctx.minval(), ctx.infval()
+        neg_zero = fp.Float(s=True)
+        assert ctx.next_up(mx) == iv and ctx.next_down(iv) == mx
+        assert ctx.next_down(-mx) == -iv and ctx.next_up(-iv) == -mx
+        assert ctx.next_up(neg_zero) == mn and ctx.next_down(0) == -mn
+        assert ctx.next_up(-mn) == 0 and ctx.next_up(-mn).s
+        assert ctx.next_down(mn) == 0 and not ctx.next_down(mn).s
+        assert ctx.next_away_zero(neg_zero) == -mn
+        assert ctx.next_towards_zero(neg_zero).s
+        assert ctx.next_towards(1, 1) == 1
+        assert ctx.next_towards(1, float('inf')) == ctx.next_up(1)
+        for bad in (lambda: ctx.next_up(iv), lambda: ctx.next_down(-iv),
+                    lambda: ctx.next_up(fp.Float(isinf=True)),
+                    lambda: ctx.next_down(fp.Float(isnan=True)),
+                    lambda: ctx.next_towards(1, fp.Float(isnan=True))):
+            with pytest.raises(ValueError):
+                bad()
+
+    def test_next_edges_without_neg_zero_or_infinities(self):
+        ctx = fp.FixedContext(True, -2, 6)
+        z = ctx.next_up(-ctx.minval())
+        assert z == 0 and not z.s
+        assert ctx.next_up(ctx.maxval()) == ctx.infval()
+
+    @given(
+        _ordinal_contexts().flatmap(
+            lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
+        ),
+        rounding_modes(),
+    )
+    def test_next_bracket_rounding(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat], rm: fp.RM):
+        """Rounding `x` gives `x` or one of its next values, the one its
+        direction names; and the step up from `x` rounded down is one ordinal."""
+        ctx, x = ctx_x
+        if isinstance(ctx, fp.SizedContext):
+            assume(ctx.smallest() <= x <= ctx.largest())
+        rctx = ctx.with_params(rm=rm)
+        assume(not rctx.is_stochastic())
+        r = rctx.round(x)
+        if x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None:
+            assert r == x
+            down = r
+        else:
+            down, up = ctx.next_down(x), ctx.next_up(x)
+            assert r in (down, up)
+            if rm == fp.RM.RTN:
+                assert r == down
+            elif rm == fp.RM.RTP:
+                assert r == up
+        assert ctx.dist(ctx.next_up(down), down) == 1
+
+
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:
     """One ordinal past *end* -- `±infval` -- or *end* where none is."""
     try:

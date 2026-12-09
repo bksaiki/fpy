@@ -904,7 +904,7 @@ class Float:
             raise TypeError(f'context must be an OrdinalContext to compute {op}: self={self}, ctx={self._ctx}')
         return self._ctx
 
-    def next_towards(self, other: Float) -> Float:
+    def next_towards(self, other: Real | RealFloat | str) -> Float:
         """
         Returns the next `Float` value after `self` towards `other`.
         """

@@ -272,6 +272,18 @@ parametrized over rounding modes: the rounding identity, and
 
     .venv/bin/python -m pytest -q tests/unit/number/test_context.py
 
+**Done.**  Each operation is `_value(_prepare(x).next_*(p, n))`:
+`_prepare` converts `x` (`round_prepare`) and rejects non-finite input,
+`_value` applies the zero rule and the cut.  `next_towards` takes `y` as an
+exact rational, or an infinity for a direction; `y == x` returns `x` as
+`_prepare` gives it -- exactly, for a dyadic `x`.  `_next_towards` went.
+The property test checks the rounding identity on directed modes exactly
+and on the rest by membership, and `dist(next_up(y1), y1) = 1`.  It fails
+if the zero rule is dropped, or if `next_up` steps from the value below.
+It also caught a Phase 4 bug: `to_fractional_ordinal` gave every zero
+ordinal 0, but the exponential format has no zero; a zero now asks the
+format like any other value, and `_step_ordinal` went with it.
+
 ### Phase 6 - Ulps
 
 `ulp_up`, `ulp_down`, `ulp_above`, `ulp_below` on `OrdinalFormat`, which
