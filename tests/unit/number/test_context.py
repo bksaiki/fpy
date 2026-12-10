@@ -2,6 +2,8 @@
 Testing `Context` methods.
 """
 
+import math
+
 import fpy2 as fp
 import pytest
 
@@ -365,3 +367,85 @@ class TestRoundingMode:
     ], ids=['mpb_float', 'mp_float', 'mps_float', 'mp_fixed'])
     def test_each_family_reports_its_own_mode(self, ctx: fp.Context):
         assert ctx.rounding_mode() is ctx.rm
+
+
+_FLAGS = ('enable_nan', 'enable_inf', 'enable_neg_zero')
+_MPB_FIXED = ('nmin', 'expmin', 'emax', 'pos_maxval', 'neg_maxval', *_FLAGS)
+_EFLOAT = ('es', 'nbits', 'enable_inf', 'nan_kind', 'eoffset', 'pmax', 'emax',
+           'emin', 'expmax', 'expmin', 'nmin', 'm', 'ebias')
+_RTZ = {'rm': fp.RM.RTZ}
+_RTZ_SAT = {'rm': fp.RM.RTZ, 'overflow': fp.OverflowMode.SATURATE}
+_NEG_50 = fp.RealFloat.from_int(-50)
+
+# one context of each concrete type: (context, its rounding parameters,
+# the format parameters and properties it reads through)
+_PER_TYPE = [
+    (fp.MPFloatContext(8, **_RTZ), _RTZ, ('pmax', *_FLAGS)),
+    (fp.MPSFloatContext(8, -10, **_RTZ), _RTZ, ('pmax', 'emin', 'expmin', 'nmin', *_FLAGS)),
+    (fp.MPBFloatContext(8, -10, fp.RealFloat.from_int(100), neg_maxval=_NEG_50, **_RTZ_SAT), _RTZ_SAT,
+     ('pmax', 'emin', 'emax', 'expmax', 'expmin', 'nmin', 'pos_maxval', 'neg_maxval', *_FLAGS)),
+    (fp.MPFixedContext(-8, **_RTZ), _RTZ, ('nmin', 'expmin', *_FLAGS)),
+    (fp.MPBFixedContext(-8, fp.RealFloat.from_int(100), neg_maxval=_NEG_50, **_RTZ_SAT), _RTZ_SAT, _MPB_FIXED),
+    (fp.FixedContext(True, -4, 8, **_RTZ_SAT), _RTZ_SAT, (*_MPB_FIXED, 'signed', 'scale', 'nbits')),
+    (fp.SMFixedContext(-4, 8, **_RTZ_SAT), _RTZ_SAT, (*_MPB_FIXED, 'scale', 'nbits')),
+    (fp.EFloatContext(4, 8, False, fp.EFloatNanKind.NEG_ZERO, -1, **_RTZ_SAT), _RTZ_SAT, _EFLOAT),
+    (fp.IEEEContext(5, 16, **_RTZ_SAT), _RTZ_SAT, _EFLOAT),
+    (fp.ExpContext(8, 0, **_RTZ_SAT), _RTZ_SAT, ('nbits', 'eoffset', 'pmax', 'emin', 'emax', 'ebias')),
+]
+_PER_TYPE_IDS = [type(ctx).__name__ for ctx, _, _ in _PER_TYPE]
+
+_SIX = fp.RealFloat.from_int(6)
+_THREE = fp.RealFloat.from_int(3)
+_EXP4 = fp.ExpContext(4)
+_NAN, _INF = float('nan'), float('inf')
+
+# rounding near the limits a context reads from its format
+_ROUNDING = [
+    (fp.MPBFloatContext(3, -2, _SIX), 7, _INF),
+    (fp.MPBFloatContext(3, -2, _SIX), -7, -_INF),
+    (fp.MPBFloatContext(3, -2, _SIX, fp.RM.RTZ), 7, 6),
+    (fp.MPBFloatContext(3, -2, _SIX, overflow=fp.OverflowMode.SATURATE), 7, 6),
+    (fp.MPBFloatContext(3, -2, _SIX, overflow=fp.OverflowMode.ASSERT), 7, OverflowError),
+    (fp.MPBFloatContext(3, -2, _SIX, enable_inf=False, inf_value=fp.Float.from_int(6)), 7, 6),
+    (fp.MPBFloatContext(3, -2, _SIX), 2 ** -6, 0),
+    (fp.MPBFixedContext(-1, _THREE, overflow=fp.OverflowMode.WRAP), 4, -3),
+    (fp.MPBFixedContext(-1, _THREE, overflow=fp.OverflowMode.WRAP), -5, 2),
+    (fp.MPBFixedContext(-1, _THREE, overflow=fp.OverflowMode.SATURATE), 4, 3),
+    (fp.FixedContext(True, 0, 4), 9, -7),
+    (fp.FixedContext(False, 0, 4), 17, 1),
+    (fp.SMFixedContext(0, 4, overflow=fp.OverflowMode.SATURATE), 9, 7),
+    (fp.FP16, 65520, _INF),
+    (fp.FP16, 65519, 65504),
+    (fp.FP16.with_params(overflow=fp.OverflowMode.SATURATE), 65520, 65504),
+    (_EXP4, 2 ** 8, _NAN),
+    (_EXP4.with_params(overflow=fp.OverflowMode.SATURATE), 2 ** 8, 128),
+    (_EXP4, 2 ** -9, _NAN),
+]
+
+
+class TestContextOverFormat:
+    """A context reads its format's parameters and rounds onto its values."""
+
+    @pytest.mark.parametrize('ctx,_rounding,names', _PER_TYPE, ids=_PER_TYPE_IDS)
+    def test_reads_match_the_format(self, ctx: fp.Context, _rounding: dict, names: tuple[str, ...]):
+        fmt = ctx.format()
+        for name in names:
+            assert getattr(ctx, name) == getattr(fmt, name), name
+
+    @pytest.mark.parametrize('ctx,rounding,_names', _PER_TYPE, ids=_PER_TYPE_IDS)
+    def test_rebuilding_gives_an_equal_context(self, ctx: fp.Context, rounding: dict, _names: tuple[str, ...]):
+        for other in (ctx.with_params(), type(ctx).from_format(ctx.format(), **rounding)):
+            assert type(other) is type(ctx)
+            assert other == ctx and hash(other) == hash(ctx)
+
+    @pytest.mark.parametrize('ctx,x,expected', _ROUNDING)
+    def test_rounding_near_the_limits(self, ctx: fp.Context, x: float, expected: float | type[Exception]):
+        if isinstance(expected, type):
+            with pytest.raises(expected):
+                ctx.round(x)
+            return
+        r = ctx.round(x)
+        if math.isnan(expected):
+            assert r.isnan
+        else:
+            assert r == expected and r.s == (expected < 0)
