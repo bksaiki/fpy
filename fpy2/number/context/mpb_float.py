@@ -47,6 +47,12 @@ class MPBFloatFormat(SizedFormat):
     _neg_maxval_ord: int
     """precomputed ordinal of `self.neg_maxval`"""
 
+    _pos_infval: RealFloat
+    """precomputed `infval()`"""
+
+    _neg_infval: RealFloat
+    """precomputed `infval(s=True)`"""
+
     enable_nan: bool
     """whether NaN is representable"""
 
@@ -101,6 +107,9 @@ class MPBFloatFormat(SizedFormat):
         )
         self._pos_maxval_ord = self._mps_fmt._to_ordinal(pos_maxval)
         self._neg_maxval_ord = self._mps_fmt._to_ordinal(neg_maxval)
+        # one step outward: down from `neg_maxval`, which may be zero
+        self._pos_infval = pos_maxval.next_up(p=self.pmax, n=self.nmin)
+        self._neg_infval = neg_maxval.next_down(p=self.pmax, n=self.nmin)
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -222,10 +231,7 @@ class MPBFloatFormat(SizedFormat):
     def infval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
-        # one step outward: down from `neg_maxval`, which may be zero
-        if s:
-            return Float.from_real(self.neg_maxval.next_down(p=self.pmax, n=self.nmin))
-        return Float.from_real(self.pos_maxval.next_up(p=self.pmax, n=self.nmin))
+        return Float.from_real(self._neg_infval if s else self._pos_infval)
 
     def largest(self) -> Float:
         return self.maxval(s=False)

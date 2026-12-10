@@ -201,6 +201,8 @@ class MPFixedContext(OrdinalContext):
     if not set, then `round()` will raise a `ValueError`.
     """
 
+    _fmt: MPFixedFormat
+
     def __init__(
         self,
         nmin: int,
@@ -250,6 +252,7 @@ class MPFixedContext(OrdinalContext):
         self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
+        self._fmt = fmt
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -315,9 +318,7 @@ class MPFixedContext(OrdinalContext):
         return self.num_randbits != 0
 
     def format(self) -> MPFixedFormat:
-        return MPFixedFormat(
-            self.nmin, self.enable_nan, self.enable_inf, self.enable_neg_zero,
-        )
+        return self._fmt
 
     @classmethod
     def from_format(
