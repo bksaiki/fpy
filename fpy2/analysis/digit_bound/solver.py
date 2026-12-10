@@ -214,6 +214,11 @@ class SolverStats:
     confirmed: int = 0
     """Maxima settled by confirming the proven upper bound they started
     from, in one check."""
+    relaxed: int = 0
+    """Constraints a backend left out as beyond its range: each only
+    loosens."""
+    invalid: int = 0
+    """Maxima bisected because the backend rejected its own model."""
 
     def __add__(self, other: 'SolverStats') -> 'SolverStats':
         return SolverStats(*(a + b for a, b in zip(astuple(self), astuple(other))))
@@ -634,8 +639,16 @@ class _ComponentSolver[S]:
                 start = bound if isinstance(bound, int) else None
                 if stale is not None:
                     start = stale if start is None else min(start, stale)
-                out.append(self._bisect(self._solver_for_vars(vs), t, literals, start))
+                out.append(self._maximum(t, vs, literals, start))
             return out
+
+    def _maximum(
+        self, objective: Term, named: set[int], literals: tuple[int, ...], start: int | None,
+    ) -> int | float:
+        """*objective*'s maximum: *named* its variables, *literals* the
+        query's literals the solver does not already state, *start* a proven
+        upper bound or `None`."""
+        return self._bisect(self._solver_for_vars(named), objective, literals, start)
 
     def reaches(
         self, objective: Term, k: int, assuming: frozenset[int] = frozenset(),

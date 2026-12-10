@@ -5,10 +5,13 @@ is rounded at -- which is the precision of the resulting fixed-point value.
 See ``docs/todos/digit-bound.md``.
 
 :mod:`solver` is the constraint language, the interface to a solver and
-what every backend shares; :mod:`z3_solver` the backend,
-:mod:`backends` which one a store gets, :mod:`store` the domain
+what every backend shares; :mod:`z3_solver` the default backend and
+:mod:`cpsat_solver` a candidate, :mod:`backends` which one a store gets,
+:mod:`store` the domain
 and its queries, and :mod:`infer` the pass over a program.
 """
+
+from typing import TYPE_CHECKING
 
 from .backends import default_solver, solver_factory
 from .infer import (
@@ -24,9 +27,13 @@ from .solver import Constraint, MeasuredSolver, QueryRecord, Solver, SolverStats
 from .store import DigitBoundStore
 from .z3_solver import Z3Solver
 
+if TYPE_CHECKING:
+    from .cpsat_solver import CpSatSolver
+
 __all__ = [
     'Bounds',
     'Constraint',
+    'CpSatSolver',
     'DigitBoundAnalysis',
     'DigitBoundInfer',
     'DigitBoundParams',
@@ -43,3 +50,11 @@ __all__ = [
     'default_solver',
     'solver_factory',
 ]
+
+
+def __getattr__(name: str) -> object:
+    # loaded when first asked for: ortools' import is slow
+    if name == 'CpSatSolver':
+        from .cpsat_solver import CpSatSolver
+        return CpSatSolver
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

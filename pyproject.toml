@@ -20,7 +20,8 @@ dependencies = [
   "titanfp>=0.1.2",
   "gmpy2>=2.2",
   "numpy>=2.1",
-  "z3-solver>=5"
+  "z3-solver>=5",
+  "ortools>=9.15",
 ]
 
 # ``dev`` deps are listed twice on purpose: ``[project.optional-dependencies]``
