@@ -26,12 +26,6 @@ class IEEEFormat(EFloatFormat):
     def __repr__(self) -> str:
         return self.__class__.__name__ + f'(es={self.es}, nbits={self.nbits})'
 
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, IEEEFormat) and self.es == other.es and self.nbits == other.nbits
-
-    def __hash__(self) -> int:
-        return hash((self.__class__, self.es, self.nbits))
-
 
 class IEEEContext(EFloatContext):
     """

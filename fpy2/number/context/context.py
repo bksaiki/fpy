@@ -42,6 +42,11 @@ class Context(ABC):
     but they should just be considered unbounded real numbers
     when in isolation. The characteristics of the rounding operation are
     summarized by this type.
+
+    A context is one rounding function onto its format, `format()`: the
+    format is the set of representable values, and the context adds the
+    rounding parameters that pick the function.  Format parameters read
+    through a context, such as `pmax`, come from its format.
     """
 
     def __enter__(self) -> Self:
@@ -344,7 +349,8 @@ class OrdinalContext(Context):
         `x` is not representable, the gap between its neighbors; past
         `MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_up` does.
+        Raises a `ValueError` where `next_up(x)` or `x` rounded down does
+        not exist.
         """
         return self._bind_representable(self.format().ulp_up(x))
 
@@ -354,7 +360,8 @@ class OrdinalContext(Context):
         `x` is not representable, the gap between its neighbors; past
         `-MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_down` does.
+        Raises a `ValueError` where `next_down(x)` or `x` rounded up does
+        not exist.
         """
         return self._bind_representable(self.format().ulp_down(x))
 
@@ -392,9 +399,7 @@ class SizedContext(OrdinalContext):
         The normalized exponent of the maximum representable value
         under this context.
         """
-        pos_e = self.largest().e
-        neg_e = self.smallest().e
-        return max(pos_e, neg_e)
+        return self.format().emax
 
     @abstractmethod
     def format(self) -> SizedFormat:

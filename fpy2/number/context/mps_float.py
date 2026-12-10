@@ -232,7 +232,6 @@ class MPSFloatFormat(OrdinalFormat):
         return Float(s=s, c=1 << (self.pmax - 1), exp=self.expmin)
 
 
-@default_repr
 class MPSFloatContext(OrdinalContext):
     """
     Rounding context for multi-precision floating-point numbers with
@@ -257,12 +256,6 @@ class MPSFloatContext(OrdinalContext):
       if not set, then `round()` will raise a `ValueError` on infinity.
     """
 
-    pmax: int
-    """maximum precision"""
-
-    emin: int
-    """minimum (normalized exponent)"""
-
     rm: RoundingMode
     """rounding mode"""
 
@@ -271,15 +264,6 @@ class MPSFloatContext(OrdinalContext):
 
     rng: RNG | None
     """random number generator for stochastic rounding, if applicable"""
-
-    enable_nan: bool
-    """is NaN representable?"""
-
-    enable_inf: bool
-    """is infinity representable?"""
-
-    enable_neg_zero: bool
-    """is `-0.0` representable?"""
 
     nan_value: Float | None
     """
@@ -343,14 +327,9 @@ class MPSFloatContext(OrdinalContext):
                 if not enable_inf and not fmt.representable_in(signed):
                     raise ValueError(f'Rounding Inf to unrepresentable value {signed}')
 
-        self.pmax = pmax
-        self.emin = emin
         self.rm = rm
         self.num_randbits = num_randbits
         self.rng = rng
-        self.enable_nan = enable_nan
-        self.enable_inf = enable_inf
-        self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
         self._fmt = fmt
@@ -358,39 +337,59 @@ class MPSFloatContext(OrdinalContext):
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, MPSFloatContext)
-            and self.pmax == other.pmax
-            and self.emin == other.emin
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.num_randbits == other.num_randbits
-            and self.enable_nan == other.enable_nan
-            and self.enable_inf == other.enable_inf
-            and self.enable_neg_zero == other.enable_neg_zero
             and same_value(self.nan_value, other.nan_value)
             and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:
-        return hash((
-            self.pmax,
-            self.emin,
-            self.rm,
-            self.num_randbits,
-            self.enable_nan,
-            self.enable_inf,
-            self.enable_neg_zero,
-            self.nan_value,
-            self.inf_value
-        ))
+        return hash((self._fmt, self.rm, self.num_randbits, self.nan_value, self.inf_value))
+
+    @property
+    def pmax(self) -> int:
+        """maximum precision"""
+        return self._fmt.pmax
+
+    @property
+    def emin(self) -> int:
+        """minimum (normalized exponent)"""
+        return self._fmt.emin
+
+    @property
+    def enable_nan(self) -> bool:
+        """is NaN representable?"""
+        return self._fmt.enable_nan
+
+    @property
+    def enable_inf(self) -> bool:
+        """is infinity representable?"""
+        return self._fmt.enable_inf
+
+    @property
+    def enable_neg_zero(self) -> bool:
+        """is `-0.0` representable?"""
+        return self._fmt.enable_neg_zero
 
     @property
     def expmin(self) -> int:
         """Minimum unnormalized exponent."""
-        return self.emin - self.pmax + 1
+        return self._fmt.expmin
 
     @property
     def nmin(self) -> int:
         """First unrepresentable digit for every value in the representation."""
-        return self.expmin - 1
+        return self._fmt.nmin
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(pmax={self.pmax!r}, emin={self.emin!r}, '
+            f'rm={self.rm!r}, num_randbits={self.num_randbits!r}, '
+            f'enable_nan={self.enable_nan!r}, enable_inf={self.enable_inf!r}, '
+            f'enable_neg_zero={self.enable_neg_zero!r}, nan_value={self.nan_value!r}, '
+            f'inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -458,8 +457,8 @@ class MPSFloatContext(OrdinalContext):
         if self.num_randbits is None:
             return None, None
         else:
-            pmax = self.pmax + self.num_randbits
-            nmin = self.nmin - self.num_randbits
+            pmax = self._fmt.pmax + self.num_randbits
+            nmin = self._fmt.nmin - self.num_randbits
             return pmax, nmin
 
     def _round_at(self, x: RealFloat | Float, n: int | None, exact: bool) -> Float:
@@ -470,14 +469,14 @@ class MPSFloatContext(OrdinalContext):
         # step 1. handle special values
         if isinstance(x, Float):
             if x.isnan:
-                if self.enable_nan:
+                if self._fmt.enable_nan:
                     return Float(isnan=True, ctx=self)
                 elif self.nan_value is None:
                     raise ValueError('Cannot round NaN under this context')
                 else:
                     return Float(x=self.nan_value, ctx=self)
             elif x.isinf:
-                if self.enable_inf:
+                if self._fmt.enable_inf:
                     return Float(s=x.s, isinf=True, ctx=self)
                 elif self.inf_value is None:
                     raise ValueError('Cannot round infinity under this context')
@@ -488,17 +487,17 @@ class MPSFloatContext(OrdinalContext):
 
         # step 2. shortcut for exact zero values (preserve signed zero)
         if x.is_zero():
-            return Float(s=zero_sign(x, self.enable_neg_zero), ctx=self)
+            return Float(s=zero_sign(x, self._fmt.enable_neg_zero), ctx=self)
 
         # step 3. select rounding parameter `n`
-        if n is None or n < self.nmin:
-            n = self.nmin
+        if n is None or n < self._fmt.nmin:
+            n = self._fmt.nmin
 
         # step 4. round value based on rounding parameters
-        xr = x.round(self.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
+        xr = x.round(self._fmt.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
 
         # step 5. wrap the result in a Float
-        return Float(x=xr, s=zero_sign(xr, self.enable_neg_zero), ctx=self)
+        return Float(x=xr, s=zero_sign(xr, self._fmt.enable_neg_zero), ctx=self)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this context."""

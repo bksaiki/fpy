@@ -34,8 +34,8 @@ class Format(ABC):
 
     A number format describes the set of representable values
     and the encoding of those values without specifying a rounding rule.
-    It is a projection of a `Context` that retains only the
-    format-specific parameters.
+    A `Context` is a format plus the rounding parameters that pick one
+    rounding function onto it.
 
     Use `Context.format()` to obtain the format of a context
     and `Context.from_format()` to create a context from a format.
@@ -44,8 +44,8 @@ class Format(ABC):
     @abstractmethod
     def __eq__(self, other: object) -> bool:
         """
-        Returns if this format and another format represent
-        the same set of values.
+        Returns if this format and another format have the same
+        parameters.
         """
         ...
 
@@ -283,7 +283,8 @@ class OrdinalFormat(Format):
         `x` is not representable, the gap between its neighbors; past
         `MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_up` does.
+        Raises a `ValueError` where `next_up(x)` or `x` rounded down does
+        not exist.
         """
         xr = self._prepare(x)
         return self._next_up(xr) - self._rounded(xr, self._next_down)
@@ -294,7 +295,8 @@ class OrdinalFormat(Format):
         `x` is not representable, the gap between its neighbors; past
         `-MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_down` does.
+        Raises a `ValueError` where `next_down(x)` or `x` rounded up does
+        not exist.
         """
         xr = self._prepare(x)
         return self._rounded(xr, self._next_up) - self._next_down(xr)

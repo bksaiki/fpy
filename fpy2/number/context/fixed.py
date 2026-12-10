@@ -131,7 +131,6 @@ class FixedFormat(MPBFixedFormat, EncodableFormat):
         return Float(s=s, exp=self.scale, c=c)
 
 
-@default_repr
 class FixedContext(MPBFixedContext, EncodableContext):
     """
     Rounding context for two's fixed-width, two's complement, fixed-point numbers.
@@ -150,15 +149,6 @@ class FixedContext(MPBFixedContext, EncodableContext):
     Unlike `MPBFixedContext`, the `FixedContext` inherits from
     `EncodableContext`, since the representation has a well-defined encoding.
     """
-
-    signed: bool
-    """is the representation signed?"""
-
-    scale: int
-    """the implicit scale factor of the representation"""
-
-    nbits: int
-    """the total number of bits in the representation"""
 
     _fmt: FixedFormat
 
@@ -184,9 +174,29 @@ class FixedContext(MPBFixedContext, EncodableContext):
         )
 
         self._fmt = fmt
-        self.signed = signed
-        self.scale = scale
-        self.nbits = nbits
+
+    @property
+    def signed(self) -> bool:
+        """is the representation signed?"""
+        return self._fmt.signed
+
+    @property
+    def scale(self) -> int:
+        """the implicit scale factor of the representation"""
+        return self._fmt.scale
+
+    @property
+    def nbits(self) -> int:
+        """the total number of bits in the representation"""
+        return self._fmt.nbits
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(signed={self.signed!r}, scale={self.scale!r}, '
+            f'nbits={self.nbits!r}, rm={self.rm!r}, overflow={self.overflow!r}, '
+            f'num_randbits={self.num_randbits!r}, nan_value={self.nan_value!r}, '
+            f'inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,

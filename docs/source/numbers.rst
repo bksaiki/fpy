@@ -87,6 +87,78 @@ Fixed-Point Contexts
    :members:
    :show-inheritance:
 
+Number Formats
+------------------
+
+A format is a set of representable values; ``ctx.format()`` returns the one a
+context rounds onto.  A context is its format plus the rounding parameters
+that pick one rounding function onto it.
+
+Abstract Formats
+^^^^^^^^^^^^^^^^^^
+
+.. autoclass:: fpy2.number.format.Format
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.OrdinalFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.SizedFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.EncodableFormat
+   :members:
+   :show-inheritance:
+
+Floating-Point Formats
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. autoclass:: fpy2.number.format.MPFloatFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.MPSFloatFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.MPBFloatFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.IEEEFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.EFloatFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.ExpFormat
+   :members:
+   :show-inheritance:
+
+Fixed-Point Formats
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. autoclass:: fpy2.number.format.MPFixedFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.MPBFixedFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.FixedFormat
+   :members:
+   :show-inheritance:
+
+.. autoclass:: fpy2.number.format.SMFixedFormat
+   :members:
+   :show-inheritance:
+
 Common Rounding Contexts
 --------------------------
 .. manually documented: keep in sync with `fpy2/number/__init__.py`

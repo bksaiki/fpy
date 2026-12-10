@@ -124,7 +124,6 @@ class MPFloatFormat(Format):
             return Float(x=x, exp=xr.exp, c=xr.c, ctx=None)
 
 
-@default_repr
 class MPFloatContext(Context):
     """
     Rounding context for multi-precision floating-point numbers.
@@ -144,9 +143,6 @@ class MPFloatContext(Context):
       if not set, then `round()` will raise a `ValueError` on infinity.
     """
 
-    pmax: int
-    """maximum precision"""
-
     rm: RoundingMode
     """rounding mode"""
 
@@ -155,15 +151,6 @@ class MPFloatContext(Context):
 
     rng: RNG | None
     """random number generator for stochastic rounding, if applicable"""
-
-    enable_nan: bool
-    """is NaN representable?"""
-
-    enable_inf: bool
-    """is infinity representable?"""
-
-    enable_neg_zero: bool
-    """is `-0.0` representable?"""
 
     nan_value: Float | None
     """
@@ -224,13 +211,9 @@ class MPFloatContext(Context):
                 if not enable_inf and not fmt.representable_in(signed):
                     raise ValueError(f'Rounding Inf to unrepresentable value {signed}')
 
-        self.pmax = pmax
         self.rm = rm
         self.num_randbits = num_randbits
         self.rng = rng
-        self.enable_nan = enable_nan
-        self.enable_inf = enable_inf
-        self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
         self._fmt = fmt
@@ -238,28 +221,43 @@ class MPFloatContext(Context):
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, MPFloatContext)
-            and self.pmax == other.pmax
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.num_randbits == other.num_randbits
-            and self.enable_nan == other.enable_nan
-            and self.enable_inf == other.enable_inf
-            and self.enable_neg_zero == other.enable_neg_zero
             and same_value(self.nan_value, other.nan_value)
             and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:
-        return hash((
-            self.__class__,
-            self.pmax,
-            self.rm,
-            self.num_randbits,
-            self.enable_nan,
-            self.enable_inf,
-            self.enable_neg_zero,
-            self.nan_value,
-            self.inf_value
-        ))
+        return hash((self._fmt, self.rm, self.num_randbits, self.nan_value, self.inf_value))
+
+    @property
+    def pmax(self) -> int:
+        """maximum precision"""
+        return self._fmt.pmax
+
+    @property
+    def enable_nan(self) -> bool:
+        """is NaN representable?"""
+        return self._fmt.enable_nan
+
+    @property
+    def enable_inf(self) -> bool:
+        """is infinity representable?"""
+        return self._fmt.enable_inf
+
+    @property
+    def enable_neg_zero(self) -> bool:
+        """is `-0.0` representable?"""
+        return self._fmt.enable_neg_zero
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(pmax={self.pmax!r}, rm={self.rm!r}, '
+            f'num_randbits={self.num_randbits!r}, enable_nan={self.enable_nan!r}, '
+            f'enable_inf={self.enable_inf!r}, enable_neg_zero={self.enable_neg_zero!r}, '
+            f'nan_value={self.nan_value!r}, inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -323,14 +321,14 @@ class MPFloatContext(Context):
         # step 1. handle special values
         if isinstance(x, Float):
             if x.isnan:
-                if self.enable_nan:
+                if self._fmt.enable_nan:
                     return Float(isnan=True, ctx=self)
                 elif self.nan_value is None:
                     raise ValueError('Cannot round NaN under this context')
                 else:
                     return Float(x=self.nan_value, ctx=self)
             elif x.isinf:
-                if self.enable_inf:
+                if self._fmt.enable_inf:
                     return Float(s=x.s, isinf=True, ctx=self)
                 elif self.inf_value is None:
                     raise ValueError('Cannot round infinity under this context')
@@ -341,13 +339,13 @@ class MPFloatContext(Context):
 
         # step 2. shortcut for exact zero values (preserve signed zero)
         if x.is_zero():
-            return Float(s=zero_sign(x, self.enable_neg_zero), ctx=self)
+            return Float(s=zero_sign(x, self._fmt.enable_neg_zero), ctx=self)
 
         # step 3. round value based on rounding parameters
-        xr = x.round(self.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
+        xr = x.round(self._fmt.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
 
         # step 4. wrap the result in a Float
-        return Float(x=xr, s=zero_sign(xr, self.enable_neg_zero), ctx=self)
+        return Float(x=xr, s=zero_sign(xr, self._fmt.enable_neg_zero), ctx=self)
 
     def rounding_mode(self) -> RoundingMode:
         return self.rm
@@ -356,5 +354,5 @@ class MPFloatContext(Context):
         if self.num_randbits is None:
             return None, None
         else:
-            pmax = self.pmax + self.num_randbits
+            pmax = self._fmt.pmax + self.num_randbits
             return pmax, None

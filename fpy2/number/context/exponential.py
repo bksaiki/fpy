@@ -200,7 +200,6 @@ class ExpFormat(EncodableFormat):
         return Float(c=1, exp=x - self.ebias)
 
 
-@default_repr
 class ExpContext(EncodableContext):
     """
     Rounding context for exponential numbers, i.e., numbers
@@ -211,12 +210,6 @@ class ExpContext(EncodableContext):
     This context implements `EncodableContext`.
     The special value NaN is representable and is encoded as all ones.
     """
-
-    nbits: int
-    """size of the representation in bits"""
-
-    eoffset: int
-    """exponent offset"""
 
     rm: RoundingMode
     """rounding mode"""
@@ -261,8 +254,6 @@ class ExpContext(EncodableContext):
                 raise ValueError(f'inf_value={inf_value} must be within exponent bounds [{self._fmt.emin}, {self._fmt.emax}]')
             inf_value = self._fmt._mp_fmt.normalize(inf_value)
 
-        self.nbits = nbits
-        self.eoffset = eoffset
         self.rm = rm
         self.overflow = overflow
         self.inf_value = inf_value
@@ -270,31 +261,45 @@ class ExpContext(EncodableContext):
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, ExpContext)
-            and self.nbits == other.nbits
-            and self.eoffset == other.eoffset
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.overflow == other.overflow
             and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:
-        return hash((self.nbits, self.eoffset, self.rm, self.overflow, self.inf_value))
+        return hash((self._fmt, self.rm, self.overflow, self.inf_value))
+
+    @property
+    def nbits(self) -> int:
+        """size of the representation in bits"""
+        return self._fmt.nbits
+
+    @property
+    def eoffset(self) -> int:
+        """exponent offset"""
+        return self._fmt.eoffset
 
     @property
     def pmax(self) -> int:
-        return 1
+        """Maximum precision: 1."""
+        return self._fmt.pmax
 
     @property
     def emin(self) -> int:
+        """Minimum exponent."""
         return self._fmt.emin
 
     @property
-    def emax(self) -> int:
-        return self._fmt.emax
-
-    @property
     def ebias(self) -> int:
+        """Exponent bias."""
         return self._fmt.ebias
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(nbits={self.nbits!r}, eoffset={self.eoffset!r}, '
+            f'rm={self.rm!r}, overflow={self.overflow!r}, inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -375,7 +380,7 @@ class ExpContext(EncodableContext):
         elif rounded.is_negative() or rounded.is_zero():
             return Float.nan(ctx=self)
 
-        if rounded.e < self.emin:
+        if rounded.e < self._fmt.emin:
             if exact:
                 raise ValueError(f'Rounding {rounded} under self={self} with n={n} would underflow')
             match self.overflow:
@@ -394,7 +399,7 @@ class ExpContext(EncodableContext):
             result._real._flags._set_inexact(True)
             return result
 
-        elif rounded.e > self.emax:
+        elif rounded.e > self._fmt.emax:
             if exact:
                 raise ValueError(f'Rounding {rounded} under self={self} with n={n} would overflow')
             match self.overflow:

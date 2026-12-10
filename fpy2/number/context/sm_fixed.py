@@ -88,7 +88,6 @@ class SMFixedFormat(MPBFixedFormat, EncodableFormat):
         return Float(s, self.scale, c)
 
 
-@default_repr
 class SMFixedContext(MPBFixedContext, EncodableContext):
     """
     Rounding context for fixed-width, sign-magnitude, fixed-point numbers.
@@ -104,12 +103,6 @@ class SMFixedContext(MPBFixedContext, EncodableContext):
     - `inf_value`: if Inf is not enabled, what value should Inf round to? [default: `None`];
       if not set, then `round()` will raise a `ValueError` on infinity.
     """
-
-    scale: int
-    """the implicit scale factor of the representation"""
-
-    nbits: int
-    """the total number of bits in the representation"""
 
     _fmt: SMFixedFormat
 
@@ -140,8 +133,24 @@ class SMFixedContext(MPBFixedContext, EncodableContext):
         )
 
         self._fmt = fmt
-        self.scale = scale
-        self.nbits = nbits
+
+    @property
+    def scale(self) -> int:
+        """the implicit scale factor of the representation"""
+        return self._fmt.scale
+
+    @property
+    def nbits(self) -> int:
+        """the total number of bits in the representation"""
+        return self._fmt.nbits
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(scale={self.scale!r}, nbits={self.nbits!r}, '
+            f'rm={self.rm!r}, overflow={self.overflow!r}, '
+            f'num_randbits={self.num_randbits!r}, nan_value={self.nan_value!r}, '
+            f'inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
