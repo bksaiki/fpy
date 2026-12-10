@@ -1,114 +1,281 @@
-# `unfold_rto`: round-to-odd arithmetic from nearest-even (parked)
+# `unfold_rto`: round-to-odd from nearest-even in the C++ backend
 
-Parked until we decide what the language needs to express it.
+Implementation plan.  The design is settled; what follows is the phase
+breakdown, one phase per commit.
 
-## The idea
+## Working policy
 
-mpfx-lean [#34](https://github.com/bksaiki/mpfx-lean/pull/34) (`Mpfx/Eft.lean`)
-proves that, in a float format `F`, round-to-odd arithmetic is computed by
-nearest-even operations in `F`, an error-free transformation, and a final
-step, `round_finalize(h, l)`: `h` if `l = 0` or `h` is odd, else `h`'s
-neighbor toward `l`.  Each theorem holds under conditions on the operands'
-formats `A(p, e, B)`, which format inference already computes:
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full suites run once,
+  after the last phase.
+- **Comments stay succinct**; process notes -- what was tried, what a phase
+  decided -- belong here, not in source comments.
+- **Design docs are synced after the last phase**, so they never describe an
+  intermediate state.  Each phase records its decisions here instead.
+- **Design docs stay succinct**: only what a reader needs to understand the
+  current implementation.
 
-| op | condition (operands `xᵢ ∈ Fᵢ`, all values of `F`) |
+## Context
+
+The C++ backend has no round-to-odd: its op table (`fpy2/backend/cpp/target.py`)
+dispatches FP32/FP64 arithmetic only under the modes `fesetround` sets (RNE,
+RTZ, RTP, RTN; RNE alone with `enable_fenv=False`).  `unfold=DOUBLE_ROUND`
+(`fpy2/backend/unfold_round.py`) recovers an unsupported operation by
+proposing native intermediates (`UnfoldTarget.intermediates`, today FP32 and
+FP64 under RNE) to `SplitRound`, which owns the double-rounding rules.  An
+RNE intermediate serves only nearest targets (the per-operation rules), so
+today:
+
+| program | today |
 |---|---|
-| `+`, `−` | `F₁ ⊕ F₂` within `F`'s bound |
-| `×` | `F₁ ⊗ F₂` within the bound, exponent `≥ F.exp` |
-| `fma` | `B₁B₂ + B₃ ≤ M`, `F₁ ⊗ F₂`'s exponent `≥ F.exp` |
-| `√` | `e₁ ≥ emin + 2p − 1` and `e₁ ≥ 2·emin + 4p`, `p ≥ 2` |
-| `/` | a lower bound `2^K` on the quotient, with three inequalities on `K`, `e₂`, `B₁` |
-| `x + y + z` | `B₁ + B₂ + B₃ < M` |
-| `+` past the bound (`addOverflow`) | `M` odd |
+| `div`, `sqrt` under a directed or saturating FP16 / FP8 target | refused (`backend-cpp.md`, "No round-to-odd level") |
+| directed arithmetic with `enable_fenv=False` | refused |
+| arithmetic under `IEEEContext(11, 64, RTO)` | refused |
 
-`unfold_rto` would rewrite an operation under `with F(rm=RTO)` into that
-sequence, declining where a condition fails.
+A round-to-odd intermediate fixes all three: Figure 8 composes RTZ and RAZ
+(and RNE, RNA) targets over it at any operation.  mpfx computes round-to-odd
+at a native precision from nearest-even operations, and mpfx-lean
+[#34](https://github.com/bksaiki/mpfx-lean/pull/34) (`Mpfx/Eft.lean`)
+proves it: the nearest-even operation, an error-free transformation, and
+`round_finalize(h, l)` -- `h` if `l = 0` or `h` is odd, else `h`'s neighbor
+toward `l`.
 
-What it unlocks: `SplitRound`'s round-to-odd intermediate becomes
-compilable on a target with only nearest-even arithmetic -- the C++
-backend's "No round-to-odd level" (`backend-cpp.md`): `div` and `sqrt`
-under a directed or saturating target, and directed arithmetic with
-`enable_fenv=False`.
+## Design
 
-## What blocks it
+### A backend lowering, not an FPy rewrite
 
-`round_finalize` needs two facts about `F`'s representable values: the
-neighbor of `h` and whether `h` is odd.  No current operation names
-either.  We want the rewrite's output to be plain FPy, so something must be
-added, or the facts derived -- without admitting operations we do not need.
+`round_finalize` needs `h`'s neighbor and parity: facts about a format,
+which FPy admits only through rounding.  The FPy program already says what
+is meant -- an operation under a round-to-odd context -- so computing it
+from nearest-even operations is the backend's job.  FPy gains no
+operations.
 
-Leaning so far:
+### Emit only what is known correct
 
-- Relative to the *active context's* representable values.
-- Edge cases follow C++ (`nextafter`): `next_up(max)` is `+∞`,
-  `next_up(−∞)` is `−max`, NaN stays NaN?
-- Analyses should do something reasonable with whatever is added.
+A lowering is emitted only where its theorem is proved and its conditions
+are established by format inference; anything else is declined, and the
+operation keeps today's refusal.  So:
 
-## Open questions
+- operations: `add`, `sub`, `mul`, `div`, `sqrt`, `fma`, and `add3` (see
+  below).  Not `add4`: unproved, and `distill4`'s output is not sorted as
+  its C++ comment claims (with cancellation in `s0 + s1`, `p = 3` input
+  `(-3/32, -3/4, 1/8, 1)` gives `(1/8, 5/32, 0, 0)`).
+- no overflow: declined unless format inference rules it out.
+  `addOverflow` (proved, not in the C++) is out of scope.
+- native precision only: FP32 or FP64 under RTO.
 
-The number library now answers the first two for its own operations
-(`OrdinalFormat.next_*`, `ulp_*`, `dist`): `next_up(x)` is the least value
-of the format greater than `x`, so off the format it is RTP, and a next
-value is a strict directed rounding -- it differs from RTP/RTN only on
-representable values; all four directions exist (`up`, `down`, `above`,
-`below`).  What the language exposes is still open.
+### Conditions, from format inference
 
-### What do the neighbor operations mean off the representable values?
+Every theorem states its conditions on `F`, the round-to-odd format, and
+the operands' formats `Fᵢ = A(pᵢ, eᵢ, Bᵢ)`.  `AbstractFormat` carries
+exactly these: `exp` is the minimum unnormalized exponent (Lean's
+`F.exp`, FPy's `expmin`, not `emin`), and `pos_bound`/`neg_bound` give
+`Bᵢ` (take the larger magnitude).  `M` is `F`'s bound and `emin` its
+`exp`.
 
-`unfold_rto` only applies them to values of `F` (`h` is a nearest-even
-result).  A language operation must answer for every real.
+| op | Lean | conditions |
+|---|---|---|
+| `+`, `−` | `add_eq`, `sub_eq` | `B₁ + B₂ ≤ M` |
+| `×` | `mul_eq` | `B₁·B₂ ≤ M`, `e₁ + e₂ ≥ emin` |
+| `fma` | `fma_eq` | `B₁·B₂ + B₃ ≤ M`, `e₁ + e₂ ≥ emin` |
+| `√` | `sqrt_eq` | `e₁ ≥ emin + 2p − 1`, `e₁ ≥ 2·emin + 4p`, `p ≥ 2`, `M ≥ 9`; `x > 0` |
+| `/` | `div_eq` | `K = e₁ − ⌈log₂ B₂⌉`: `K ≥ emin + 2p − 1`, `K + e₂ ≥ emin + p − 1`, `B₁ ≤ 2^e₂·M`; `y ≠ 0` |
+| `x + y + z` | `add3_eq` | `B₁ + B₂ + B₃ < M`, `p ≥ 2` |
 
-- The least representable value strictly greater than `x` (and dually)?
-  Total, independent of the rounding mode, and the result is always
-  representable.  Off the representable values it is RTP (RTN).
-- C++'s "convert, then step" depends on the rounding mode and can skip a
-  value.
-- Defined on representable values only, undefined elsewhere?
+An operand format unbounded where a condition needs a bound or an
+exponent declines.  Non-finite operands, `y = 0` and `x ≤ 0` go to the
+nearest-even operation first, as in mpfx: their results do not depend on
+the rounding mode, and FPy's round-to-odd agrees (`inf + -inf` and
+`sqrt(-1)` are NaN; `1 + -1` is `+0`).
 
-### Which neighbors: toward ±∞ or away from / toward zero?
+### Round-to-odd intermediates
 
-`next_up`/`next_down` (RTP/RTN off the representable values) or
-`next_above`/`next_below` (RAZ/RTZ)?  Round-to-odd is symmetric in sign,
-and the step away from zero has no power-of-two edge.
+`SplitRound` takes `IEEEContext(11, 64, RTO)` (and FP32) as an ordinary
+candidate: `double_round_ok` holds for RNE, RTZ and RAZ targets over it
+(FP32, FP16, BF16 and E4M3 checked), and its bounded range is covered by
+`SplitRound._within`, the exact result staying inside the intermediate --
+which the no-overflow condition already requires.  (`_composes_special`
+fails for saturating and RTZ targets under IEEE overflow to `±inf`, so it is
+not relied on.)  No change to `derive_intermediate`, which stays unbounded
+for its other callers.
 
-### New operations, library primitives, or library functions?
+### `add3` from an exact sum
 
-- **New operations** (`next_up`, `next_down`, `is_odd`): match the Lean
-  model exactly and compile to `nextafter` and a last-bit test.  Each costs
-  a parser entry, interpreter case, type rule, three analyses and three
-  backends.  Is the set of operations already too large?
-- **Library primitives** (`fpy_primitive`, beside `frexp`, `max_p`,
-  `min_n`): the language does not grow, but no backend emits a primitive
-  today.  Is a backend-emission mechanism for primitives worth having on
-  its own?
-- **Library functions in current operations**: `ulp(x) =
-  exp2(max(logb(x) − p + 1, qmin))` (Goldberg's definition, `p` and
-  `qmin` from `max_p`/`min_n`), then `x + copysign(ulp(x), x)` away from
-  zero and an oddness test on `x / ulp(x)`.  Every analysis already
-  understands `logb`, `max` and `exp2`.  Is defining these through
-  arithmetic acceptable, or does it hide what they mean?
-- **Nearest-even only**: the successor by Rump, Zimmermann, Boldo and
-  Melquiond (2009), `RN(x + RN(RN(φ|x|) + η))`.  Needs its own proof.
+FPy's `sum` rounds after every addition.  A correctly rounded `x + y + z`
+is written as an exact sum under `REAL` rounded once under the round-to-odd
+context; the emitter recognizes that shape.
 
-### How is oddness defined, and where?
+### Testing: what Lean covers and what it does not
 
-Only on representable values?  Through the significand (`x / ulp(x)`), the
-last digit, or ties-to-even (`RNE` sends the midpoint of a value and its
-neighbor to the even one)?
+Lean proves that the *model* -- nearest-even rounding into `F`, then
+`nextUp`/`nextDown` -- equals round-to-odd under each theorem's
+hypotheses.  Tests cover the gaps between that model and what runs:
 
-### Can the output compile?
+| gap | caught by |
+|---|---|
+| the predicate states the Lean hypotheses (`expmin` vs `emin`, `K`, asymmetric bounds) | Python model, exhaustive at small precision, plus boundary cases (Phase 1) |
+| the C++ is mpfx's algorithm; its bit-level finalize is `nextUp`/`nextDown` (`h = ±0` with `l ≠ 0` is not) | C++ helpers against the model at native precision (Phase 2) |
+| the machine does nearest-even in `F`: no FMA contraction, no extended precision | helpers written with no bare `a * b + c`; `FLT_EVAL_METHOD == 0` asserted; a contraction-flag test (Phase 2) |
+| the wiring: dispatch, declines, `SplitRound` composition | compiled programs against the interpreter, bit for bit (Phases 3-5) |
 
-`h ± step` must stay in `F`'s storage.  Format inference alone cannot see
-that the step is `h`'s own; the digit bound has to relate them.  What rule
-does each candidate need?
+The model (Phase 1) implements `round_finalize` with `next_up`/`next_down` and parity
+as Lean does, not with mpfx's bit trick, so comparing the C++ with it tests
+the trick.
 
-### What does `round_finalize` cost?
+## Phases
 
-About six operations against mpfx's two bit operations.  Acceptable, or
-does a backend need to recognize the pattern?
+### Phase 1 - Conditions and the Python model
 
-### Does FPy's round-to-odd overflow match mpfx's?
+- New `fpy2/analysis/format_infer/eft.py`, beside `double_round.py` (both
+  are rules stated on `AbstractFormat`): `EftOp` (`ADD`, `SUB`, `MUL`,
+  `DIV`, `SQRT`, `FMA`, `ADD3`) and `eft_ok(op, ctx, formats) -> bool`, the
+  conditions above for an RTO context `ctx` and the operands' formats.
+- New test support `tests/unit/analysis/eft_oracle.py` (as `digit_bound_oracle.py`): `eft_round(op, ctx,
+  *xs) -> Float`, mpfx's algorithm over FPy's number library --
+  nearest-even in `ctx`'s format, `two_sum`, `distill3`, ... -- finished by
+  `round_finalize` with `next_up`/`next_down` and parity.  An oracle, not
+  library code: the compiler never runs it.
 
-FPy's `MPBFloatContext` rounds a round-to-odd overflow to infinity; see
-`cleanup-followups.md`, "RTO overflow".  This only matters for
-`addOverflow`.
+The oracle for every later phase, and the only place the predicate's
+translation of the hypotheses is tested: the C++ cannot run at `p = 3`, the
+predicate and algorithm can.
+
+Tests, `tests/unit/analysis/test_eft.py`:
+
+- **soundness**: for small `MPBFloatContext`s (`p = 2..5`, a few
+  `emin`/bounds) and every operand tuple of small operand formats,
+  `eft_ok` accepts ⇒ `eft_round` equals the interpreter's RTO;
+- **must-accept**: each condition at its boundary is admitted and one step
+  past it is declined (`B₁ + B₂ = M` for `+`, division at the least `K`,
+  `√` at the `e₁` bounds, Phase 4's FP8 cases) -- this pins `≤` against
+  `<`, and catches a predicate that is sound only by over-declining;
+- **must-decline**: the edge cases mpfx-lean's TODO records (`h = ±0` with
+  opposite `l`, `fma` with only `|xy| ≤ M`, `add3` at `M`);
+- the decline rate on the soundness sweep, reported, not asserted.
+
+`.venv/bin/python -m pytest -n 8 -q tests/unit/analysis/test_eft.py`
+
+**Done.**  Diverged from the plan:
+
+- `eft_ok(op, ctx, *formats)` dispatches to one rule function per
+  operation with its own parameters, so `EftOp` carries no arity.
+- The oracle returns NaN where an intermediate is not finite: the C++ is
+  undefined there (a debug assertion), and returning `h` made the `fma`
+  overflow case from mpfx-lean's TODO look right.
+- Known failures: the `fma` and `add3` cases from the TODO, and a product
+  below `F`'s last digit (its error rounds to zero).  The TODO's
+  `h = ±0` with `l` of the opposite sign is a fault of the C++ bit
+  manipulation, which the oracle does not model; Phase 2 covers it.
+- Boundary cases put one condition at its edge with the others slack:
+  `div` and `sqrt` first had cases where a second condition also failed,
+  which hid an off-by-one.  Two cases check that operands outside `F`
+  decline.  Twelve planted mistakes (comparisons, off-by-ones, the
+  exponent, dropped conditions, dropped containment) each fail the suite.
+- Soundness: binary operations exhaustive for `p = 2..4`, sampled at
+  `p = 5`; `sqrt` exhaustive; `fma`, `add3` sampled.  About 14 s.  The
+  decline report shows `div` and `sqrt` declining most at these formats,
+  their conditions keeping values far from the subnormals.
+
+### Phase 2 - C++ helpers
+
+`CPP_HELPERS` (`fpy2/backend/cpp/utils.py`, emitted by `CppCompiler.helpers`)
+gains the error-free helpers for `float` and `double`, ported from mpfx's
+`engine_eft.hpp`: `two_sum`, `fast_two_sum`, `two_prod`, `two_div`,
+`two_sqrt`, `eft_fma`, `distill3`, `round_finalize`, and one entry point per
+operation with its non-finite fallback.  C++11 (the infra compiles
+`-std=c++11`): bit casts through `std::memcpy`; products and their errors
+only through `std::fma`, so contraction has nothing to fuse;
+`static_assert(FLT_EVAL_METHOD == 0)`.
+
+Separate because the helpers can be checked against the model before
+anything calls them.
+
+Tests, `tests/unit/backend/cpp/test_eft_helpers.py`: a driver calling the
+helpers directly, compiled and run, against `eft_round` at FP32 and FP64 on
+edge tables (subnormal boundary, `max`, binade boundaries, ties,
+cancellation to zero with nonzero error, signed zeros, specials) and random
+operands meeting `eft_ok`; the same build under `-O2 -ffp-contract=fast`
+gives the same bits.
+
+`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_eft_helpers.py`
+
+### Phase 3 - Dispatch under round-to-odd contexts
+
+The op table gains FP32/FP64 RTO signatures for `Add`, `Sub`, `Mul`, `Div`,
+`Sqrt`, `Fma`, calling the Phase 2 entry points.  `CppOp` gains an
+admission predicate, which the emitter's `_dispatch` checks with the
+operands' formats (`format_info.by_expr`) through `eft_ok`; not admitted
+falls through to today's refusal.  `UnfoldTarget` gains the same check
+(`admits`), so `unfold_round._classify` does not report an admitted RTO
+operation as a site -- otherwise `DOUBLE_ROUND` would split it again
+(RTO over RTO is admissible).  `is_native_ctx` stays false for RTO: a cast
+into RTO storage is not its rounding.
+
+Tests: emission tests in `tests/unit/backend/cpp/test_emit_rto.py`;
+programs under `IEEEContext(11, 64, RTO)` compiled and run against the
+interpreter, bit for bit, on Phase 2's edge tables; declined sites keep the
+refusal text.
+
+`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_emit_rto.py tests/unit/backend/cpp/test_op_table.py`
+
+### Phase 4 - Round-to-odd intermediates for `DOUBLE_ROUND`
+
+The cpp `_target` (`fpy2/backend/cpp/unfold_round.py`) offers FP32 and FP64
+RTO as intermediates after the RNE ones -- RNE first, since for nearest
+targets it needs no error-free transformation at all; `_split_arith` skips a candidate
+that `admits` refuses at the site, so `SplitRound` is never handed an
+intermediate the emitter would then refuse.
+
+Separate because it changes what `DOUBLE_ROUND` compiles for existing
+programs.
+
+Tests: the Context table's rows, each now compiled and bit-exact --
+`test_lowered_roundtrip`-style, exhaustive over FP8 operands (E4M3, E5M2;
+`div` and binary arithmetic pairwise, `sqrt` unary) under RTZ, RAZ and
+saturating targets, through an FP32 RTO intermediate (`fma` over sampled
+triples: all 256³ is about 16M runs); directed arithmetic
+with `enable_fenv=False`; RNE targets still take an RNE intermediate.
+
+`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_lowered_roundtrip.py tests/unit/backend/cpp/test_eft_double_round.py`
+
+### Phase 5 - `add3`
+
+The emitter recognizes `round(x + y + z)` under an RTO native context, the
+additions under `REAL`, admitted by `eft_ok(ADD3, ...)`, and calls the
+`add3` entry point.
+
+Separate because pattern recognition is its own risk, and nothing else
+depends on it.
+
+Tests: emission and declines; compiled against the interpreter on edge
+tables, including cancellation and the `add3`-at-`M` case declined.
+
+`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_emit_rto.py`
+
+### After the last phase
+
+- `docs/todos/backend-cpp.md`, "No round-to-odd level": round-to-odd at
+  native precision, the operations, and that the rest still refuses.
+- The C++ backend's user-facing notes on compiler flags: the emitted code
+  needs IEEE nearest-even in `float`/`double` (no `-ffast-math`, no
+  flush-to-zero).
+- Full suites and lint:
+
+  ```
+  .venv/bin/python -m pytest -n 8 tests/unit
+  .venv/bin/python -m tests.infra
+  .venv/bin/python -m tests.infra.backend.cpp
+  PATH=$PWD/.venv/bin:$PATH make lint
+  ```
+
+## Open items
+
+### Does `eft_ok` belong in format inference?
+
+It is a rule on `AbstractFormat`s, like `double_round_ok`, so
+`fpy2/analysis/format_infer/eft.py` groups it with its kind; its only
+caller is the C++ backend.  Provisional: format inference.  Reopen if it
+grows backend-specific inputs (target types, flags).

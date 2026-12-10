@@ -29,6 +29,7 @@ from .double_round import (
     double_round_ok,
     double_round_op_ok,
 )
+from .eft import EftOp, eft_ok
 from .format import AbstractableFormat, AbstractFormat
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     'AbstractFormat',
     'AbstractableFormat',
     'DoubleRoundOp',
+    'EftOp',
     'FormatAnalysis',
     'FormatBound',
     'FormatInfer',
@@ -49,6 +51,7 @@ __all__ = [
     'derive_intermediate',
     'double_round_ok',
     'double_round_op_ok',
+    'eft_ok',
     'exact_binop',
     'exact_exp2',
     'exact_logb',
