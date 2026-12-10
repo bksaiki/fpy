@@ -101,7 +101,8 @@ class EFloatFormat(EncodableFormat):
         )
 
     def __hash__(self) -> int:
-        return hash((self.__class__, self.es, self.nbits, self.enable_inf, self.nan_kind, self.eoffset))
+        # no class: an `IEEEFormat` equals the `EFloatFormat` with its parameters
+        return hash((self.es, self.nbits, self.enable_inf, self.nan_kind, self.eoffset))
 
     @property
     def pmax(self) -> int:
@@ -526,11 +527,11 @@ class EFloatContext(EncodableContext):
         if kwargs:
             raise TypeError(f'Unexpected parameters {kwargs} for EFloatContext')
         return EFloatContext(
-            default_or(es, self._fmt.es),
-            default_or(nbits, self._fmt.nbits),
-            default_or(enable_inf, self._fmt.enable_inf),
-            default_or(nan_kind, self._fmt.nan_kind),
-            default_or(eoffset, self._fmt.eoffset),
+            default_or(es, self.es),
+            default_or(nbits, self.nbits),
+            default_or(enable_inf, self.enable_inf),
+            default_or(nan_kind, self.nan_kind),
+            default_or(eoffset, self.eoffset),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             default_or(num_randbits, self.num_randbits),

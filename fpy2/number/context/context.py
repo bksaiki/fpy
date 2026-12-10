@@ -42,6 +42,11 @@ class Context(ABC):
     but they should just be considered unbounded real numbers
     when in isolation. The characteristics of the rounding operation are
     summarized by this type.
+
+    A context is one rounding function onto its format, `format()`: the
+    format is the set of representable values, and the context adds the
+    rounding parameters that pick the function.  Format parameters read
+    through a context, such as `pmax`, come from its format.
     """
 
     def __enter__(self) -> Self:

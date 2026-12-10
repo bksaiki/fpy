@@ -273,15 +273,20 @@ class TestFormatEquality:
         if a == b:
             assert hash(a) == hash(b)
 
+    def test_ieee_is_the_efloat_with_its_parameters(self):
+        ctx = fp.EFloatContext(8, 32, True, fp.EFloatNanKind.IEEE_754, 0)
+        assert fp.FP32.format() == ctx.format() and ctx.format() == fp.FP32.format()
+        assert hash(fp.FP32.format()) == hash(ctx.format())
+        assert fp.FP32 == ctx and hash(fp.FP32) == hash(ctx) and ctx.is_equiv(fp.FP32)
+
     @pytest.mark.parametrize('ctx,other', [
-        (fp.FP32, fp.EFloatContext(8, 32, True, fp.EFloatNanKind.IEEE_754, 0)),
         (fp.FixedContext(True, -8, 16), fp.MPBFixedContext(-9, fp.RealFloat(exp=-8, c=(1 << 15) - 1),
                                                            neg_maxval=fp.RealFloat(s=True, exp=-8, c=1 << 15),
                                                            enable_neg_zero=False)),
         (fp.SMFixedContext(0, 8), fp.MPBFixedContext(-1, fp.RealFloat.from_int(127))),
-    ], ids=['ieee', 'fixed', 'sm_fixed'])
+    ], ids=['fixed', 'sm_fixed'])
     def test_another_class_is_another_format(self, ctx: fp.Context, other: fp.Context):
-        """Same values and parameters, different class: not equal, not equivalent."""
+        """Same values, but the subclass adds an encoding: not equal, not equivalent."""
         a, b = ctx.format(), other.format()
         assert a != b and b != a
         assert not ctx.is_equiv(other) and not other.is_equiv(ctx)

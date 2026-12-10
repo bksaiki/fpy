@@ -167,8 +167,8 @@ class SMFixedContext(MPBFixedContext, EncodableContext):
         if kwargs:
             raise TypeError(f'Unexpected keyword arguments: {kwargs}')
         return SMFixedContext(
-            default_or(scale, self._fmt.scale),
-            default_or(nbits, self._fmt.nbits),
+            default_or(scale, self.scale),
+            default_or(nbits, self.nbits),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             default_or(num_randbits, self.num_randbits),

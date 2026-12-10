@@ -314,8 +314,8 @@ class ExpContext(EncodableContext):
             raise TypeError(f'Unexpected parameters {kwargs} for ExpContext')
 
         return ExpContext(
-            default_or(nbits, self._fmt.nbits),
-            default_or(eoffset, self._fmt.eoffset),
+            default_or(nbits, self.nbits),
+            default_or(eoffset, self.eoffset),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             inf_value=default_or(inf_value, self.inf_value),

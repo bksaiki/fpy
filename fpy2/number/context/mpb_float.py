@@ -446,17 +446,17 @@ class MPBFloatContext(SizedContext):
         if kwargs:
             raise TypeError(f'Unexpected keyword arguments: {kwargs}')
         return MPBFloatContext(
-            default_or(pmax, self._fmt.pmax),
-            default_or(emin, self._fmt.emin),
-            default_or(maxval, self._fmt.pos_maxval),
+            default_or(pmax, self.pmax),
+            default_or(emin, self.emin),
+            default_or(maxval, self.pos_maxval),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             default_or(num_randbits, self.num_randbits),
-            neg_maxval=default_or(neg_maxval, self._fmt.neg_maxval),
+            neg_maxval=default_or(neg_maxval, self.neg_maxval),
             rng=default_or(rng, self.rng),
-            enable_nan=default_or(enable_nan, self._fmt.enable_nan),
-            enable_inf=default_or(enable_inf, self._fmt.enable_inf),
-            enable_neg_zero=default_or(enable_neg_zero, self._fmt.enable_neg_zero),
+            enable_nan=default_or(enable_nan, self.enable_nan),
+            enable_inf=default_or(enable_inf, self.enable_inf),
+            enable_neg_zero=default_or(enable_neg_zero, self.enable_neg_zero),
             nan_value=default_or(nan_value, self.nan_value),
             inf_value=default_or(inf_value, self.inf_value)
         )
@@ -517,7 +517,7 @@ class MPBFloatContext(SizedContext):
     def _round_at(self, x: RealFloat | Float, n: int | None, exact: bool) -> Float:
         """
         Like `self.round()` but for only `RealFloat` and `Float` inputs.
-        Only overrides rounding behavior when `n > self._fmt.nmin`.
+        Only overrides rounding behavior when `n > self.nmin`.
         """
         # step 1. handle special values
         if isinstance(x, Float):
