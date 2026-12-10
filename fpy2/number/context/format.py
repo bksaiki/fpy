@@ -283,7 +283,8 @@ class OrdinalFormat(Format):
         `x` is not representable, the gap between its neighbors; past
         `MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_up` does.
+        Raises a `ValueError` where `next_up(x)` or `x` rounded down does
+        not exist.
         """
         xr = self._prepare(x)
         return self._next_up(xr) - self._rounded(xr, self._next_down)
@@ -294,7 +295,8 @@ class OrdinalFormat(Format):
         `x` is not representable, the gap between its neighbors; past
         `-MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_down` does.
+        Raises a `ValueError` where `next_down(x)` or `x` rounded up does
+        not exist.
         """
         xr = self._prepare(x)
         return self._rounded(xr, self._next_up) - self._next_down(xr)

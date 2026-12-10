@@ -238,18 +238,18 @@ class TestOrdinalContext():
     ))
     def test_ulps(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat], up: bool):
         """`ulp_up` is `next_up(x)` minus `x` rounded down, `ulp_down` is `x`
-        rounded up minus `next_down(x)`, and each raises where that next
-        value does."""
+        rounded up minus `next_down(x)`, and each raises where either value
+        does not exist."""
         ctx, x = ctx_x
         ulp, step, other = (ctx.ulp_up, ctx.next_up, ctx.next_down) if up else \
             (ctx.ulp_down, ctx.next_down, ctx.next_up)
         try:
             y = step(x)
+            rounded = x.as_rational() if _representable(ctx, x) else other(x).as_rational()
         except ValueError:
             with pytest.raises(ValueError):
                 ulp(x)
             return
-        rounded = x.as_rational() if _representable(ctx, x) else other(x).as_rational()
         assert ulp(x).as_rational() == abs(y.as_rational() - rounded)
 
     def test_ulp_edges(self):
@@ -268,7 +268,8 @@ class TestOrdinalContext():
 
 def _representable(ctx: fp.OrdinalContext, x: fp.RealFloat) -> bool:
     """Is *x* representable under *ctx*, or `±infval`?"""
-    return x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None
+    v = fp.Float() if x.is_zero() else fp.Float.from_real(x)
+    return ctx.format()._ordinal(v) is not None
 
 
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:

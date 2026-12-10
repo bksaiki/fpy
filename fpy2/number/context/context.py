@@ -344,7 +344,8 @@ class OrdinalContext(Context):
         `x` is not representable, the gap between its neighbors; past
         `MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_up` does.
+        Raises a `ValueError` where `next_up(x)` or `x` rounded down does
+        not exist.
         """
         return self._bind_representable(self.format().ulp_up(x))
 
@@ -354,7 +355,8 @@ class OrdinalContext(Context):
         `x` is not representable, the gap between its neighbors; past
         `-MAX_VAL`, its binade's spacing.
 
-        Raises a `ValueError` where `next_down` does.
+        Raises a `ValueError` where `next_down(x)` or `x` rounded up does
+        not exist.
         """
         return self._bind_representable(self.format().ulp_down(x))
 
