@@ -20,7 +20,7 @@ from fpy2 import ops
 from fpy2.analysis.format_infer import AbstractableFormat, AbstractFormat, EftOp, eft_ok
 from fpy2.number import RM, Float, MPBFloatContext, RealFloat
 
-from .eft_oracle import eft_round
+from .eft_oracle import eft_round, tight_format
 
 
 def _ctx(p: int, emin: int, maxval: Fraction) -> MPBFloatContext:
@@ -35,15 +35,6 @@ def _ctx_emax(p: int, emax: int = 3, emin: int = -2) -> MPBFloatContext:
 def _values(ctx: MPBFloatContext) -> list[Float]:
     lo, hi = ctx.to_ordinal(ctx.maxval(True)), ctx.to_ordinal(ctx.maxval())
     return [ctx.from_ordinal(i) for i in range(lo, hi + 1)]
-
-
-def _tight(x: Float) -> AbstractFormat:
-    """The tightest format holding *x*: its digits, last digit and magnitude."""
-    if x.is_zero():
-        return AbstractFormat(1, 64, RealFloat())
-    r = abs(x.as_real())
-    tz = (r.c & -r.c).bit_length() - 1
-    return AbstractFormat(r.c.bit_length() - tz, r.exp + tz, r)
 
 
 def _same(a: Float, b: Float) -> bool:
@@ -74,7 +65,7 @@ def _check(op: EftOp, ctx: MPBFloatContext, cases: Sequence[Sequence[Float]]) ->
     for xs in cases:
         want = _REF[op](*xs, ctx=ctx)
         got = eft_round(op, ctx, *xs)
-        if eft_ok(op, ctx, *(_tight(x) for x in xs)):
+        if eft_ok(op, ctx, *(tight_format(x) for x in xs)):
             admitted += 1
             if not _same(got, want):
                 bad.append((xs, got, want))
@@ -216,4 +207,4 @@ def _q(v: Fraction | int) -> Float:
 ], ids=['fma-overflow', 'add3-at-M', 'mul-underflow'])
 def test_known_failure(op: EftOp, ctx: MPBFloatContext, xs: tuple[Float, ...]):
     assert not _same(eft_round(op, ctx, *xs), _REF[op](*xs, ctx=ctx))
-    assert not eft_ok(op, ctx, *(_tight(x) for x in xs))
+    assert not eft_ok(op, ctx, *(tight_format(x) for x in xs))

@@ -117,8 +117,8 @@ hypotheses.  Tests cover the gaps between that model and what runs:
 | gap | caught by |
 |---|---|
 | the predicate states the Lean hypotheses (`expmin` vs `emin`, `K`, asymmetric bounds) | Python model, exhaustive at small precision, plus boundary cases (Phase 1) |
-| the C++ is mpfx's algorithm; its bit-level finalize is `nextUp`/`nextDown` (`h = ±0` with `l ≠ 0` is not) | C++ helpers against the model at native precision (Phase 2) |
-| the machine does nearest-even in `F`: no FMA contraction, no extended precision | helpers written with no bare `a * b + c`; `FLT_EVAL_METHOD == 0` asserted; a contraction-flag test (Phase 2) |
+| the C++ is mpfx's algorithm; its bit-level finalize is `nextUp`/`nextDown` (`h = ±0` with `l ≠ 0` is not) | the inline code against the model at native precision (Phase 2), and review against `engine_eft.hpp` for states native tests cannot reach |
+| the machine does nearest-even in `F`: no FMA contraction, no extended precision | inline code with no bare `a * b + c`; `FLT_EVAL_METHOD == 0` asserted; a contraction-flag test (Phase 2) |
 | the wiring: dispatch, declines, `SplitRound` composition | compiled programs against the interpreter, bit for bit (Phases 3-5) |
 
 The model (Phase 1) implements `round_finalize` with `next_up`/`next_down` and parity
@@ -179,36 +179,55 @@ Tests, `tests/unit/analysis/test_eft.py`:
   decline report shows `div` and `sqrt` declining most at these formats,
   their conditions keeping values far from the subnormals.
 
-### Phase 2 - C++ helpers
+### Phase 2 - Inline C++
 
-`CPP_HELPERS` (`fpy2/backend/cpp/utils.py`, emitted by `CppCompiler.helpers`)
-gains the error-free helpers for `float` and `double`, ported from mpfx's
-`engine_eft.hpp`: `two_sum`, `fast_two_sum`, `two_prod`, `two_div`,
-`two_sqrt`, `eft_fma`, `distill3`, `round_finalize`, and one entry point per
-operation with its non-finite fallback.  C++11 (the infra compiles
-`-std=c++11`): bit casts through `std::memcpy`; products and their errors
-only through `std::fma`, so contraction has nothing to fuse;
-`static_assert(FLT_EVAL_METHOD == 0)`.
+New `fpy2/backend/cpp/rto.py`: `emit_rto(op, ty, args, out, fresh)` writes
+mpfx's sequence for one operation as statements at the use site, into
+fresh temporaries, and returns the name holding the result -- the emitter's
+way of placing statements before an expression (`writer.add_line`,
+`_fresh_temp`).  No shared helpers, so the backend keeps "no runtime".
+C++11 (the infra compiles `-std=c++11`): bit casts through `std::memcpy`;
+products and their errors only through `std::fma`, so contraction has
+nothing to fuse; `static_assert(FLT_EVAL_METHOD == 0)` at each site.
+`CPP_HEADERS` gains `<cfloat>` and `<cstring>`.
 
-Separate because the helpers can be checked against the model before
-anything calls them.
+Separate because the generated code can be checked against the model
+before the emitter calls it.
 
-Tests, `tests/unit/backend/cpp/test_eft_helpers.py`: a driver calling the
-helpers directly, compiled and run, against `eft_round` at FP32 and FP64 on
-edge tables (subnormal boundary, `max`, binade boundaries, ties,
-cancellation to zero with nonzero error, signed zeros, specials) and random
-operands meeting `eft_ok`; the same build under `-O2 -ffp-contract=fast`
-gives the same bits.
+Tests, `tests/unit/backend/cpp/test_rto.py`: one C++ function per operation
+and type whose body is `emit_rto`'s code, compiled with `-Wall -Wextra
+-Werror` and run against `eft_round` at FP32 and FP64 on edge tables
+(subnormal boundary, `max`, binade boundaries, ties, signed zeros,
+specials) and random and spread operands meeting `eft_ok`; the same build
+under `-ffp-contract=fast` gives the same bits.
 
-`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_eft_helpers.py`
+`.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_rto.py`
+
+**Done.**  Diverged from the plan:
+
+- Inline code rather than `CPP_HELPERS` entry points, per review: the
+  backend's documented design is that emitted code depends on nothing of
+  ours beyond the standard library.
+- Six planted transcription slips: five fail the tests (one as a build
+  error under `-Werror`).  The sixth -- the sign of `e1` in `add3`'s last
+  `two_sum` -- changes an admitted result in 9 of 16,000 cases at `p = 3`,
+  3 at `p = 4`, 1 at `p = 5`, and in none of thousands of FP64 cases from
+  any generator tried: native-precision tests cannot reach it.  Lines like
+  it are checked by review against `engine_eft.hpp`, so `rto.py` stays a
+  literal transcription (a shortcut computing that `two_sum`'s first output
+  alone was reverted, and its unused second output is discarded with
+  `static_cast<void>`).
+- Operands spread across up to two significands' width reach `add3`'s
+  second-pass errors (both nonzero about half the time at FP64; clustered
+  operands never do).
 
 ### Phase 3 - Dispatch under round-to-odd contexts
 
-The op table gains FP32/FP64 RTO signatures for `Add`, `Sub`, `Mul`, `Div`,
-`Sqrt`, `Fma`, calling the Phase 2 entry points.  `CppOp` gains an
-admission predicate, which the emitter's `_dispatch` checks with the
-operands' formats (`format_info.by_expr`) through `eft_ok`; not admitted
-falls through to today's refusal.  `UnfoldTarget` gains the same check
+Under an FP32/FP64 RTO active context, the emitter's `_dispatch` emits
+`Add`, `Sub`, `Mul`, `Div`, `Sqrt`, `Fma` through `emit_rto` where
+`eft_ok` admits the operands' formats (`format_info.by_expr`); not
+admitted falls through to today's refusal.  The op table does not change:
+its signatures name a single call, and this is a sequence of statements.  `UnfoldTarget` gains the same check
 (`admits`), so `unfold_round._classify` does not report an admitted RTO
 operation as a site -- otherwise `DOUBLE_ROUND` would split it again
 (RTO over RTO is admissible).  `is_native_ctx` stays false for RTO: a cast
@@ -244,8 +263,8 @@ with `enable_fenv=False`; RNE targets still take an RNE intermediate.
 ### Phase 5 - `add3`
 
 The emitter recognizes `round(x + y + z)` under an RTO native context, the
-additions under `REAL`, admitted by `eft_ok(ADD3, ...)`, and calls the
-`add3` entry point.
+additions under `REAL`, admitted by `eft_ok(ADD3, ...)`, and emits
+`emit_rto(ADD3, ...)`.
 
 Separate because pattern recognition is its own risk, and nothing else
 depends on it.

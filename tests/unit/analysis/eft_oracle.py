@@ -14,10 +14,20 @@ from fractions import Fraction
 
 import fpy2 as fp
 from fpy2 import ops
-from fpy2.analysis.format_infer import EftOp
-from fpy2.number import RM, Float, OrdinalContext
+from fpy2.analysis.format_infer import AbstractFormat, EftOp
+from fpy2.number import RM, Float, OrdinalContext, RealFloat
 
-__all__ = ['eft_round']
+__all__ = ['eft_round', 'tight_format']
+
+
+def tight_format(x: Float) -> AbstractFormat:
+    """The tightest format holding *x*: its digits, last digit and magnitude,
+    where `eft_ok` is most permissive."""
+    if x.is_zero():
+        return AbstractFormat(1, 64, RealFloat())
+    r = abs(x.as_real())
+    tz = (r.c & -r.c).bit_length() - 1
+    return AbstractFormat(r.c.bit_length() - tz, r.exp + tz, r)
 
 
 def _float(v: Float | Fraction) -> Float:
