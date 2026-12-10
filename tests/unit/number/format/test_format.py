@@ -266,6 +266,26 @@ class TestFormatEquality:
         assert fmt1 == fmt2
         assert hash(fmt1) == hash(fmt2)
 
+    @given(common_contexts(), common_contexts())
+    def test_eq_is_symmetric_and_equal_formats_hash_alike(self, x: fp.Context, y: fp.Context):
+        a, b = x.format(), y.format()
+        assert (a == b) == (b == a)
+        if a == b:
+            assert hash(a) == hash(b)
+
+    @pytest.mark.parametrize('ctx,other', [
+        (fp.FP32, fp.EFloatContext(8, 32, True, fp.EFloatNanKind.IEEE_754, 0)),
+        (fp.FixedContext(True, -8, 16), fp.MPBFixedContext(-9, fp.RealFloat(exp=-8, c=(1 << 15) - 1),
+                                                           neg_maxval=fp.RealFloat(s=True, exp=-8, c=1 << 15),
+                                                           enable_neg_zero=False)),
+        (fp.SMFixedContext(0, 8), fp.MPBFixedContext(-1, fp.RealFloat.from_int(127))),
+    ], ids=['ieee', 'fixed', 'sm_fixed'])
+    def test_another_class_is_another_format(self, ctx: fp.Context, other: fp.Context):
+        """Same values and parameters, different class: not equal, not equivalent."""
+        a, b = ctx.format(), other.format()
+        assert a != b and b != a
+        assert not ctx.is_equiv(other) and not other.is_equiv(ctx)
+
 
 ###########################################################
 # Tests: enable_nan / enable_inf on the float formats

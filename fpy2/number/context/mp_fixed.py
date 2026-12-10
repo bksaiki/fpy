@@ -145,7 +145,6 @@ class MPFixedFormat(OrdinalFormat):
         return Float(s=s, c=1, exp=self.expmin)
 
 
-@default_repr
 class MPFixedContext(OrdinalContext):
     """
     Rounding context for mulit-precision fixed-point numbers.
@@ -168,9 +167,6 @@ class MPFixedContext(OrdinalContext):
     value can be mapped to the ordinals.
     """
 
-    nmin: int
-    """the first unrepresentable digit"""
-
     rm: RoundingMode
     """rounding mode"""
 
@@ -179,15 +175,6 @@ class MPFixedContext(OrdinalContext):
 
     rng: RNG | None
     """random number generator for stochastic rounding, if applicable"""
-
-    enable_nan: bool
-    """is NaN representable?"""
-
-    enable_inf: bool
-    """is infinity representable?"""
-
-    enable_neg_zero: bool
-    """is `-0.0` representable?"""
 
     nan_value: Float | None
     """
@@ -243,13 +230,9 @@ class MPFixedContext(OrdinalContext):
             if not enable_inf and not fmt.representable_in(inf_value):
                 raise ValueError(f'Rounding Inf to unrepresentable value {inf_value}')
 
-        self.nmin = nmin
         self.rm = rm
         self.num_randbits = num_randbits
         self.rng = rng
-        self.enable_nan = enable_nan
-        self.enable_inf = enable_inf
-        self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
         self._fmt = fmt
@@ -257,35 +240,48 @@ class MPFixedContext(OrdinalContext):
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, MPFixedContext)
-            and self.nmin == other.nmin
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.num_randbits == other.num_randbits
-            and self.enable_nan == other.enable_nan
-            and self.enable_inf == other.enable_inf
-            and self.enable_neg_zero == other.enable_neg_zero
             and same_value(self.nan_value, other.nan_value)
             and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:
-        return hash((
-            self.nmin,
-            self.rm,
-            self.num_randbits,
-            self.enable_nan,
-            self.enable_inf,
-            self.enable_neg_zero,
-            self.nan_value,
-            self.inf_value
-        ))
+        return hash((self._fmt, self.rm, self.num_randbits, self.nan_value, self.inf_value))
+
+    @property
+    def nmin(self) -> int:
+        """the first unrepresentable digit"""
+        return self._fmt.nmin
+
+    @property
+    def enable_nan(self) -> bool:
+        """is NaN representable?"""
+        return self._fmt.enable_nan
+
+    @property
+    def enable_inf(self) -> bool:
+        """is infinity representable?"""
+        return self._fmt.enable_inf
+
+    @property
+    def enable_neg_zero(self) -> bool:
+        """is `-0.0` representable?"""
+        return self._fmt.enable_neg_zero
 
     @property
     def expmin(self) -> int:
-        """
-        The minimum exponent for this context.
-        This is equal to `nmin + 1`.
-        """
-        return self.nmin + 1
+        """Minimum exponent: `nmin + 1`."""
+        return self._fmt.expmin
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(nmin={self.nmin!r}, rm={self.rm!r}, '
+            f'num_randbits={self.num_randbits!r}, enable_nan={self.enable_nan!r}, '
+            f'enable_inf={self.enable_inf!r}, enable_neg_zero={self.enable_neg_zero!r}, '
+            f'nan_value={self.nan_value!r}, inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -303,13 +299,13 @@ class MPFixedContext(OrdinalContext):
         if kwargs:
             raise TypeError(f'Unexpected parameters {kwargs} for MPFixedContext')
         return MPFixedContext(
-            default_or(nmin, self.nmin),
+            default_or(nmin, self._fmt.nmin),
             default_or(rm, self.rm),
             default_or(num_randbits, self.num_randbits),
             rng=default_or(rng, self.rng),
-            enable_nan=default_or(enable_nan, self.enable_nan),
-            enable_inf=default_or(enable_inf, self.enable_inf),
-            enable_neg_zero=default_or(enable_neg_zero, self.enable_neg_zero),
+            enable_nan=default_or(enable_nan, self._fmt.enable_nan),
+            enable_inf=default_or(enable_inf, self._fmt.enable_inf),
+            enable_neg_zero=default_or(enable_neg_zero, self._fmt.enable_neg_zero),
             nan_value=default_or(nan_value, self.nan_value),
             inf_value=default_or(inf_value, self.inf_value)
         )
@@ -353,31 +349,31 @@ class MPFixedContext(OrdinalContext):
         if self.num_randbits is None:
             return None, None
         else:
-            nmin = self.nmin - self.num_randbits
+            nmin = self._fmt.nmin - self.num_randbits
             return None, nmin
 
     def _round_at(self, x: RealFloat | Float, n: int | None, exact: bool) -> Float:
         """
         Like `self.round_at()` but only for `RealFloat` or `Float` instances.
-        If `n < self.nmin`, it will be set to `self.nmin`.
+        If `n < self._fmt.nmin`, it will be set to `self._fmt.nmin`.
         """
         if n is None:
-            n = self.nmin
+            n = self._fmt.nmin
         else:
-            n = max(n, self.nmin)
+            n = max(n, self._fmt.nmin)
 
         # step 1. handle special values
         match x:
             case Float():
                 if x.isnan:
-                    if self.enable_nan:
+                    if self._fmt.enable_nan:
                         return Float(s=x.s, isnan=True, ctx=self)
                     elif self.nan_value is None:
                         raise ValueError('Cannot round NaN under this context')
                     else:
                         return Float(x=self.nan_value, ctx=self)
                 elif x.isinf:
-                    if self.enable_inf:
+                    if self._fmt.enable_inf:
                         return Float(s=x.s, isinf=True, ctx=self)
                     elif self.inf_value is None:
                         raise ValueError('Cannot round infinity under this context')
@@ -393,11 +389,11 @@ class MPFixedContext(OrdinalContext):
         # step 2. shortcut for exact zero values
         # the sign is preserved when this context has a negative zero
         if xr.is_zero():
-            return Float(s=zero_sign(xr, self.enable_neg_zero), ctx=self)
+            return Float(s=zero_sign(xr, self._fmt.enable_neg_zero), ctx=self)
 
         # step 3. round value based on rounding parameters
         xr = xr.round(min_n=n, rm=self.rm, num_randbits=self.num_randbits, rng=self.rng, exact=exact)
 
         # step 4. wrap the value in a Float
-        return Float(x=xr, s=zero_sign(xr, self.enable_neg_zero), ctx=self)
+        return Float(x=xr, s=zero_sign(xr, self._fmt.enable_neg_zero), ctx=self)
 

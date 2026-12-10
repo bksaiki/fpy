@@ -394,9 +394,7 @@ class SizedContext(OrdinalContext):
         The normalized exponent of the maximum representable value
         under this context.
         """
-        pos_e = self.largest().e
-        neg_e = self.smallest().e
-        return max(pos_e, neg_e)
+        return self.format().emax
 
     @abstractmethod
     def format(self) -> SizedFormat:

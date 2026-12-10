@@ -251,8 +251,8 @@ class TestSimplifyContextFold:
     def test_the_default_keeps_a_context_writable_in_fpy(self):
         """Why it is the default: a folded context prints as the `Context`
         object's `repr`, which is not FPy source for anything but the named
-        formats -- `MPBFixedContext` comes back as a keyword-argument dump, so
-        the folded output no longer re-parses."""
+        formats -- `MPBFixedContext` comes back unqualified, with `RealFloat`
+        reprs as arguments, so the folded output no longer re-parses."""
         @fp.fpy(ctx=fp.REAL)
         def f(x: fp.Real) -> fp.Real:
             with fp.MPBFixedContext(-1, 128, overflow=fp.OverflowMode.ASSERT):
@@ -261,7 +261,8 @@ class TestSimplifyContextFold:
 
         assert 'fp.MPBFixedContext(-1, 128' in simplify(f).format()
         folded = simplify(f, enable_const_fold_context=True).format()
-        assert 'pos_maxval=' in folded and 'fp.MPBFixedContext' not in folded
+        assert 'MPBFixedContext(nmin=-1, maxval=RealFloat(' in folded
+        assert 'fp.MPBFixedContext' not in folded
 
 
 class TestSimplifyOpFold:

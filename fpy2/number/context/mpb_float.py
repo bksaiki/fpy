@@ -240,7 +240,6 @@ class MPBFloatFormat(SizedFormat):
         return self.maxval(s=True)
 
 
-@default_repr
 class MPBFloatContext(SizedContext):
     """
     Rounding context for multi-precision floating-point numbers with
@@ -268,18 +267,6 @@ class MPBFloatContext(SizedContext):
       that would round to infinity is substituted the same way.
     """
 
-    pmax: int
-    """maximum precision"""
-
-    emin: int
-    """minimum (normalized exponent)"""
-
-    pos_maxval: RealFloat
-    """positive maximum value"""
-
-    neg_maxval: RealFloat
-    """negative maximum value"""
-
     rm: RoundingMode
     """rounding mode"""
 
@@ -291,15 +278,6 @@ class MPBFloatContext(SizedContext):
 
     rng: RNG | None
     """random number generator for stochastic rounding, if applicable"""
-
-    enable_nan: bool
-    """is NaN representable?"""
-
-    enable_inf: bool
-    """is infinity representable?"""
-
-    enable_neg_zero: bool
-    """is `-0.0` representable?"""
 
     nan_value: Float | None
     """
@@ -367,56 +345,61 @@ class MPBFloatContext(SizedContext):
                 if not enable_inf and not self._fmt.representable_in(signed):
                     raise ValueError(f'Rounding Inf to unrepresentable value {signed}')
 
-        self.pmax = pmax
-        self.emin = emin
-        self.pos_maxval = self._fmt.pos_maxval
-        self.neg_maxval = self._fmt.neg_maxval
         self.rm = rm
         self.overflow = overflow
         self.num_randbits = num_randbits
         self.rng = rng
-        self.enable_nan = enable_nan
-        self.enable_inf = enable_inf
-        self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
 
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, MPBFloatContext)
-            and self.pmax == other.pmax
-            and self.emin == other.emin
-            and self.pos_maxval == other.pos_maxval
-            and self.neg_maxval == other.neg_maxval
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.overflow == other.overflow
             and self.num_randbits == other.num_randbits
-            and self.enable_nan == other.enable_nan
-            and self.enable_inf == other.enable_inf
-            and self.enable_neg_zero == other.enable_neg_zero
             and same_value(self.nan_value, other.nan_value)
             and same_value(self.inf_value, other.inf_value)
         )
 
     def __hash__(self) -> int:
-        return hash((
-            self.pmax,
-            self.emin,
-            self.pos_maxval,
-            self.neg_maxval,
-            self.rm,
-            self.overflow,
-            self.num_randbits,
-            self.enable_nan,
-            self.enable_inf,
-            self.nan_value,
-            self.inf_value
-        ))
+        return hash((self._fmt, self.rm, self.overflow, self.num_randbits, self.nan_value, self.inf_value))
 
     @property
-    def emax(self) -> int:
-        """Maximum normalized exponent."""
-        return self._fmt.emax
+    def pmax(self) -> int:
+        """maximum precision"""
+        return self._fmt.pmax
+
+    @property
+    def emin(self) -> int:
+        """minimum (normalized exponent)"""
+        return self._fmt.emin
+
+    @property
+    def pos_maxval(self) -> RealFloat:
+        """positive maximum value"""
+        return self._fmt.pos_maxval
+
+    @property
+    def neg_maxval(self) -> RealFloat:
+        """negative maximum value"""
+        return self._fmt.neg_maxval
+
+    @property
+    def enable_nan(self) -> bool:
+        """is NaN representable?"""
+        return self._fmt.enable_nan
+
+    @property
+    def enable_inf(self) -> bool:
+        """is infinity representable?"""
+        return self._fmt.enable_inf
+
+    @property
+    def enable_neg_zero(self) -> bool:
+        """is `-0.0` representable?"""
+        return self._fmt.enable_neg_zero
 
     @property
     def expmax(self) -> int:
@@ -432,6 +415,16 @@ class MPBFloatContext(SizedContext):
     def nmin(self) -> int:
         """First unrepresentable digit for every value in the representation."""
         return self._fmt.nmin
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(pmax={self.pmax!r}, emin={self.emin!r}, '
+            f'maxval={self.pos_maxval!r}, rm={self.rm!r}, overflow={self.overflow!r}, '
+            f'num_randbits={self.num_randbits!r}, neg_maxval={self.neg_maxval!r}, '
+            f'enable_nan={self.enable_nan!r}, enable_inf={self.enable_inf!r}, '
+            f'enable_neg_zero={self.enable_neg_zero!r}, nan_value={self.nan_value!r}, '
+            f'inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -453,17 +446,17 @@ class MPBFloatContext(SizedContext):
         if kwargs:
             raise TypeError(f'Unexpected keyword arguments: {kwargs}')
         return MPBFloatContext(
-            default_or(pmax, self.pmax),
-            default_or(emin, self.emin),
-            default_or(maxval, self.pos_maxval),
+            default_or(pmax, self._fmt.pmax),
+            default_or(emin, self._fmt.emin),
+            default_or(maxval, self._fmt.pos_maxval),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             default_or(num_randbits, self.num_randbits),
-            neg_maxval=default_or(neg_maxval, self.neg_maxval),
+            neg_maxval=default_or(neg_maxval, self._fmt.neg_maxval),
             rng=default_or(rng, self.rng),
-            enable_nan=default_or(enable_nan, self.enable_nan),
-            enable_inf=default_or(enable_inf, self.enable_inf),
-            enable_neg_zero=default_or(enable_neg_zero, self.enable_neg_zero),
+            enable_nan=default_or(enable_nan, self._fmt.enable_nan),
+            enable_inf=default_or(enable_inf, self._fmt.enable_inf),
+            enable_neg_zero=default_or(enable_neg_zero, self._fmt.enable_neg_zero),
             nan_value=default_or(nan_value, self.nan_value),
             inf_value=default_or(inf_value, self.inf_value)
         )
@@ -508,13 +501,13 @@ class MPBFloatContext(SizedContext):
     def round_params(self) -> tuple[int | None, int | None]:
         if self.num_randbits is None:
             return None, None
-        return self.pmax + self.num_randbits, self.nmin - self.num_randbits
+        return self._fmt.pmax + self.num_randbits, self._fmt.nmin - self.num_randbits
 
     def _is_overflowing(self, x: RealFloat) -> bool:
         """Checks if `x` is overflowing."""
         if x.s:
-            return x < self.neg_maxval
-        return x > self.pos_maxval
+            return x < self._fmt.neg_maxval
+        return x > self._fmt.pos_maxval
 
     def _overflow_to_infinity(self, s: bool) -> bool:
         """Should overflows round to infinity (rather than MAX_VAL)?"""
@@ -524,19 +517,19 @@ class MPBFloatContext(SizedContext):
     def _round_at(self, x: RealFloat | Float, n: int | None, exact: bool) -> Float:
         """
         Like `self.round()` but for only `RealFloat` and `Float` inputs.
-        Only overrides rounding behavior when `n > self.nmin`.
+        Only overrides rounding behavior when `n > self._fmt.nmin`.
         """
         # step 1. handle special values
         if isinstance(x, Float):
             if x.isnan:
-                if self.enable_nan:
+                if self._fmt.enable_nan:
                     return Float(isnan=True, ctx=self)
                 elif self.nan_value is None:
                     raise ValueError('Cannot round NaN under this context')
                 else:
                     return Float(x=self.nan_value, ctx=self)
             elif x.isinf:
-                if self.enable_inf:
+                if self._fmt.enable_inf:
                     return Float(s=x.s, isinf=True, ctx=self)
                 elif self.inf_value is None:
                     raise ValueError('Cannot round infinity under this context')
@@ -547,14 +540,14 @@ class MPBFloatContext(SizedContext):
 
         # step 2. shortcut for exact zero values (preserve signed zero)
         if x.is_zero():
-            return Float(s=zero_sign(x, self.enable_neg_zero), ctx=self)
+            return Float(s=zero_sign(x, self._fmt.enable_neg_zero), ctx=self)
 
         # step 3. select rounding parameter `n`
-        if n is None or n < self.nmin:
-            n = self.nmin
+        if n is None or n < self._fmt.nmin:
+            n = self._fmt.nmin
 
         # step 4. round value based on rounding parameters
-        rounded = x.round(self.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
+        rounded = x.round(self._fmt.pmax, n, self.rm, self.num_randbits, rng=self.rng, exact=exact)
 
         # step 5. check for overflow
         if self._is_overflowing(rounded):
@@ -564,7 +557,7 @@ class MPBFloatContext(SizedContext):
             match self.overflow:
                 case OverflowMode.OVERFLOW:
                     if self._overflow_to_infinity(rounded.s):
-                        if self.enable_inf:
+                        if self._fmt.enable_inf:
                             result = Float(s=rounded.s, isinf=True, ctx=self)
                         elif self.inf_value is None:
                             raise ValueError('Cannot round to infinity under this context')
@@ -584,7 +577,7 @@ class MPBFloatContext(SizedContext):
             return result
 
         # step 6. return rounded result
-        return Float(x=rounded, s=zero_sign(rounded, self.enable_neg_zero), ctx=self)
+        return Float(x=rounded, s=zero_sign(rounded, self._fmt.enable_neg_zero), ctx=self)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this context."""

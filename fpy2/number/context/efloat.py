@@ -332,7 +332,6 @@ class EFloatFormat(EncodableFormat):
         return Float(s=s, x=self._mpb_fmt._mps_fmt.from_ordinal(ord_bits))
 
 
-@default_repr
 class EFloatContext(EncodableContext):
     """
     Rounding context for the "extended" floating-point format
@@ -345,21 +344,6 @@ class EFloatContext(EncodableContext):
 
     See https://uwplse.org/2025/02/17/Small-Floats.html for details.
     """
-
-    es: int
-    """size of the exponent field"""
-
-    nbits: int
-    """size of the total representation"""
-
-    enable_inf: bool
-    """whether to enable infinities"""
-
-    nan_kind: EFloatNanKind
-    """how NaNs are encoded"""
-
-    eoffset: int
-    """the exponent offset"""
 
     rm: RoundingMode
     """rounding mode"""
@@ -427,11 +411,6 @@ class EFloatContext(EncodableContext):
             if not enable_inf and not self._fmt.representable_in(inf_value):
                 raise ValueError(f'Cannot set Inf value to {inf_value} when it is not representable in this context')
 
-        self.es = es
-        self.nbits = nbits
-        self.enable_inf = enable_inf
-        self.nan_kind = nan_kind
-        self.eoffset = eoffset
         self.rm = rm
         self.overflow = overflow
         self.num_randbits = num_randbits
@@ -449,11 +428,7 @@ class EFloatContext(EncodableContext):
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, EFloatContext)
-            and self.es == other.es
-            and self.nbits == other.nbits
-            and self.enable_inf == other.enable_inf
-            and self.nan_kind == other.nan_kind
-            and self.eoffset == other.eoffset
+            and self._fmt == other._fmt
             and self.rm == other.rm
             and self.overflow == other.overflow
             and self.num_randbits == other.num_randbits
@@ -462,50 +437,76 @@ class EFloatContext(EncodableContext):
         )
 
     def __hash__(self) -> int:
-        return hash((
-            self.es,
-            self.nbits,
-            self.enable_inf,
-            self.nan_kind,
-            self.eoffset,
-            self.rm,
-            self.overflow,
-            self.num_randbits,
-            self.nan_value,
-            self.inf_value
-        ))
+        return hash((self._fmt, self.rm, self.overflow, self.num_randbits, self.nan_value, self.inf_value))
+
+    @property
+    def es(self) -> int:
+        """size of the exponent field"""
+        return self._fmt.es
+
+    @property
+    def nbits(self) -> int:
+        """size of the total representation"""
+        return self._fmt.nbits
+
+    @property
+    def enable_inf(self) -> bool:
+        """whether to enable infinities"""
+        return self._fmt.enable_inf
+
+    @property
+    def nan_kind(self) -> EFloatNanKind:
+        """how NaNs are encoded"""
+        return self._fmt.nan_kind
+
+    @property
+    def eoffset(self) -> int:
+        """the exponent offset"""
+        return self._fmt.eoffset
 
     @property
     def pmax(self) -> int:
+        """Maximum precision."""
         return self._fmt.pmax
 
     @property
-    def emax(self) -> int:
-        return self._fmt.emax
-
-    @property
     def emin(self) -> int:
+        """Minimum normalized exponent."""
         return self._fmt.emin
 
     @property
     def expmax(self) -> int:
+        """Maximum unnormalized exponent."""
         return self._fmt.expmax
 
     @property
     def expmin(self) -> int:
+        """Minimum unnormalized exponent."""
         return self._fmt.expmin
 
     @property
     def nmin(self) -> int:
+        """First unrepresentable digit for every value in the representation."""
         return self._fmt.nmin
 
     @property
     def m(self) -> int:
+        """Size of the significand field."""
         return self._fmt.m
 
     @property
     def ebias(self) -> int:
+        """Exponent bias."""
         return self._fmt.ebias
+
+    def __repr__(self) -> str:
+        return (
+            f'{self.__class__.__name__}(es={self.es!r}, nbits={self.nbits!r}, '
+            f'enable_inf={self.enable_inf!r}, nan_kind={self.nan_kind!r}, '
+            f'eoffset={self.eoffset!r}, rm={self.rm!r}, overflow={self.overflow!r}, '
+            f'num_randbits={self.num_randbits!r}, nan_value={self.nan_value!r}, '
+            f'inf_value={self.inf_value!r})'
+        )
 
     def with_params(
         self, *,
@@ -525,11 +526,11 @@ class EFloatContext(EncodableContext):
         if kwargs:
             raise TypeError(f'Unexpected parameters {kwargs} for EFloatContext')
         return EFloatContext(
-            default_or(es, self.es),
-            default_or(nbits, self.nbits),
-            default_or(enable_inf, self.enable_inf),
-            default_or(nan_kind, self.nan_kind),
-            default_or(eoffset, self.eoffset),
+            default_or(es, self._fmt.es),
+            default_or(nbits, self._fmt.nbits),
+            default_or(enable_inf, self._fmt.enable_inf),
+            default_or(nan_kind, self._fmt.nan_kind),
+            default_or(eoffset, self._fmt.eoffset),
             default_or(rm, self.rm),
             default_or(overflow, self.overflow),
             default_or(num_randbits, self.num_randbits),
@@ -577,19 +578,19 @@ class EFloatContext(EncodableContext):
         return self._mpb_ctx.round_params()
 
     def _fixup(self, x: Float) -> Float:
-        if x.isnan and self.nan_kind == EFloatNanKind.NONE:
+        if x.isnan and self._fmt.nan_kind == EFloatNanKind.NONE:
             if self.nan_value is None:
-                if self.enable_inf:
+                if self._fmt.enable_inf:
                     return Float.inf(s=x.s, ctx=self)._with_flags(x)
                 return self.maxval(s=x.s)._with_flags(x)
             return Float(s=x.s, x=self.nan_value, ctx=self)._with_flags(x)
-        elif x.isinf and not self.enable_inf:
+        elif x.isinf and not self._fmt.enable_inf:
             if self.inf_value is None:
-                if self.nan_kind != EFloatNanKind.NONE:
+                if self._fmt.nan_kind != EFloatNanKind.NONE:
                     return Float.nan(s=x.s, ctx=self)._with_flags(x)
                 return self.maxval(s=x.s)._with_flags(x)
             return Float(s=x.s, x=self.inf_value, ctx=self)._with_flags(x)
-        elif x.is_zero() and x.s and self.nan_kind == EFloatNanKind.NEG_ZERO:
+        elif x.is_zero() and x.s and self._fmt.nan_kind == EFloatNanKind.NEG_ZERO:
             return Float(x=x, s=False, ctx=self)._with_flags(x)
         return x
 
