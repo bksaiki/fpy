@@ -6,8 +6,7 @@ from abc import ABC, abstractmethod
 from fractions import Fraction
 from typing import Any, Self
 
-from ...utils import is_dyadic
-from ..gmputils import mpfr_value
+from ..gmputils import round_prepare
 from ..number import Float, Real, RealFloat
 from ..round import RoundingMode
 from .format import EncodableFormat, Format, OrdinalFormat, SizedFormat
@@ -91,6 +90,11 @@ class Context(ABC):
         """*y*, a value of this context's format, as one of this context."""
         y._ctx = self
         return y
+
+    def _bind_representable(self, y: Float) -> Float:
+        """*y* as a value of this context where it is representable; another,
+        such as `±infval`, stays unbound."""
+        return self._bind(y) if self.format().representable_in(y) else y
 
     def representable_under(self, x: Float | RealFloat) -> bool:
         """
@@ -210,38 +214,11 @@ class Context(ABC):
 
     def _round_prepare(self, x: Real | RealFloat | str) -> RealFloat | Float:
         """
-        Initial step during rounding.
-
-        Converts a value to a `RealFloat` or a `Float` instance that
-        can be rounded under this context.
-
-        The value produced may not be numerically equal to `x`,
-        but the rounded result will be the same as if `x` was rounded directly.
-
-        Values supported:
-        - FPy values: `Float`, `RealFloat`
-        - Python numbers: `int`, `float`, `Fraction`
-        - Python strings: `str`
+        Initial step during rounding: *x* as a `RealFloat` or `Float` that
+        rounds under this context as *x* does (`round_prepare`).
         """
-        match x:
-            case Float() | RealFloat():
-                return x
-            case float():
-                return Float.from_float(x)
-            case int():
-                return RealFloat.from_int(x)
-            case Fraction():
-                if x.is_integer():
-                    return RealFloat.from_int(int(x))
-                elif is_dyadic(x):
-                    return RealFloat.from_rational(x)
-            case _:
-                pass
-
-        # not a special case so we use MPFR as a fallback
-        # round the value using RTO such that we can re-round
         p, n = self.round_params()
-        return mpfr_value(x, prec=p, n=n)
+        return round_prepare(x, p, n)
 
 
 class OrdinalContext(Context):
@@ -257,17 +234,21 @@ class OrdinalContext(Context):
     def format(self) -> OrdinalFormat:
         ...
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
+    def _bind_ordinal(self, y: Float) -> Float:
+        """*y*, a value with an ordinal, as a value of this context unless
+        it is `±infval`."""
+        return y if self.format()._is_infval(y) else self._bind(y)
+
+    def to_ordinal(self, x: Float) -> int:
         """
         Maps a number to an ordinal number.
 
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the context has a maximum value.
+        In a context with a maximum value, `±infval` maps to the ordinal one
+        past `±MAX_VAL`.  Infinities and NaN have no ordinal.
         """
-        return self.format().to_ordinal(x, infval)
+        return self.format().to_ordinal(x)
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
+    def to_fractional_ordinal(self, x: Real | RealFloat | str) -> Fraction:
         """
         Maps a number to a (fractional) ordinal number.
 
@@ -275,24 +256,25 @@ class OrdinalContext(Context):
         have to be representable under this context.
         If `x` is representable, then
         `self.to_ordinal(x) == self.to_fractional_ordinal(x)`.
-        If `x` is not representable, then
-        `self.to_fractional_ordinal(x)` is not an integer;
-        it is up to the context to decide how to interpolate
-        between representable numbers.
+        Otherwise, between its neighbors `y1 < x < y2`, it is
+        `to_ordinal(y1) + (x - y1) / (y2 - y1)`: linear, so increasing.
 
-        Raises a `ValueError` when `x.is_nar()` is `True`.
+        Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
         return self.format().to_fractional_ordinal(x)
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def dist(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Fraction:
         """
-        Maps an ordinal number to a number.
+        `to_fractional_ordinal(x) - to_fractional_ordinal(y)`: positive if
+        `x > y`, negative if `x < y`, zero if equal.
+        """
+        return self.format().dist(x, y)
 
-        When `infval=True`, infinities are mapped to the next (or previous)
-        logical ordinal value after +/-MAX_VAL. This option is only
-        valid when the context has a maximum value.
+    def from_ordinal(self, x: int) -> Float:
         """
-        return self._bind(self.format().from_ordinal(x, infval))
+        Maps an ordinal number to a number: the inverse of `to_ordinal()`.
+        """
+        return self._bind_ordinal(self.format().from_ordinal(x))
 
     def minval(self, s: bool = False) -> Float:
         """
@@ -303,65 +285,97 @@ class OrdinalContext(Context):
         """
         return self._bind(self.format().minval(s))
 
-    def next_towards(self, x: Float, y: Float, allow_inf: bool = False) -> Float:
+    def next_towards(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Float:
         """
-        Returns the next representable value after `x` towards `y`.
+        Returns the next value after `x` towards `y`: `next_up(x)` or
+        `next_down(x)`, and `x` itself if `y == x` and `x` is representable
+        or `±infval`.  `y` may be infinite.
 
-        Raises a `ValueError` if
-        - `x` or `y` is not representable under this context, or
-        - `x` or `y` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == y`
+        Raises a `ValueError` if `x` is not finite, `y` is NaN, `y == x`
+        for an `x` neither representable nor `±infval`, or the next value
+        lies beyond `±infval`.
         """
-        return self._bind(self.format().next_towards(x, y, allow_inf))
+        return self._bind_ordinal(self.format().next_towards(x, y))
 
-    def next_towards_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_below(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next representable value after `x` towards zero.
+        Returns the next value after `x` towards zero: where `x` is not
+        representable, `x` rounded towards zero.  `next_below(±0)` is `±0`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == 0`
+        Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
-        return self._bind(self.format().next_towards_zero(x, allow_inf))
+        return self._bind(self.format().next_below(x))
 
-    def next_away_zero(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_above(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next representable value after `x` away from zero.
+        Returns the next value after `x` away from zero: where `x` is not
+        representable, `x` rounded away from zero.  Past `±MAX_VAL`, it is
+        `±infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == 0`
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_away_zero(x, allow_inf))
+        return self._bind_ordinal(self.format().next_above(x))
 
-    def next_up(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next representable value after `x` towards positive infinity.
+        Returns the next value after `x` towards positive infinity: where `x`
+        is not representable, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == +inf`
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_up(x, allow_inf))
+        return self._bind_ordinal(self.format().next_up(x))
 
-    def next_down(self, x: Float, allow_inf: bool = False) -> Float:
+    def next_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next representable value after `x` towards negative infinity.
+        Returns the next value after `x` towards negative infinity: where `x`
+        is not representable, `x` rounded down.  Past `-MAX_VAL`, it is
+        `-infval`.
 
-        Raises a `ValueError` if
-        - `x` is not representable under this context, or
-        - `x` is `NaN`, or
-        - `x` is infinite and `allow_inf` is `False`
-        - `x == -inf`
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_down(x, allow_inf))
+        return self._bind_ordinal(self.format().next_down(x))
+
+    def ulp_up(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Where
+        `x` is not representable, the gap between its neighbors; past
+        `MAX_VAL`, its binade's spacing.
+
+        Raises a `ValueError` where `next_up` does.
+        """
+        return self._bind_representable(self.format().ulp_up(x))
+
+    def ulp_down(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Where
+        `x` is not representable, the gap between its neighbors; past
+        `-MAX_VAL`, its binade's spacing.
+
+        Raises a `ValueError` where `next_down` does.
+        """
+        return self._bind_representable(self.format().ulp_down(x))
+
+    def ulp_above(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
+        `ulp_down(x)` for a negative one.  `ulp_above(±0)` is the least
+        positive representable value.
+
+        Raises a `ValueError` where `next_above` does.
+        """
+        return self._bind_representable(self.format().ulp_above(x))
+
+    def ulp_below(self, x: Real | RealFloat | str) -> Float:
+        """
+        Returns the gap toward zero: `ulp_down(x)` for a positive `x` and
+        `ulp_up(x)` for a negative one.
+
+        Raises a `ValueError` for a zero, and where `next_below` does.
+        """
+        return self._bind_representable(self.format().ulp_below(x))
 
 
 class SizedContext(OrdinalContext):
@@ -401,7 +415,7 @@ class SizedContext(OrdinalContext):
         Returns the (signed) value that is the "next" value after
         the maximum representable value under this context.
         """
-        return self._bind(self.format().infval(s))
+        return self._bind_representable(self.format().infval(s))
 
     def largest(self) -> Float:
         """

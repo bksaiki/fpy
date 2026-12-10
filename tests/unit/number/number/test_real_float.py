@@ -124,10 +124,10 @@ class TestRealFloatReprMethods():
         st.one_of(st.integers(1, 64), st.none()),
         st.one_of(st.integers(-512, 512), st.none())
     )
-    def test_next_away_zero(self, x: fp.RealFloat, p: int | None, n: int | None):
+    def test_next_above(self, x: fp.RealFloat, p: int | None, n: int | None):
         assume(n is None or x.exp > n)
         assume(p is None or x.p <= p)
-        y = x.next_away_zero(p=p, n=n)
+        y = x.next_above(p=p, n=n)
         assert isinstance(y, fp.RealFloat)
         assert y != 0, f'x={x}, p={p}, n={n}, y={y}'
         assert abs(y) > abs(x), f'x={x}, p={p}, n={n}, y={y}'
@@ -141,17 +141,31 @@ class TestRealFloatReprMethods():
         st.one_of(st.integers(1, 64), st.none()),
         st.one_of(st.integers(-512, 512), st.none())
     )
-    def test_next_towards_zero(self, x: fp.RealFloat, p: int | None, n: int | None):
+    def test_next_below(self, x: fp.RealFloat, p: int | None, n: int | None):
         assume(n is None or x.exp > n)
         assume(p is None or x.p <= p)
         assume(x != 0)
-        y = x.next_towards_zero(p=p, n=n)
+        y = x.next_below(p=p, n=n)
         assert isinstance(y, fp.RealFloat)
         assert abs(y) < abs(x), f'x={x}, p={p}, n={n}, y={y}'
         if p is not None:
             assert y.p <= p, f'x={x}, p={p}, n={n}, y={y}'
         if n is not None:
             assert y.exp > n, f'x={x}, p={p}, n={n}, y={y}'
+
+    @given(
+        st.integers(min_value=1, max_value=8),
+        st.integers(min_value=-20, max_value=20),
+        real_floats(prec_max=16, exp_min=-30, exp_max=30),
+    )
+    def test_next_up_and_down(self, p: int, n: int, x: fp.RealFloat):
+        """With at most `p` digits above position `n`: `next_down(x) < x <
+        next_up(x)`; where `x` is not representable they are `x` rounded down
+        and up, and adjacent."""
+        below, above = x.next_down(p, n), x.next_up(p, n)
+        assert below < x < above
+        on = x == x.round(p, n, fp.RM.RTZ)
+        assert below.next_up(p, n) == (x if on else above)
 
     @given(
         real_floats(prec_max=128, exp_min=-512, exp_max=512),

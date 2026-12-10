@@ -45,6 +45,8 @@ class IEEEContext(EFloatContext):
     a more general definition of IEEE 754-like floating-point numbers.
     """
 
+    _fmt: IEEEFormat
+
     def __init__(
         self,
         es: int,
@@ -56,6 +58,7 @@ class IEEEContext(EFloatContext):
         rng: RNG | None = None
     ) -> None:
         super().__init__(es, nbits, True, EFloatNanKind.IEEE_754, 0, rm, overflow, num_randbits, rng=rng)
+        self._fmt = IEEEFormat(es, nbits)
 
     def __repr__(self) -> str:
         return self.__class__.__name__ + f'(es={self.es}, nbits={self.nbits}, rm={self.rm!r}, overflow={self.overflow!r}, num_randbits={self.num_randbits!r})'
@@ -82,7 +85,7 @@ class IEEEContext(EFloatContext):
         )
 
     def format(self) -> IEEEFormat:
-        return IEEEFormat(self.es, self.nbits)
+        return self._fmt
 
     @classmethod
     def from_format(

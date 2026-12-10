@@ -679,21 +679,21 @@ class AbstractFormat:
         An unbounded side is left alone.
         """
         return self.replace(
-            pos_bound=self._next_away(self.pos_bound),
-            neg_bound=self._next_away(self.neg_bound),
+            pos_bound=self._next_above(self.pos_bound),
+            neg_bound=self._next_above(self.neg_bound),
         )
 
-    def _next_away(self, b: RealFloat | float) -> RealFloat | float:
-        """One step outward from *b* in this format's grid.
+    def _next_above(self, b: RealFloat | float) -> RealFloat | float:
+        """The next representable value away from zero after *b*.
 
         `RealFloat`'s `n` is the first *unrepresentable* digit, one below the
-        minimum representable exponent, so `exp - 1` is this format's grid.
+        minimum representable exponent, so `exp - 1` is this format's `n`.
         """
         if not isinstance(b, RealFloat) or b.is_zero():
             return b        # unbounded, or a zero with no direction to step
         p = self.prec if isinstance(self.prec, int) else None
         n = (self.exp - 1) if isinstance(self.exp, int) else None
-        return b.next_away_zero(p, n)
+        return b.next_above(p, n)
 
     def with_prec_offset(self, delta: int) -> 'AbstractFormat':
         """

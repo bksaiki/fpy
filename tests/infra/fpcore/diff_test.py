@@ -77,8 +77,9 @@ def _rand_bits(lo: Fraction | None, hi: Fraction | None, ctx: fp.Context, rng: r
 def _rand_edge(lo: Fraction | None, hi: Fraction | None, ctx: fp.Context, rng: random.Random):
     """an end of `[lo, hi]`, its neighbor outside it, or a special value"""
     a, b = _float_bounds(lo, hi, ctx)
-    below = ctx.from_ordinal(ctx.to_ordinal(a, True) - 1, True)
-    above = ctx.from_ordinal(ctx.to_ordinal(b, True) + 1, True)
+    # rounded, so one past `±MAX_VAL` overflows as the context does
+    below = ctx.round(ctx.next_down(a)) if a.is_finite() else a
+    above = ctx.round(ctx.next_up(b)) if b.is_finite() else b
     specials = [ctx.round(x) for x in (0.0, -0.0, 1.0, -1.0, math.inf, -math.inf, math.nan)]
     return rng.choice([a, b, below, above, ctx.minval(), ctx.minval(True), *specials])
 

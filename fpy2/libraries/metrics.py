@@ -59,8 +59,7 @@ def ordinal_error(x: fp.Float, y: fp.Float, ctx: fp.Context) -> fp.Float:
     Computes the ordinal error between `x` and `y`, i.e., the number of
     floating-point numbers between `x` and `y`.
 
-    This is equivalent to `|int(x) - int(y)|`, where `int` is the
-    conversion from `Float` to `int`.
+    This is the same as `|ctx.dist(x, y)|`.
     """
     if not isinstance(x, fp.Float | Fraction):
         raise TypeError(f'Expected \'Float\', got `{x}`')
@@ -69,12 +68,7 @@ def ordinal_error(x: fp.Float, y: fp.Float, ctx: fp.Context) -> fp.Float:
     if not isinstance(ctx, fp.OrdinalContext):
         raise TypeError(f'Expected \'OrdinalContext\', got {ctx}')
 
-    a = fp._cvt_to_float(x)
-    b = fp._cvt_to_float(y)
-    a_ord = ctx.to_fractional_ordinal(a)
-    b_ord = ctx.to_fractional_ordinal(b)
-
-    err = abs(a_ord - b_ord)
+    err = abs(ctx.dist(fp._cvt_to_float(x), fp._cvt_to_float(y)))
     return fp.Float.from_rational(err)
 
 @fp.fpy

@@ -11,7 +11,8 @@ from fractions import Fraction
 
 import gmpy2 as gmp
 
-from .number import Float, RealFloat
+from ..utils import is_dyadic
+from .number import Float, Real, RealFloat
 
 __all__ = [
     'MPFR_EMAX',
@@ -20,6 +21,7 @@ __all__ = [
     'mpfr_call',
     'mpfr_to_float',
     'mpfr_value',
+    'round_prepare',
 ]
 
 ###########################################################
@@ -155,3 +157,27 @@ def mpfr_value(x: float | Fraction | str, *, prec: int | None = None, n: int | N
     accurately to `prec` digits of precision.
     """
     return mpfr_call(gmp.mpfr, (x,), prec=prec, n=n)
+
+
+def round_prepare(x: Real | RealFloat | str, p: int | None, n: int | None) -> RealFloat | Float:
+    """
+    Converts *x* to a `RealFloat` or `Float` that rounds, to at most *p*
+    digits above position *n* (`None`: no bound), as *x* itself does.
+
+    Exact where *x* is a `Float`, `RealFloat`, `int`, `float` or dyadic
+    `Fraction`; otherwise MPFR's round-to-odd value, which re-rounds
+    correctly.
+    """
+    match x:
+        case Float() | RealFloat():
+            return x
+        case float():
+            return Float.from_float(x)
+        case int():
+            return RealFloat.from_int(x)
+        case Fraction() if x.is_integer():
+            return RealFloat.from_int(int(x))
+        case Fraction() if is_dyadic(x):
+            return RealFloat.from_rational(x)
+        case _:
+            return mpfr_value(x, prec=p, n=n)

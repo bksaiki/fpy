@@ -262,7 +262,7 @@ class _SplitRoundInstance(RoundingRewriter):
         ]
         for bound in (f2.pos_bound, f2.neg_bound):
             if isinstance(bound, RealFloat) and not bound.is_zero():
-                probes.append(bound.next_away_zero())
+                probes.append(bound.next_above())
 
         try:
             for v in probes:

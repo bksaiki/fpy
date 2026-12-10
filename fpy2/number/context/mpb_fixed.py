@@ -3,7 +3,6 @@ This module defines fixed-pont numbers with a maximum value,
 that is, multiprecision and bounded. Hence "MP-B".
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, default_or, default_repr
@@ -52,6 +51,12 @@ class MPBFixedFormat(SizedFormat):
     _neg_maxval_ord: int
     """precomputed ordinal of `self.neg_maxval`"""
 
+    _pos_infval: Float
+    """precomputed `infval()`"""
+
+    _neg_infval: Float
+    """precomputed `infval(s=True)`"""
+
     def __init__(
         self,
         nmin: int,
@@ -94,6 +99,9 @@ class MPBFixedFormat(SizedFormat):
         self._mp_fmt = MPFixedFormat(nmin, enable_nan, enable_inf, enable_neg_zero)
         self._pos_maxval_ord = self._mp_fmt._to_ordinal(pos_maxval)
         self._neg_maxval_ord = self._mp_fmt._to_ordinal(neg_maxval)
+        # one step outward: down from `neg_maxval`, which may be zero
+        self._pos_infval = Float.from_real(pos_maxval.next_up(n=self.nmin))
+        self._neg_infval = Float.from_real(neg_maxval.next_down(n=self.nmin))
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -146,46 +154,23 @@ class MPBFixedFormat(SizedFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mp_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float) or not self.representable_in(x):
-            raise TypeError(f'Expected \'Float\' for x={x}, got {type(x)}')
+    def _ordinal(self, x: Float) -> int | None:
+        # the unbounded format's ordinals, through one past `±MAX_VAL`
+        i = self._mp_fmt._ordinal(x)
+        if i is None or not self._neg_maxval_ord - 1 <= i <= self._pos_maxval_ord + 1:
+            return None
+        return i
 
-        if x.isnan:
-            raise ValueError('Cannot convert NaN to ordinal')
-        elif x.isinf:
-            if not infval:
-                raise ValueError(f'Expected a finite value for x={x} when infval=False')
-            elif x.s:
-                return self._neg_maxval_ord - 1
-            else:
-                return self._pos_maxval_ord + 1
-        else:
-            return self._mp_fmt.to_ordinal(x)
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self._mp_fmt.unbounded_params()
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mp_fmt.to_fractional_ordinal(x)
-
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected \'int\' for x={x}, got {type(x)}')
-
-        if infval and self.enable_inf:
-            pos_maxord = self._pos_maxval_ord + 1
-            neg_maxord = self._neg_maxval_ord - 1
-        else:
-            pos_maxord = self._pos_maxval_ord
-            neg_maxord = self._neg_maxval_ord
-
-        if x > pos_maxord or x < neg_maxord:
-            raise ValueError(f'Expected an \'int\' between {neg_maxord} and {pos_maxord}, got x={x}')
-        elif x > self._pos_maxval_ord:
-            return Float(isinf=True)
-        elif x < self._neg_maxval_ord:
-            return Float(isinf=True, s=True)
-        else:
-            return self._mp_fmt.from_ordinal(x)
+        lo, hi = self._neg_maxval_ord - 1, self._pos_maxval_ord + 1
+        if not lo <= x <= hi:
+            raise ValueError(f'Expected an \'int\' between {lo} and {hi}, got x={x}')
+        return self._mp_fmt.from_ordinal(x)
 
     def minval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
@@ -206,9 +191,7 @@ class MPBFixedFormat(SizedFormat):
     def infval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
-        maxval = self.neg_maxval if s else self.pos_maxval
-        infval = maxval.next_away_zero(n=self.nmin)
-        return Float.from_real(infval)
+        return self._neg_infval if s else self._pos_infval
 
     def largest(self) -> Float:
         return self.maxval(s=False)
@@ -534,7 +517,7 @@ class MPBFixedContext(SizedContext):
                     ord_abs = self._fmt._mp_fmt.to_ordinal(Float(x=xr)) - self._fmt._neg_maxval_ord
                     total_ord = self._fmt._pos_maxval_ord - self._fmt._neg_maxval_ord + 1
                     ord_mod = (ord_abs % total_ord) + self._fmt._neg_maxval_ord
-                    result = self.from_ordinal(ord_mod, infval=False)
+                    result = self.from_ordinal(ord_mod)
                 case OverflowMode.ASSERT:
                     raise OverflowError(f'Rounding {x} under self={self} with n={n} would overflow')
                 case _:

@@ -4,7 +4,6 @@ but no most-significand digit, that is, a fixed-point number with arbitrary prec
 Hence, "MP-F".
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, default_or, default_repr
@@ -121,47 +120,17 @@ class MPFixedFormat(OrdinalFormat):
             c *= -1
         return c
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'Expected representable \'Float\', got x={x}')
-        if infval:
-            raise ValueError('infvalue=True is invalid for formats without maximum value')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not self.representable_in(x):
+            return None
         return self._to_ordinal(x.as_real())
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return None, self.nmin
 
-        if self.representable_in(x):
-            return Fraction(self._to_ordinal(x.as_real()))
-
-        xr = x.as_real()
-        above = xr.round(min_n=self.nmin, rm=RoundingMode.RTP)
-        below = xr.round(min_n=self.nmin, rm=RoundingMode.RTN)
-        below_ord = self._to_ordinal(below)
-
-        delta = above - below
-        if delta.is_zero():
-            # if the distance between representable values is zero,
-            # then the value is exactly representable (this should only happen for
-            # -0 when negative zero is not enabled)
-            return Fraction(below_ord)
-
-        delta_x = xr - below
-        t = delta_x.as_rational() / delta.as_rational()
-        return Fraction(below_ord) + t
-
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
 
         s = x < 0
         uord = abs(x)
@@ -232,6 +201,8 @@ class MPFixedContext(OrdinalContext):
     if not set, then `round()` will raise a `ValueError`.
     """
 
+    _fmt: MPFixedFormat
+
     def __init__(
         self,
         nmin: int,
@@ -281,6 +252,7 @@ class MPFixedContext(OrdinalContext):
         self.enable_neg_zero = enable_neg_zero
         self.nan_value = nan_value
         self.inf_value = inf_value
+        self._fmt = fmt
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -346,9 +318,7 @@ class MPFixedContext(OrdinalContext):
         return self.num_randbits != 0
 
     def format(self) -> MPFixedFormat:
-        return MPFixedFormat(
-            self.nmin, self.enable_nan, self.enable_inf, self.enable_neg_zero,
-        )
+        return self._fmt
 
     @classmethod
     def from_format(

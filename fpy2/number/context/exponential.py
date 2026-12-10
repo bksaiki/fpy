@@ -5,7 +5,6 @@ This module implements exponential numbers, i.e.., numbers equal to
 TODO: stochastic rounding
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr
@@ -50,6 +49,7 @@ class ExpFormat(EncodableFormat):
     _emin: int
     _emax: int
     _mp_fmt: MPFloatFormat
+    _pos_infval: Float
 
     def __init__(self, nbits: int, eoffset: int = 0) -> None:
         if not isinstance(nbits, int):
@@ -62,6 +62,7 @@ class ExpFormat(EncodableFormat):
         self.eoffset = eoffset
         self._emin, self._emax = _exponent_bounds(nbits, eoffset)
         self._mp_fmt = MPFloatFormat(1)
+        self._pos_infval = Float(c=1, exp=self._emax + 1)
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -134,46 +135,22 @@ class ExpFormat(EncodableFormat):
             raise ValueError(f'can only convert a finite value x={x}')
         return x.e + self.ebias
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'not representable under this format: x={x}')
-        if infval:
-            raise ValueError(f'infval={infval} is not supported for ExpFormat')
-        if x.isnan:
-            raise ValueError(f'can only convert a finite value x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not (self.representable_in(x) or x == self.infval()):
+            return None
         return self._to_ordinal(x)
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        # its values are `2 ** e` with `e >= emin`
+        return self.pmax, self.emin - 1
 
-        if self.representable_in(x):
-            return Fraction(self.to_ordinal(x))
-
-        xr = x.as_real()
-        above = xr.round(self.pmax, rm=RoundingMode.RTP)
-        below = xr.round(self.pmax, rm=RoundingMode.RTN)
-        if above == below:
-            return Fraction(self._to_ordinal(above))
-
-        delta_x: RealFloat = xr - below
-        delta: RealFloat = above - below
-        t = delta_x.as_rational() / delta.as_rational()
-
-        below_ord = self._to_ordinal(below)
-        return Fraction(below_ord) + t
-
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an integer, got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError(f'infval={infval} is not supported for ExpFormat')
+        if x == self._to_ordinal(self.maxval()) + 1:
+            return self.infval()
         if x < 0 or x >= bitmask(self.nbits):
-            raise ValueError(f'x={x} must be on [0, {bitmask(self.nbits)})')
+            raise ValueError(f'x={x} must be on [0, {bitmask(self.nbits)}]')
         return self.decode(x)
 
     def minval(self, s: bool = False) -> Float:
@@ -191,9 +168,7 @@ class ExpFormat(EncodableFormat):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
         if s:
             raise ValueError('negative values are not representable')
-        maxval = self.maxval()._real
-        infval = maxval.next_away_zero(p=self.pmax)
-        return Float.from_real(infval)
+        return self._pos_infval
 
     def largest(self) -> Float:
         return self.maxval()

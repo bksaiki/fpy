@@ -4,7 +4,6 @@ but with a subnormalization, that is multi-precision floating-point
 numbers with subnormals. Hence, "MP-S."
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr
@@ -173,42 +172,17 @@ class MPSFloatFormat(OrdinalFormat):
         uord = (eord << (self.pmax - 1)) + mord
         return (-1 if x.s else 1) * uord
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'x={x} is not representable under this format')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        if x.is_nar() or not self.representable_in(x):
+            return None
         return self._to_ordinal(x.as_real())
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        if x.is_nar():
-            raise ValueError(f'Expected a finite value for x={x}')
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self.pmax, self.nmin
 
-        if self.representable_in(x):
-            return Fraction(self._to_ordinal(x.as_real()))
-
-        xr = x.as_real()
-        above = xr.round(self.pmax, self.nmin, rm=RoundingMode.RTP)
-        below = xr.round(self.pmax, self.nmin, rm=RoundingMode.RTN)
-
-        delta_x: RealFloat = xr - below
-        delta: RealFloat = above - below
-        t = delta_x.as_rational() / delta.as_rational()
-
-        below_ord = self._to_ordinal(below)
-        return Fraction(below_ord) + t
-
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-        if infval:
-            raise ValueError('infval=True is invalid for formats without a maximum value')
 
         s = x < 0
         uord = abs(x)

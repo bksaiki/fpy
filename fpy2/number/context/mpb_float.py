@@ -4,7 +4,6 @@ but with subnormalization and a maximum value, that is multi-precision
 and bounded. Hence, "MP-B."
 """
 
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, default_or, default_repr
@@ -47,6 +46,12 @@ class MPBFloatFormat(SizedFormat):
 
     _neg_maxval_ord: int
     """precomputed ordinal of `self.neg_maxval`"""
+
+    _pos_infval: Float
+    """precomputed `infval()`"""
+
+    _neg_infval: Float
+    """precomputed `infval(s=True)`"""
 
     enable_nan: bool
     """whether NaN is representable"""
@@ -102,6 +107,9 @@ class MPBFloatFormat(SizedFormat):
         )
         self._pos_maxval_ord = self._mps_fmt._to_ordinal(pos_maxval)
         self._neg_maxval_ord = self._mps_fmt._to_ordinal(neg_maxval)
+        # one step outward: down from `neg_maxval`, which may be zero
+        self._pos_infval = Float.from_real(pos_maxval.next_up(p=self.pmax, n=self.nmin))
+        self._neg_infval = Float.from_real(neg_maxval.next_down(p=self.pmax, n=self.nmin))
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -172,45 +180,23 @@ class MPBFloatFormat(SizedFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mps_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected a \'Float\', got \'{type(x)}\' for x={x}')
-        if not self.representable_in(x):
-            raise ValueError(f'Expected a representable \'Float\', got x={x}')
+    def _ordinal(self, x: Float) -> int | None:
+        # the unbounded format's ordinals, through one past `±MAX_VAL`
+        i = self._mps_fmt._ordinal(x)
+        if i is None or not self._neg_maxval_ord - 1 <= i <= self._pos_maxval_ord + 1:
+            return None
+        return i
 
-        if x.isnan:
-            raise TypeError(f'Expected a finite value for x={x}')
-        elif x.isinf:
-            if not infval:
-                raise TypeError(f'Expected a finite value for x={x}')
-            elif x.s:
-                return self._neg_maxval_ord - 1
-            else:
-                return self._pos_maxval_ord + 1
-        else:
-            return self._mps_fmt.to_ordinal(x)
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self._mps_fmt.unbounded_params()
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mps_fmt.to_fractional_ordinal(x)
-
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
+    def from_ordinal(self, x: int) -> Float:
         if not isinstance(x, int):
             raise TypeError(f'Expected an \'int\', got \'{type(x)}\' for x={x}')
-
-        # sentinel ordinals map to infinity only when this format has it
-        allow_inf = infval and self.enable_inf
-        if x > self._pos_maxval_ord:
-            if not allow_inf or x > self._pos_maxval_ord + 1:
-                raise ValueError(f'Expected an \'int\' between {self._neg_maxval_ord} and {self._pos_maxval_ord}, got x={x}')
-            return Float(isinf=True)
-        elif x < self._neg_maxval_ord:
-            if not allow_inf or x < self._neg_maxval_ord - 1:
-                raise ValueError(f'Expected an \'int\' between {self._neg_maxval_ord} and {self._pos_maxval_ord}, got x={x}')
-            return Float(s=True, isinf=True)
-        else:
-            return self._mps_fmt.from_ordinal(x)
+        lo, hi = self._neg_maxval_ord - 1, self._pos_maxval_ord + 1
+        if not lo <= x <= hi:
+            raise ValueError(f'Expected an \'int\' between {lo} and {hi}, got x={x}')
+        return self._mps_fmt.from_ordinal(x)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this format, raising for `s=True` where it
@@ -245,9 +231,7 @@ class MPBFloatFormat(SizedFormat):
     def infval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
-        maxval = self.neg_maxval if s else self.pos_maxval
-        infval = maxval.next_away_zero(p=self.pmax, n=self.nmin)
-        return Float.from_real(infval)
+        return self._neg_infval if s else self._pos_infval
 
     def largest(self) -> Float:
         return self.maxval(s=False)

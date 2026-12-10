@@ -1,5 +1,4 @@
 from enum import IntEnum
-from fractions import Fraction
 from typing import Any
 
 from ...utils import DEFAULT, DefaultOr, bitmask, default_or, default_repr, enum_repr
@@ -175,18 +174,17 @@ class EFloatFormat(EncodableFormat):
             raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
         return self._mpb_fmt.normalize(x)
 
-    def to_ordinal(self, x: Float, infval: bool = False) -> int:
-        if not isinstance(x, Float) or not self.representable_in(x):
-            raise TypeError(f'Expected a representable \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mpb_fmt.to_ordinal(x, infval=infval)
+    def _ordinal(self, x: Float) -> int | None:
+        # a value its MPB format represents but this format excludes has none
+        if not self.representable_in(x) and self._mpb_fmt.representable_in(x):
+            return None
+        return self._mpb_fmt._ordinal(x)
 
-    def to_fractional_ordinal(self, x: Float) -> Fraction:
-        if not isinstance(x, Float):
-            raise TypeError(f'Expected \'Float\', got \'{type(x)}\' for x={x}')
-        return self._mpb_fmt.to_fractional_ordinal(x)
+    def unbounded_params(self) -> tuple[int | None, int | None]:
+        return self._mpb_fmt.unbounded_params()
 
-    def from_ordinal(self, x: int, infval: bool = False) -> Float:
-        return self._mpb_fmt.from_ordinal(x, infval=infval)
+    def from_ordinal(self, x: int) -> Float:
+        return self._mpb_fmt.from_ordinal(x)
 
     def zero(self, s: bool = False) -> Float:
         """Returns a signed 0 under this format."""
@@ -708,11 +706,11 @@ def _ext_to_mpb_fmt(
             else:
                 if enable_inf:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
                 else:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
 
         case EFloatNanKind.NEG_ZERO | EFloatNanKind.NONE:
             if p == 1:
@@ -723,7 +721,7 @@ def _ext_to_mpb_fmt(
             else:
                 if enable_inf:
                     maxval = _binade_max(p, emin, emax + 1)
-                    maxval = maxval.next_towards_zero(p=p, n=nmin)
+                    maxval = maxval.next_below(p=p, n=nmin)
                 else:
                     maxval = _binade_max(p, emin, emax + 1)
 

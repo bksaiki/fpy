@@ -53,7 +53,7 @@ Error Metrics
 
    Computes the ordinal error between ``x`` and ``y``, i.e., the number of floating-point numbers between ``x`` and ``y``.
 
-   This is equivalent to ``|int(x) - int(y)|``, where ``int`` is the conversion from ``Float`` to ``int``.
+   This is ``|dist(x, y)|`` under the context.
 
    :param x: First value
    :type x: Float
@@ -62,6 +62,7 @@ Error Metrics
    :return: Number of floating-point numbers between x and y
    :rtype: Fraction
    :raises TypeError: if ``x`` or ``y`` is not a Float or Fraction, or if the context is not an OrdinalContext
+   :raises ValueError: if ``x`` or ``y`` is not finite or lies beyond ``±infval``
 
    **Primitive**: This is an FPy primitive that requires an OrdinalContext.
 
