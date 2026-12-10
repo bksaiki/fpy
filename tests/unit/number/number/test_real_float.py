@@ -154,6 +154,20 @@ class TestRealFloatReprMethods():
             assert y.exp > n, f'x={x}, p={p}, n={n}, y={y}'
 
     @given(
+        st.integers(min_value=1, max_value=8),
+        st.integers(min_value=-20, max_value=20),
+        real_floats(prec_max=16, exp_min=-30, exp_max=30),
+    )
+    def test_next_up_and_down(self, p: int, n: int, x: fp.RealFloat):
+        """With at most `p` digits above position `n`: `next_down(x) < x <
+        next_up(x)`; where `x` is not representable they are `x` rounded down
+        and up, and adjacent."""
+        below, above = x.next_down(p, n), x.next_up(p, n)
+        assert below < x < above
+        on = x == x.round(p, n, fp.RM.RTZ)
+        assert below.next_up(p, n) == (x if on else above)
+
+    @given(
         real_floats(prec_max=128, exp_min=-512, exp_max=512),
         st.one_of(st.integers(1, 64), st.none()),
         st.one_of(st.integers(-512, 512), st.none())
@@ -323,21 +337,3 @@ class TestRealFloatArithmetic():
         expect = Fraction(a) ** b
         actual = fp.RealFloat.from_float(a) ** b
         assert actual == expect
-
-
-class TestRealFloatNext():
-    """Testing `RealFloat.next_*` in a system of `p` digits above `n`."""
-
-    @given(
-        st.integers(min_value=1, max_value=8),
-        st.integers(min_value=-20, max_value=20),
-        real_floats(prec_max=16, exp_min=-30, exp_max=30),
-    )
-    def test_next_up_and_down(self, p: int, n: int, x: fp.RealFloat):
-        """`x` lies strictly between its steps, which are adjacent in the
-        system where `x` is off it: there they are its roundings down and
-        up."""
-        below, above = x.next_down(p, n), x.next_up(p, n)
-        assert below < x < above
-        on = x == x.round(p, n, fp.RM.RTZ)
-        assert below.next_up(p, n) == (x if on else above)

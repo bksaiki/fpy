@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from fractions import Fraction
 
+from ...utils import hexnum_to_fraction
 from ..gmputils import round_prepare
 from ..number import Float, Real, RealFloat
 
@@ -21,6 +22,8 @@ def _exact(x: Real | RealFloat | str) -> Fraction:
     match x:
         case Float() | RealFloat():
             return x.as_rational()
+        case str() if x.strip().lstrip('+-').lower().startswith('0x'):
+            return hexnum_to_fraction(x)
         case _:
             return Fraction(x)
 
@@ -129,24 +132,18 @@ class OrdinalFormat(Format):
 
         Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
-        p, n = self.unbounded_params()
         xr = self._prepare(x)
-        i = self._ordinal(Float() if xr.is_zero() else Float.from_real(xr))
-        if i is not None:
+        lo = self._rounded(xr, self.next_down)
+        i = self.to_ordinal(lo)
+        t = _exact(x) - lo.as_rational()
+        if t == 0:
             return Fraction(i)
-        # between its two steps in the unbounded system, which must be values
-        # of this format or `±infval`
-        below, above = xr.next_down(p, n), xr.next_up(p, n)
-        i = self.to_ordinal(self._value(below))
-        self._value(above)
-        lo, hi = below.as_rational(), above.as_rational()
-        return i + (_exact(x) - lo) / (hi - lo)
+        return i + t / self.ulp_up(xr).as_rational()
 
     def dist(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Fraction:
         """
-        The signed count of steps from `y` to `x`, in units of the gap
-        between neighbors: `to_fractional_ordinal(x) - to_fractional_ordinal(y)`.
-        Positive if `x > y`, negative if `x < y`, zero if equal.
+        `to_fractional_ordinal(x) - to_fractional_ordinal(y)`: positive if
+        `x > y`, negative if `x < y`, zero if equal.
         """
         return self.to_fractional_ordinal(x) - self.to_fractional_ordinal(y)
 
@@ -170,17 +167,17 @@ class OrdinalFormat(Format):
     @abstractmethod
     def unbounded_params(self) -> tuple[int | None, int | None]:
         """
-        The precision `p` and least absolute digit `n` of the unbounded
-        system this format's values are cut from, as `RealFloat.round`
-        takes them (`None`: unbounded).
+        The precision `p` and position `n` that `RealFloat.round` takes to
+        round to this format, ignoring its range: at most `p` digits, all
+        above position `n` (`None`: no limit).
         """
         ...
 
     def _prepare(self, x: Real | RealFloat | str) -> RealFloat:
-        """*x* as a `RealFloat` that steps and rounds in this format's
-        unbounded system as *x* does (`round_prepare`).
+        """*x* as a `RealFloat` with the same representable values on either
+        side (`round_prepare`).
 
-        Raises a `ValueError` if *x* is not finite.
+        Raises a `ValueError` if *x* is not finite or lies beyond `±infval`.
         """
         p, n = self.unbounded_params()
         xr = round_prepare(x, p, n)
@@ -191,44 +188,44 @@ class OrdinalFormat(Format):
         return xr
 
     def _value(self, y: RealFloat) -> Float:
-        """A step *y* as a value of this format, or `±infval`: a `-0` is
-        `+0` where the format has no `-0`.
+        """*y* as a representable value, or `±infval`; a `-0` is `+0` where
+        `-0` is not representable.
 
-        Raises a `ValueError` if it is neither, as past `±infval`.
+        Raises a `ValueError` if it is neither.
         """
         v = Float.from_real(y)
         if v.is_zero() and v.s and not self.representable_in(v):
             v = Float()
         if self._ordinal(v) is None:
-            raise ValueError(f'{v} is neither a value of this format nor `±infval`')
+            raise ValueError(f'{v} is neither representable nor `±infval`')
         return v
 
     def next_towards(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` towards `y`: `next_up(x)` or
-        `next_down(x)`, and `x` itself if `y == x`.  `y` may be infinite.
+        `next_down(x)`, and `x` itself if `y == x` and `x` is representable
+        or `±infval`.  `y` may be infinite.
 
-        Raises a `ValueError` if `x` is not finite, `y` is NaN, or the step
+        Raises a `ValueError` if `x` is not finite, `y` is NaN, `y == x`
+        for an `x` neither representable nor `±infval`, or the next value
         lies beyond `±infval`.
         """
         xr = self._prepare(x)
         if isinstance(y, float):
             y = Float.from_float(y)
-        if isinstance(y, Float) and y.isnan:
-            raise ValueError(f'Expected a non-NaN value, got y={y}')
         if isinstance(y, Float) and y.isinf:
             up = not y.s
         else:
             d = _exact(y) - _exact(x)
             if d == 0:
-                return Float.from_real(xr)
+                return self._value(xr)
             up = d > 0
         return self.next_up(xr) if up else self.next_down(xr)
 
     def next_below(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards zero: off this format, `x`
-        rounded towards zero.  A zero is its own.
+        Returns the next value after `x` towards zero: where `x` is not
+        representable, `x` rounded towards zero.  `next_below(±0)` is `±0`.
 
         Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
@@ -240,42 +237,44 @@ class OrdinalFormat(Format):
 
     def next_above(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` away from zero: off this format,
-        `x` rounded away from zero.  Past `±MAX_VAL`, it is `±infval`.
-
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
+        Returns the next value after `x` away from zero: where `x` is not
+        representable, `x` rounded away from zero.  Past `±MAX_VAL`, it is
         `±infval`.
+
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
         p, n = self.unbounded_params()
         return self._value(self._prepare(x).next_above(p, n))
 
     def next_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards positive infinity: off this
-        format, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
+        Returns the next value after `x` towards positive infinity: where `x`
+        is not representable, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
 
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
-        `±infval`.
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
         p, n = self.unbounded_params()
         return self._value(self._prepare(x).next_up(p, n))
 
     def next_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards negative infinity: off this
-        format, `x` rounded down.  Past `-MAX_VAL`, it is `-infval`.
+        Returns the next value after `x` towards negative infinity: where `x`
+        is not representable, `x` rounded down.  Past `-MAX_VAL`, it is
+        `-infval`.
 
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
-        `±infval`.
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
         p, n = self.unbounded_params()
         return self._value(self._prepare(x).next_down(p, n))
 
     def ulp_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Off
-        this format, the gap between its neighbors; past `MAX_VAL`, its
-        binade's spacing.
+        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Where
+        `x` is not representable, the gap between its neighbors; past
+        `MAX_VAL`, its binade's spacing.
 
         Raises a `ValueError` where `next_up` does.
         """
@@ -284,8 +283,9 @@ class OrdinalFormat(Format):
 
     def ulp_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Off
-        this format, the gap between its neighbors.
+        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Where
+        `x` is not representable, the gap between its neighbors; past
+        `-MAX_VAL`, its binade's spacing.
 
         Raises a `ValueError` where `next_down` does.
         """
@@ -295,7 +295,8 @@ class OrdinalFormat(Format):
     def ulp_above(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
-        `ulp_down(x)` for a negative one.  A zero's is the least value.
+        `ulp_down(x)` for a negative one.  `ulp_above(±0)` is the least
+        positive representable value.
 
         Raises a `ValueError` where `next_above` does.
         """
@@ -307,8 +308,7 @@ class OrdinalFormat(Format):
         Returns the gap toward zero: `ulp_down(x)` for a positive `x` and
         `ulp_up(x)` for a negative one.
 
-        Raises a `ValueError` for a zero, which has no gap toward zero, and
-        where `next_below` does.
+        Raises a `ValueError` for a zero, and where `next_below` does.
         """
         xr = self._prepare(x)
         if xr.is_zero():
@@ -316,8 +316,8 @@ class OrdinalFormat(Format):
         return self.ulp_up(xr) if xr.s else self.ulp_down(xr)
 
     def _rounded(self, xr: RealFloat, step: Callable[[RealFloat], Float]) -> Float:
-        """*xr* itself where it is a value of this format or `±infval`, else
-        its *step*: rounding it down with `next_down`, up with `next_up`."""
+        """*xr* itself where it is representable or `±infval`, else
+        `step(xr)`: rounded down with `next_down`, up with `next_up`."""
         v = Float() if xr.is_zero() else Float.from_real(xr)
         return v if self._ordinal(v) is not None else step(xr)
 
@@ -329,6 +329,12 @@ class SizedFormat(OrdinalFormat):
     These formats may be mapped to ordinal numbers, and they
     have a (positive) minimum and (positive) maximum value.
     """
+
+    def _prepare(self, x: Real | RealFloat | str) -> RealFloat:
+        xr = super()._prepare(x)
+        if not xr.is_zero() and abs(xr) > abs(self.infval(xr.s)):
+            raise ValueError(f'x={x} lies beyond `±infval`')
+        return xr
 
     @property
     def emax(self) -> int:

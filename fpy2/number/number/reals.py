@@ -940,7 +940,7 @@ class RealFloat(numbers.Rational):
     def _extract_and_normalize(self, n: int, p: int | None) -> tuple[int, int, bool]:
         """`self`'s significand and exponent with at most *p* digits above
         *n*, truncated toward zero, and whether that was exact."""
-        # a zero steps by the least quantum, however it is written
+        # a zero is at position `n + 1`, however it is written
         if self._c == 0:
             return 0, n + 1, True
         if self._exp != n + 1 or (p is not None and self.p > p):
@@ -993,10 +993,9 @@ class RealFloat(numbers.Rational):
         Computes the next number away from zero.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value, truncating digits it
-        cannot keep: the next number away from zero is then `self` rounded
-        away from zero.
-        Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
+        accordingly before computing the next value; if `self` has digits it
+        cannot keep, the result is `self` rounded away from zero.
+        Otherwise, the step size is `2 ** self.exp` even when `self.c == 0`.
         """
         if n is None:
             n = self.n
@@ -1007,10 +1006,9 @@ class RealFloat(numbers.Rational):
         Computes the next number towards zero.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value, truncating digits it
-        cannot keep: the next number towards zero is then `self` rounded
-        towards zero.
-        Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
+        accordingly before computing the next value; if `self` has digits it
+        cannot keep, the result is `self` rounded towards zero.
+        Otherwise, the step size is `2 ** self.exp` even when `self.c == 0`.
 
         If `self == 0`, then a ValueError is raised.
         """
@@ -1025,8 +1023,9 @@ class RealFloat(numbers.Rational):
         Computes the next number towards positive infinity.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value.
-        Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
+        accordingly before computing the next value; if `self` has digits it
+        cannot keep, the result is `self` rounded up.
+        Otherwise, the step size is `2 ** self.exp` even when `self.c == 0`.
         """
         if self._c == 0:
             # step away from zero towards positive infinity
@@ -1044,8 +1043,9 @@ class RealFloat(numbers.Rational):
         Computes the next number towards negative infinity.
 
         If `p` or `n` is specified, then `self` is normalized
-        accordingly before computing the next value.
-        Otherwise, the step size if `2 ** self.exp` even when `self.c == 0`.
+        accordingly before computing the next value; if `self` has digits it
+        cannot keep, the result is `self` rounded down.
+        Otherwise, the step size is `2 ** self.exp` even when `self.c == 0`.
         """
         if self._c == 0:
             # step away from zero towards negative infinity

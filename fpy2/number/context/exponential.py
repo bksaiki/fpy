@@ -139,7 +139,7 @@ class ExpFormat(EncodableFormat):
         return self._to_ordinal(x)
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
-        # `n` below the least value: there is nothing below it anyway
+        # its values are `2 ** e` with `e >= emin`
         return self.pmax, self.emin - 1
 
     def from_ordinal(self, x: int) -> Float:

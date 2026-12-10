@@ -172,15 +172,11 @@ class MPBFloatFormat(SizedFormat):
         return self._mps_fmt.normalize(x)
 
     def _ordinal(self, x: Float) -> int | None:
-        if x.is_nar():
-            return None
-        if self.representable_in(x):
-            return self._mps_fmt.to_ordinal(x)
-        # `±infval`: one step past `±MAX_VAL` in the unbounded format
+        # the unbounded format's ordinals, through one past `±MAX_VAL`
         i = self._mps_fmt._ordinal(x)
-        if i in (self._neg_maxval_ord - 1, self._pos_maxval_ord + 1):
-            return i
-        return None
+        if i is None or not self._neg_maxval_ord - 1 <= i <= self._pos_maxval_ord + 1:
+            return None
+        return i
 
     def unbounded_params(self) -> tuple[int | None, int | None]:
         return self._mps_fmt.unbounded_params()
@@ -226,9 +222,10 @@ class MPBFloatFormat(SizedFormat):
     def infval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
-        maxval = self.neg_maxval if s else self.pos_maxval
-        infval = maxval.next_above(p=self.pmax, n=self.nmin)
-        return Float.from_real(infval)
+        # one step outward: down from `neg_maxval`, which may be zero
+        if s:
+            return Float.from_real(self.neg_maxval.next_down(p=self.pmax, n=self.nmin))
+        return Float.from_real(self.pos_maxval.next_up(p=self.pmax, n=self.nmin))
 
     def largest(self) -> Float:
         return self.maxval(s=False)

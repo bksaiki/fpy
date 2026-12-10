@@ -78,8 +78,8 @@ def _rand_edge(lo: Fraction | None, hi: Fraction | None, ctx: fp.Context, rng: r
     """an end of `[lo, hi]`, its neighbor outside it, or a special value"""
     a, b = _float_bounds(lo, hi, ctx)
     # rounded, so one past `±MAX_VAL` overflows as the context does
-    below = ctx.round(ctx.from_ordinal(ctx.to_ordinal(a) - 1))
-    above = ctx.round(ctx.from_ordinal(ctx.to_ordinal(b) + 1))
+    below = ctx.round(ctx.next_down(a)) if a.is_finite() else a
+    above = ctx.round(ctx.next_up(b)) if b.is_finite() else b
     specials = [ctx.round(x) for x in (0.0, -0.0, 1.0, -1.0, math.inf, -math.inf, math.nan)]
     return rng.choice([a, b, below, above, ctx.minval(), ctx.minval(True), *specials])
 

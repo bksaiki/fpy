@@ -175,7 +175,7 @@ class EFloatFormat(EncodableFormat):
         return self._mpb_fmt.normalize(x)
 
     def _ordinal(self, x: Float) -> int | None:
-        # what this format excludes from its bounded format has no ordinal
+        # a value its MPB format represents but this format excludes has none
         if not self.representable_in(x) and self._mpb_fmt.representable_in(x):
             return None
         return self._mpb_fmt._ordinal(x)

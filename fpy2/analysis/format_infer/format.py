@@ -684,10 +684,10 @@ class AbstractFormat:
         )
 
     def _next_above(self, b: RealFloat | float) -> RealFloat | float:
-        """One step outward from *b* in this format's grid.
+        """The next representable value away from zero after *b*.
 
         `RealFloat`'s `n` is the first *unrepresentable* digit, one below the
-        minimum representable exponent, so `exp - 1` is this format's grid.
+        minimum representable exponent, so `exp - 1` is this format's `n`.
         """
         if not isinstance(b, RealFloat) or b.is_zero():
             return b        # unbounded, or a zero with no direction to step

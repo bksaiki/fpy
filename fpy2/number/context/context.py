@@ -91,6 +91,11 @@ class Context(ABC):
         y._ctx = self
         return y
 
+    def _bind_representable(self, y: Float) -> Float:
+        """*y* as a value of this context where it is representable; another,
+        such as `±infval`, stays unbound."""
+        return self._bind(y) if self.format().representable_in(y) else y
+
     def representable_under(self, x: Float | RealFloat) -> bool:
         """
         Returns if `x` is representable under this context.
@@ -255,9 +260,8 @@ class OrdinalContext(Context):
 
     def dist(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Fraction:
         """
-        The signed count of steps from `y` to `x`, in units of the gap
-        between neighbors: `to_fractional_ordinal(x) - to_fractional_ordinal(y)`.
-        Positive if `x > y`, negative if `x < y`, zero if equal.
+        `to_fractional_ordinal(x) - to_fractional_ordinal(y)`: positive if
+        `x > y`, negative if `x < y`, zero if equal.
         """
         return self.format().dist(x, y)
 
@@ -265,7 +269,7 @@ class OrdinalContext(Context):
         """
         Maps an ordinal number to a number: the inverse of `to_ordinal()`.
         """
-        return self._bind(self.format().from_ordinal(x))
+        return self._bind_representable(self.format().from_ordinal(x))
 
     def minval(self, s: bool = False) -> Float:
         """
@@ -279,17 +283,19 @@ class OrdinalContext(Context):
     def next_towards(self, x: Real | RealFloat | str, y: Real | RealFloat | str) -> Float:
         """
         Returns the next value after `x` towards `y`: `next_up(x)` or
-        `next_down(x)`, and `x` itself if `y == x`.  `y` may be infinite.
+        `next_down(x)`, and `x` itself if `y == x` and `x` is representable
+        or `±infval`.  `y` may be infinite.
 
-        Raises a `ValueError` if `x` is not finite, `y` is NaN, or the step
+        Raises a `ValueError` if `x` is not finite, `y` is NaN, `y == x`
+        for an `x` neither representable nor `±infval`, or the next value
         lies beyond `±infval`.
         """
-        return self._bind(self.format().next_towards(x, y))
+        return self._bind_representable(self.format().next_towards(x, y))
 
     def next_below(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards zero: off this context's
-        values, `x` rounded towards zero.  A zero is its own.
+        Returns the next value after `x` towards zero: where `x` is not
+        representable, `x` rounded towards zero.  `next_below(±0)` is `±0`.
 
         Raises a `ValueError` if `x` is not finite or lies beyond `±infval`.
         """
@@ -297,61 +303,65 @@ class OrdinalContext(Context):
 
     def next_above(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` away from zero: off this context's
-        values, `x` rounded away from zero.  Past `±MAX_VAL`, it is `±infval`.
-
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
+        Returns the next value after `x` away from zero: where `x` is not
+        representable, `x` rounded away from zero.  Past `±MAX_VAL`, it is
         `±infval`.
+
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_above(x))
+        return self._bind_representable(self.format().next_above(x))
 
     def next_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards positive infinity: off this
-        context's values, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
+        Returns the next value after `x` towards positive infinity: where `x`
+        is not representable, `x` rounded up.  Past `MAX_VAL`, it is `infval`.
 
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
-        `±infval`.
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_up(x))
+        return self._bind_representable(self.format().next_up(x))
 
     def next_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the next value after `x` towards negative infinity: off this
-        context's values, `x` rounded down.  Past `-MAX_VAL`, it is `-infval`.
+        Returns the next value after `x` towards negative infinity: where `x`
+        is not representable, `x` rounded down.  Past `-MAX_VAL`, it is
+        `-infval`.
 
-        Raises a `ValueError` if `x` is not finite or the step lies beyond
-        `±infval`.
+        Raises a `ValueError` if `x` is not finite or the next value lies
+        beyond `±infval`.
         """
-        return self._bind(self.format().next_down(x))
+        return self._bind_representable(self.format().next_down(x))
 
     def ulp_up(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Off
-        this context's values, the gap between its neighbors; past
+        Returns the gap above `x`: `next_up(x)` minus `x` rounded down.  Where
+        `x` is not representable, the gap between its neighbors; past
         `MAX_VAL`, its binade's spacing.
 
         Raises a `ValueError` where `next_up` does.
         """
-        return self._bind(self.format().ulp_up(x))
+        return self._bind_representable(self.format().ulp_up(x))
 
     def ulp_down(self, x: Real | RealFloat | str) -> Float:
         """
-        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Off
-        this context's values, the gap between its neighbors.
+        Returns the gap below `x`: `x` rounded up minus `next_down(x)`.  Where
+        `x` is not representable, the gap between its neighbors; past
+        `-MAX_VAL`, its binade's spacing.
 
         Raises a `ValueError` where `next_down` does.
         """
-        return self._bind(self.format().ulp_down(x))
+        return self._bind_representable(self.format().ulp_down(x))
 
     def ulp_above(self, x: Real | RealFloat | str) -> Float:
         """
         Returns the gap away from zero: `ulp_up(x)` for a positive `x` and
-        `ulp_down(x)` for a negative one.  A zero's is the least value.
+        `ulp_down(x)` for a negative one.  `ulp_above(±0)` is the least
+        positive representable value.
 
         Raises a `ValueError` where `next_above` does.
         """
-        return self._bind(self.format().ulp_above(x))
+        return self._bind_representable(self.format().ulp_above(x))
 
     def ulp_below(self, x: Real | RealFloat | str) -> Float:
         """
@@ -360,7 +370,7 @@ class OrdinalContext(Context):
 
         Raises a `ValueError` for a zero, and where `next_below` does.
         """
-        return self._bind(self.format().ulp_below(x))
+        return self._bind_representable(self.format().ulp_below(x))
 
 
 class SizedContext(OrdinalContext):
@@ -400,7 +410,7 @@ class SizedContext(OrdinalContext):
         Returns the (signed) value that is the "next" value after
         the maximum representable value under this context.
         """
-        return self._bind(self.format().infval(s))
+        return self._bind_representable(self.format().infval(s))
 
     def largest(self) -> Float:
         """

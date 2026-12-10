@@ -5,7 +5,6 @@ Testing `Context` methods.
 import fpy2 as fp
 import pytest
 
-from fractions import Fraction
 from hypothesis import assume, given, strategies as st
 
 from ..generators import *
@@ -70,15 +69,6 @@ class TestOrdinalContext():
         x = ctx.from_ordinal(ord)
         assert isinstance(x, fp.Float)
         assert ctx.to_ordinal(x) == ord
-
-    @given(
-        _ordinal_contexts().filter(lambda ctx: not isinstance(ctx, fp.SizedContext)),
-        floats(prec_max=16, exp_min=-100, exp_max=100, allow_infinity=False, allow_nan=False)
-    )
-    def test_to_fractional_ordinal_bracket(self, ctx: fp.OrdinalContext, x: fp.Float):
-        below = ctx.to_ordinal(ctx.with_params(rm=fp.RM.RTN).round(x))
-        above = ctx.to_ordinal(ctx.with_params(rm=fp.RM.RTP).round(x))
-        assert below <= ctx.to_fractional_ordinal(x) <= above
 
     @given(
         _ordinal_contexts().flatmap(
@@ -161,10 +151,9 @@ class TestOrdinalContext():
             )))
     def test_dist(self, ctx_x_y: tuple[fp.OrdinalContext, fp.RealFloat, fp.RealFloat]):
         """Only past `±infval` is there no fractional ordinal; otherwise
-        `dist`'s sign is the comparison's, and off the format it counts in
-        units of the gap between `x`'s steps."""
+        `dist`'s sign is the comparison's, and where `x` is not representable
+        it counts in units of the gap between `x`'s neighbors."""
         ctx, x, y = ctx_x_y
-        fmt = ctx.format()
         if isinstance(ctx, fp.SizedContext):
             lo, hi = _past(ctx, ctx.smallest(), -1), _past(ctx, ctx.largest(), 1)
             if not lo <= x <= hi:
@@ -174,20 +163,19 @@ class TestOrdinalContext():
             assume(lo <= y <= hi)
         d = ctx.dist(x, y)
         assert (d > 0, d < 0) == (x > y, x < y)
-        p, n = fmt.unbounded_params()
-        if not x.is_zero() and fmt._ordinal(fp.Float.from_real(x)) is None:
-            below, above = x.next_down(p, n), x.next_up(p, n)
+        if not _representable(ctx, x):
+            below, above = ctx.next_down(x), ctx.next_up(x)
             a, b = below.as_rational(), above.as_rational()
             assert ctx.dist(x, below) * (b - a) == x.as_rational() - a
 
-
     def test_next_edges(self):
         """IEEE 754's edges, except past `±MAX_VAL`, which is `±infval`;
-        no infinity or NaN has a next value."""
+        nothing beyond `±infval`, infinity or NaN has a next value."""
         ctx = fp.FP32
         mx, mn, iv = ctx.maxval(), ctx.minval(), ctx.infval()
         neg_zero = fp.Float(s=True)
         assert ctx.next_up(mx) == iv and ctx.next_down(iv) == mx
+        assert not ctx.representable_under(ctx.next_up(mx))
         assert ctx.next_down(-mx) == -iv and ctx.next_up(-iv) == -mx
         assert ctx.next_up(neg_zero) == mn and ctx.next_down(0) == -mn
         assert ctx.next_up(-mn) == 0 and ctx.next_up(-mn).s
@@ -196,7 +184,11 @@ class TestOrdinalContext():
         assert ctx.next_below(neg_zero).s
         assert ctx.next_towards(1, 1) == 1
         assert ctx.next_towards(1, float('inf')) == ctx.next_up(1)
+        assert ctx.dist('0x1.000001p0', 1) == 0.5
+        beyond = iv.as_real() + fp.RealFloat(c=1, exp=0)
         for bad in (lambda: ctx.next_up(iv), lambda: ctx.next_down(-iv),
+                    lambda: ctx.next_down(beyond),
+                    lambda: ctx.next_towards(fp.RealFloat(c=3, exp=-200), fp.RealFloat(c=3, exp=-200)),
                     lambda: ctx.next_up(fp.Float(isinf=True)),
                     lambda: ctx.next_down(fp.Float(isnan=True)),
                     lambda: ctx.next_towards(1, fp.Float(isnan=True))):
@@ -208,6 +200,9 @@ class TestOrdinalContext():
         z = ctx.next_up(-ctx.minval())
         assert z == 0 and not z.s
         assert ctx.next_up(ctx.maxval()) == ctx.infval()
+        # unsigned: `-infval` is one quantum below zero
+        unsigned = fp.FixedContext(False, -2, 4)
+        assert unsigned.next_down(0) == unsigned.infval(True) == -unsigned.minval()
 
     @given(
         _ordinal_contexts().flatmap(
@@ -216,15 +211,16 @@ class TestOrdinalContext():
         rounding_modes(),
     )
     def test_next_bracket_rounding(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat], rm: fp.RM):
-        """Rounding `x` gives `x` or one of its next values, the one its
-        direction names; and the step up from `x` rounded down is one ordinal."""
+        """Rounding gives `x`, or for an `x` not representable one of its
+        neighbors -- RTN `next_down(x)`, RTP `next_up(x)`; and `next_up` of
+        `x` rounded down is one ordinal past it."""
         ctx, x = ctx_x
         if isinstance(ctx, fp.SizedContext):
             assume(ctx.smallest() <= x <= ctx.largest())
         rctx = ctx.with_params(rm=rm)
         assume(not rctx.is_stochastic())
         r = rctx.round(x)
-        if x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None:
+        if _representable(ctx, x):
             assert r == x
             down = r
         else:
@@ -236,27 +232,25 @@ class TestOrdinalContext():
                 assert r == up
         assert ctx.dist(ctx.next_up(down), down) == 1
 
-
-    @given(
-        _ordinal_contexts().flatmap(
-            lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
-        ))
-    def test_ulps(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat]):
+    @pytest.mark.parametrize('up', [True, False])
+    @given(ctx_x=_ordinal_contexts().flatmap(
+        lambda ctx: st.tuples(st.just(ctx), real_floats(prec_max=16, exp_min=-100, exp_max=100))
+    ))
+    def test_ulps(self, ctx_x: tuple[fp.OrdinalContext, fp.RealFloat], up: bool):
         """`ulp_up` is `next_up(x)` minus `x` rounded down, `ulp_down` is `x`
-        rounded up minus `next_down(x)`, and each raises exactly where that
-        next value does."""
+        rounded up minus `next_down(x)`, and each raises where that next
+        value does."""
         ctx, x = ctx_x
-        on = x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None
-        for ulp, step, other in ((ctx.ulp_up, ctx.next_up, ctx.next_down),
-                                 (ctx.ulp_down, ctx.next_down, ctx.next_up)):
-            try:
-                y = step(x)
-            except ValueError:
-                with pytest.raises(ValueError):
-                    ulp(x)
-                continue
-            rounded = x.as_rational() if on else other(x).as_rational()
-            assert ulp(x).as_rational() == abs(y.as_rational() - rounded)
+        ulp, step, other = (ctx.ulp_up, ctx.next_up, ctx.next_down) if up else \
+            (ctx.ulp_down, ctx.next_down, ctx.next_up)
+        try:
+            y = step(x)
+        except ValueError:
+            with pytest.raises(ValueError):
+                ulp(x)
+            return
+        rounded = x.as_rational() if _representable(ctx, x) else other(x).as_rational()
+        assert ulp(x).as_rational() == abs(y.as_rational() - rounded)
 
     def test_ulp_edges(self):
         ctx = fp.FP32
@@ -270,6 +264,11 @@ class TestOrdinalContext():
                     lambda: ctx.ulp_down(fp.Float(isnan=True))):
             with pytest.raises(ValueError):
                 bad()
+
+
+def _representable(ctx: fp.OrdinalContext, x: fp.RealFloat) -> bool:
+    """Is *x* representable under *ctx*, or `±infval`?"""
+    return x.is_zero() or ctx.format()._ordinal(fp.Float.from_real(x)) is not None
 
 
 def _past(ctx: fp.OrdinalContext, end: fp.Float, step: int) -> fp.Float:

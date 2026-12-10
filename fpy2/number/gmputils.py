@@ -175,12 +175,9 @@ def round_prepare(x: Real | RealFloat | str, p: int | None, n: int | None) -> Re
             return Float.from_float(x)
         case int():
             return RealFloat.from_int(x)
-        case Fraction():
-            if x.is_integer():
-                return RealFloat.from_int(int(x))
-            elif is_dyadic(x):
-                return RealFloat.from_rational(x)
-            else:
-                return mpfr_value(x, prec=p, n=n)
+        case Fraction() if x.is_integer():
+            return RealFloat.from_int(int(x))
+        case Fraction() if is_dyadic(x):
+            return RealFloat.from_rational(x)
         case _:
             return mpfr_value(x, prec=p, n=n)

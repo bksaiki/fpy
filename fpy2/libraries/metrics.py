@@ -59,8 +59,7 @@ def ordinal_error(x: fp.Float, y: fp.Float, ctx: fp.Context) -> fp.Float:
     Computes the ordinal error between `x` and `y`, i.e., the number of
     floating-point numbers between `x` and `y`.
 
-    This is equivalent to `|int(x) - int(y)|`, where `int` is the
-    conversion from `Float` to `int`.
+    This is the same as `|ctx.dist(x, y)|`.
     """
     if not isinstance(x, fp.Float | Fraction):
         raise TypeError(f'Expected \'Float\', got `{x}`')

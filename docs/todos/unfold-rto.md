@@ -46,6 +46,13 @@ Leaning so far:
 
 ## Open questions
 
+The number library now answers the first two for its own operations
+(`OrdinalFormat.next_*`, `ulp_*`, `dist`): `next_up(x)` is the least value
+of the format greater than `x`, so off the format it is RTP, and a next
+value is a strict directed rounding -- it differs from RTP/RTN only on
+representable values; all four directions exist (`up`, `down`, `above`,
+`below`).  What the language exposes is still open.
+
 ### What do the neighbor operations mean off the representable values?
 
 `unfold_rto` only applies them to values of `F` (`h` is a nearest-even
