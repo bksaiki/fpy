@@ -49,7 +49,7 @@ class ExpFormat(EncodableFormat):
     _emin: int
     _emax: int
     _mp_fmt: MPFloatFormat
-    _pos_infval: RealFloat
+    _pos_infval: Float
 
     def __init__(self, nbits: int, eoffset: int = 0) -> None:
         if not isinstance(nbits, int):
@@ -62,7 +62,7 @@ class ExpFormat(EncodableFormat):
         self.eoffset = eoffset
         self._emin, self._emax = _exponent_bounds(nbits, eoffset)
         self._mp_fmt = MPFloatFormat(1)
-        self._pos_infval = RealFloat(c=1, exp=self._emax + 1)
+        self._pos_infval = Float(c=1, exp=self._emax + 1)
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -168,7 +168,7 @@ class ExpFormat(EncodableFormat):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
         if s:
             raise ValueError('negative values are not representable')
-        return Float.from_real(self._pos_infval)
+        return self._pos_infval
 
     def largest(self) -> Float:
         return self.maxval()

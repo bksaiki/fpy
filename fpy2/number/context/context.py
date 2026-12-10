@@ -234,6 +234,11 @@ class OrdinalContext(Context):
     def format(self) -> OrdinalFormat:
         ...
 
+    def _bind_ordinal(self, y: Float) -> Float:
+        """*y*, a value with an ordinal, as a value of this context unless
+        it is `±infval`."""
+        return y if self.format()._is_infval(y) else self._bind(y)
+
     def to_ordinal(self, x: Float) -> int:
         """
         Maps a number to an ordinal number.
@@ -269,7 +274,7 @@ class OrdinalContext(Context):
         """
         Maps an ordinal number to a number: the inverse of `to_ordinal()`.
         """
-        return self._bind_representable(self.format().from_ordinal(x))
+        return self._bind_ordinal(self.format().from_ordinal(x))
 
     def minval(self, s: bool = False) -> Float:
         """
@@ -290,7 +295,7 @@ class OrdinalContext(Context):
         for an `x` neither representable nor `±infval`, or the next value
         lies beyond `±infval`.
         """
-        return self._bind_representable(self.format().next_towards(x, y))
+        return self._bind_ordinal(self.format().next_towards(x, y))
 
     def next_below(self, x: Real | RealFloat | str) -> Float:
         """
@@ -310,7 +315,7 @@ class OrdinalContext(Context):
         Raises a `ValueError` if `x` is not finite or the next value lies
         beyond `±infval`.
         """
-        return self._bind_representable(self.format().next_above(x))
+        return self._bind_ordinal(self.format().next_above(x))
 
     def next_up(self, x: Real | RealFloat | str) -> Float:
         """
@@ -320,7 +325,7 @@ class OrdinalContext(Context):
         Raises a `ValueError` if `x` is not finite or the next value lies
         beyond `±infval`.
         """
-        return self._bind_representable(self.format().next_up(x))
+        return self._bind_ordinal(self.format().next_up(x))
 
     def next_down(self, x: Real | RealFloat | str) -> Float:
         """
@@ -331,7 +336,7 @@ class OrdinalContext(Context):
         Raises a `ValueError` if `x` is not finite or the next value lies
         beyond `±infval`.
         """
-        return self._bind_representable(self.format().next_down(x))
+        return self._bind_ordinal(self.format().next_down(x))
 
     def ulp_up(self, x: Real | RealFloat | str) -> Float:
         """

@@ -51,10 +51,10 @@ class MPBFixedFormat(SizedFormat):
     _neg_maxval_ord: int
     """precomputed ordinal of `self.neg_maxval`"""
 
-    _pos_infval: RealFloat
+    _pos_infval: Float
     """precomputed `infval()`"""
 
-    _neg_infval: RealFloat
+    _neg_infval: Float
     """precomputed `infval(s=True)`"""
 
     def __init__(
@@ -100,8 +100,8 @@ class MPBFixedFormat(SizedFormat):
         self._pos_maxval_ord = self._mp_fmt._to_ordinal(pos_maxval)
         self._neg_maxval_ord = self._mp_fmt._to_ordinal(neg_maxval)
         # one step outward: down from `neg_maxval`, which may be zero
-        self._pos_infval = pos_maxval.next_up(n=self.nmin)
-        self._neg_infval = neg_maxval.next_down(n=self.nmin)
+        self._pos_infval = Float.from_real(pos_maxval.next_up(n=self.nmin))
+        self._neg_infval = Float.from_real(neg_maxval.next_down(n=self.nmin))
 
     def __eq__(self, other: object) -> bool:
         return (
@@ -191,7 +191,7 @@ class MPBFixedFormat(SizedFormat):
     def infval(self, s: bool = False) -> Float:
         if not isinstance(s, bool):
             raise TypeError(f'Expected \'bool\' for s={s}, got {type(s)}')
-        return Float.from_real(self._neg_infval if s else self._pos_infval)
+        return self._neg_infval if s else self._pos_infval
 
     def largest(self) -> Float:
         return self.maxval(s=False)
