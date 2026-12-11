@@ -469,11 +469,11 @@ Float-to-integer roundings are untouched, and deliberately so: `std::trunc` /
 changes the mode, so `_entry_rm` answers `RNE` unconditionally and
 `_require_tonearest` is satisfied by construction.
 
-**Arithmetic under a *directed* mode has no recovery.** `with FP32(rm=RTP): a +
-b` is refused, and correctly: `SplitRound` will not compose a nearest
-intermediate with a directed target, and no native mode is round-to-odd. The
-same gap as "No round-to-odd level" below, reached a second way. Roundings are
-the case the flag is for; this one stays a refusal.
+**Arithmetic under a *directed* mode recovers only toward or away from zero.**
+`SplitRound` will not compose a nearest intermediate with a directed target, but
+Figure 8 composes RTZ and RAZ over a round-to-odd one, which `DOUBLE_ROUND`
+offers (see "Round-to-odd at native precision" below).  RTP and RTN have no such
+rule: `with FP32(rm=RTP): a / b` stays a refusal.
 
 ### Recovering from an unsupported rounding instead of refusing
 
@@ -510,15 +510,24 @@ unrewritten one's only complaint is the refusal this flag answers
 (`CppEmitError.unfold_answers`), which would advise the mode already in
 effect.
 
-**No round-to-odd level**, though it is the mode `derive_intermediate` returns
-and the one Figure 8 covers for arbitrary reals — so it is accepted exactly
-where every native candidate is refused (`exp` anywhere, `div` / `sqrt` under a
-directed or saturating target). It gives `MPFloatContext(pmax=13, rm=RTO)`, and
-no native mode is RTO, so the split moves the site rather than removing it;
-splitting *that* one needs RTO over RTO, which widens by a bit each time, or
-exactness, which those three operations have not got. It becomes reachable if an
-unbounded RTO operation becomes emittable — the bit-reinterpreting soft-float
-question in [Native lowering](#native-lowering).
+**Round-to-odd at native precision.** Arithmetic under an FP32 or FP64
+round-to-odd context (`+`, `-`, `*`, `/`, `sqrt`, `fma`) is emitted inline from
+nearest-even operations, as mpfx's error-free transformations
+(`fpy2/backend/cpp/rto.py`): the nearest-even result, its exact error, and a
+final step on the bits.  It is emitted only where `eft_ok`
+(`fpy2/analysis/format_infer/eft.py`) admits the operands' formats -- the
+hypotheses of mpfx-lean's `Mpfx/Eft.lean` -- and otherwise refused; a
+round-to-odd block sets the hardware to nearest-even.  The code assumes IEEE
+nearest-even arithmetic in `float` and `double`: no `-ffast-math`, no
+flush-to-zero.
+
+`DOUBLE_ROUND` offers FP32 and FP64 round-to-odd as intermediates after the
+nearest ones, where the emitter would admit the operation; `SplitRound` accepts
+the bounded intermediate by a bound on the result's magnitude (`_magnitude`).
+So `div` and `sqrt` under an RTZ, RAZ or saturating target compile.  Still
+refused: operations with no error-free transformation (`exp` anywhere), and
+`MPFloatContext(pmax=13, rm=RTO)` from `derive_intermediate`, which is not
+native.
 
 What is left:
 

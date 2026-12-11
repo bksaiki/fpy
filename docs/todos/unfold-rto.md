@@ -327,6 +327,19 @@ tables, including cancellation and the `add3`-at-`M` case declined.
 
 `.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_emit_rto.py`
 
+**Deferred.**  FPy states a correctly rounded `x + y + z` only as
+`with REAL: s = x + y + z` followed by `round(s)` under the round-to-odd
+context -- two statements linked by `s`.  Where the lowering would matter
+(FP32 operands under FP64 RTO), the exact sum has no C++ storage, so the
+program is refused at storage selection, before the emitter; with FP16
+operands the sum is exact in `double` and the rounding is a no-op.
+Recognizing the `round` is not enough: the backend would have to fuse the
+two statements -- give `s` no storage, drop its definition, and check by
+reaching definitions that `x`, `y`, `z` are unchanged at the use -- or
+rewrite the pair into a backend-private node.  `eft_ok` and `emit_rto`
+support `ADD3` (Phases 1-2); it becomes reachable if FPy gains an
+expression for "exact, then rounded once".
+
 ### After the last phase
 
 - `docs/todos/backend-cpp.md`, "No round-to-odd level": round-to-odd at
