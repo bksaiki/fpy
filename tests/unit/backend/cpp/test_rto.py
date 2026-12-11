@@ -24,15 +24,17 @@ import pytest
 from fpy2.analysis.format_infer import EftOp, eft_ok
 from fpy2.backend.cpp import CppCompiler
 from fpy2.backend.cpp.rto import emit_rto
+from fpy2.backend.cpp.types import CppScalar
 from fpy2.number import RM, Float, IEEEContext
-
 from tests.unit.analysis.eft_oracle import eft_round, tight_format
 
 _CXX = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')
 
 _BUILDS = {
     'plain': ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror'],
-    'contract': ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror', '-ffp-contract=fast'],
+    # `-march=native` gives it FMA instructions to contract into, where the host has them
+    'contract': ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror', '-march=native',
+                 '-ffp-contract=fast'],
 }
 
 _ARITY = {
@@ -55,14 +57,15 @@ class _Writer:
         self.depth -= 1
 
 
-def _function(op: EftOp, ty: str) -> str:
+def _function(op: EftOp, ty: CppScalar) -> str:
     """``rto_<op>_<ty>``, whose body is the inline code for *op*."""
     params = [f'x{i}' for i in range(_ARITY[op])]
     w = _Writer()
     names = (f'_t{i}' for i in range(1_000_000))
     r = emit_rto(op, ty, params, w, lambda: next(names))
-    sig = ', '.join(f'{ty} {p}' for p in params)
-    return '\n'.join([f'{ty} rto_{op.value}_{ty}({sig}) {{', *w.lines, f'    return {r};', '}'])
+    t = ty.format()
+    sig = ', '.join(f'{t} {p}' for p in params)
+    return '\n'.join([f'{t} rto_{op.value}_{t}({sig}) {{', *w.lines, f'    return {r};', '}'])
 
 
 def _dispatch(ty: str) -> str:
@@ -103,7 +106,7 @@ def drivers():
     if _CXX is None:
         pytest.skip('no C++ compiler')
     cc = CppCompiler()
-    fns = [_function(op, ty) for ty in ('float', 'double') for op in _ARITY]
+    fns = [_function(op, ty) for ty in (CppScalar.F32, CppScalar.F64) for op in _ARITY]
     src = '\n'.join([cc.prelude(), *fns, _dispatch('float'), _dispatch('double'), _DRIVER])
     with tempfile.TemporaryDirectory() as td:
         cpp = Path(td) / 'd.cpp'

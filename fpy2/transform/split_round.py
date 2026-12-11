@@ -66,8 +66,9 @@ Two things deliberately not gated:
   threshold that the intermediate lifts onto it -- is not a possible operation
   result, and the separation argument above is what excludes it, that threshold
   being an ordinary midpoint of the unbounded target.
-* **A bounded intermediate is**, by :meth:`_composes_special`: its bound test
-  sits *between* the roundings, where it destroys information.
+* **A bounded intermediate is**, by :meth:`_composes_special` or
+  :meth:`_within` (its range holds the exact result): its bound test sits
+  *between* the roundings, where it destroys information.
 
 Specials are not incidental.  Figure 8 gets them from containment; the operation
 rules ask separately, not requiring containment -- an intermediate without the

@@ -26,6 +26,7 @@ from ...analysis.format_infer import (
 from ...ast.fpyast import Add, Div, Expr, Fma, Mul, Sqrt, Sub
 from ...number import RM, Context
 from ...number.format import IEEEFormat
+from .types import CppScalar
 
 __all__ = ['emit_rto', 'rto_admits', 'rto_op', 'rto_type']
 
@@ -35,7 +36,7 @@ _OPS: dict[type[Expr], EftOp] = {
 }
 """The nodes lowered one operation at a time."""
 
-_NATIVE = (('float', IEEEFormat(8, 32)), ('double', IEEEFormat(11, 64)))
+_NATIVE = ((CppScalar.F32, IEEEFormat(8, 32)), (CppScalar.F64, IEEEFormat(11, 64)))
 
 
 def rto_op(e: Expr) -> EftOp | None:
@@ -43,7 +44,7 @@ def rto_op(e: Expr) -> EftOp | None:
     return _OPS.get(type(e))
 
 
-def rto_type(ctx: Context) -> str | None:
+def rto_type(ctx: Context) -> CppScalar | None:
     """``float`` or ``double`` where *ctx* rounds to odd in that format."""
     if ctx.rounding_mode() is not RM.RTO or ctx.is_stochastic():
         return None
@@ -65,7 +66,7 @@ def rto_admits(e: Expr, ctx: Context, formats: Sequence[FormatBound]) -> bool:
     return eft_ok(op, ctx, *afs)
 
 
-_UINT = {'float': ('uint32_t', 32), 'double': ('uint64_t', 64)}
+_UINT = {CppScalar.F32: (CppScalar.U32, 32), CppScalar.F64: (CppScalar.U64, 64)}
 """The unsigned type holding a float type's bits, and its width."""
 
 
@@ -81,11 +82,15 @@ class _Emit:
     """mpfx's error-free transformations, each step a fresh ``const``."""
 
     ty: str
+    """the C++ spelling of the float type"""
+    uint: CppScalar
+    width: int
     out: Lines
     fresh: Callable[[], str]
 
-    def __init__(self, ty: str, out: Lines, fresh: Callable[[], str]) -> None:
-        self.ty = ty
+    def __init__(self, ty: CppScalar, out: Lines, fresh: Callable[[], str]) -> None:
+        self.ty = ty.format()
+        self.uint, self.width = _UINT[ty]
         self.out = out
         self.fresh = fresh
 
@@ -137,7 +142,7 @@ class _Emit:
     def finalize(self, r: str, hi: str, lo: str) -> None:
         """``r = round_finalize(hi, lo)``: the neighbor toward *lo* is toward
         zero when the signs differ, and either way the odd one."""
-        u, w = _UINT[self.ty]
+        u, w = self.uint.format(), self.width
         self.out.add_line(f'if ({lo} == static_cast<{self.ty}>(0)) {{')
         self.out.indent()
         self.out.add_line(f'{r} = {hi};')
@@ -155,7 +160,7 @@ class _Emit:
         self.out.add_line('}')
 
 
-def _fallback(op: EftOp, ty: str, xs: list[str]) -> tuple[str, str]:
+def _fallback(op: EftOp, ty: CppScalar, xs: list[str]) -> tuple[str, str]:
     """When *op* takes the nearest-even operation, and that operation."""
     finite = ' || '.join(f'!std::isfinite({x})' for x in xs)
     match op:
@@ -166,9 +171,9 @@ def _fallback(op: EftOp, ty: str, xs: list[str]) -> tuple[str, str]:
         case EftOp.MUL:
             return finite, f'{xs[0]} * {xs[1]}'
         case EftOp.DIV:
-            return f'{finite} || {xs[1]} == static_cast<{ty}>(0)', f'{xs[0]} / {xs[1]}'
+            return f'{finite} || {xs[1]} == static_cast<{ty.format()}>(0)', f'{xs[0]} / {xs[1]}'
         case EftOp.SQRT:
-            return f'{finite} || {xs[0]} <= static_cast<{ty}>(0)', f'std::sqrt({xs[0]})'
+            return f'{finite} || {xs[0]} <= static_cast<{ty.format()}>(0)', f'std::sqrt({xs[0]})'
         case EftOp.FMA:
             return finite, f'std::fma({xs[0]}, {xs[1]}, {xs[2]})'
         case EftOp.ADD3:
@@ -202,20 +207,18 @@ def _eft(op: EftOp, e: _Emit, xs: list[str]) -> tuple[str, str]:
 
 
 def emit_rto(
-    op: EftOp, ty: str, args: Sequence[str], out: Lines, fresh: Callable[[], str],
+    op: EftOp, ty: CppScalar, args: Sequence[str], out: Lines, fresh: Callable[[], str],
 ) -> str:
     """
     Emit the round-to-odd *op* of *args* in the C++ float type *ty*
-    (``float`` or ``double``) as statements into *out*, and return the name
+    (``F32`` or ``F64``) as statements into *out*, and return the name
     holding the result.  *fresh* supplies new identifiers.
     """
-    if ty not in _UINT:
-        raise ValueError(f'expected float or double, got {ty!r}')
     e = _Emit(ty, out, fresh)
     xs = [a if a.isidentifier() else e.let(a) for a in args]
     special, fallback = _fallback(op, ty, xs)
     r = fresh()
-    out.add_line(f'{ty} {r};')
+    out.add_line(f'{ty.format()} {r};')
     out.add_line(f'if ({special}) {{')
     out.indent()
     out.add_line(f'{r} = {fallback};')

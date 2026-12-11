@@ -15,8 +15,7 @@ from pathlib import Path
 import pytest
 
 import fpy2 as fp
-from fpy2.backend.cpp import CppCompiler
-from fpy2.backend.cpp import unfold_round
+from fpy2.backend.cpp import CppCompiler, unfold_round
 from fpy2.backend.cpp.compiler import CppCompileError
 from fpy2.backend.unfold_round import UnfoldKind
 from fpy2.number import RM, Float, IEEEContext

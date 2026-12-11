@@ -1989,9 +1989,8 @@ class CppEmitter(Visitor):
         `rto_admits` has checked the operands are values of *active*'s format."""
         op, ty = rto_op(e), rto_type(active)
         assert op is not None and ty is not None
-        target = self._scalar_for_ctx(active, at=e)
         args = [
-            self._maybe_cast(code, have, target, at=e, bound_of=src)
+            self._maybe_cast(code, have, ty, at=e, bound_of=src)
             for code, have, src in zip(codes, storages, srcs)
         ]
         return emit_rto(op, ty, args, self.writer, self._fresh_temp)

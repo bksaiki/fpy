@@ -255,13 +255,21 @@ def _split_arith(
     """
     holds, admits = target.holds, target.admits
     e = site.cursor.resolve()
-    fmts = [] if holds is None and admits is None else _Scopes(func, True).formats(e)
+    fmts: list[FormatBound] | None = None
+
+    def formats() -> list[FormatBound]:
+        # format inference is a whole-program pass: only for a candidate that asks
+        nonlocal fmts
+        if fmts is None:
+            fmts = _Scopes(func, True).formats(e)
+        return fmts
+
     for cand in target.intermediates:
         if target.native(cand):
             # one that narrows an operand would only move the refusal
-            if holds is not None and not all(f is None or holds(cand, f) for f in fmts):
+            if holds is not None and not all(f is None or holds(cand, f) for f in formats()):
                 continue
-        elif admits is None or not admits(e, cand, fmts):
+        elif admits is None or not admits(e, cand, formats()):
             # one the emitter would refuse at this site
             continue
         try:
