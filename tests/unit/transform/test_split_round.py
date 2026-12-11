@@ -453,6 +453,42 @@ class TestDeclines:
             SplitRound.sites(_product.ast, ctx=fp.FP32.format())  # type: ignore[arg-type]
 
 
+def _pinned_div(target, argctx) -> FuncDef:
+    """A quotient under *target* of *argctx* operands, which has no exact
+    format: only a bound on its magnitude."""
+
+    @fp.fpy(ctx=fp.REAL)
+    def f(x: fp.Real, y: fp.Real) -> fp.Real:
+        with target:
+            t = x / y
+        return t
+
+    return Monomorphize.apply(
+        f.ast, fp.REAL, [RealType(argctx), RealType(argctx)],
+    )
+
+
+class TestBoundedQuotient:
+    """A quotient has no exact format, but a magnitude bound: ``B₁ / 2^e₂``, a
+    nonzero divisor being at least its last digit.  Where that bound is inside
+    a bounded intermediate, its overflow is never reached."""
+
+    _RTZ16 = fp.IEEEContext(5, 16, RM.RTZ)
+
+    def test_a_quotient_inside_the_range_is_admitted(self):
+        """`65504 · 2^24`, about `1.1e12`: well inside FP32."""
+        ast = _pinned_div(self._RTZ16, fp.FP16)
+        assert len(SplitRound.sites(ast, ctx=fp.IEEEContext(8, 32, RM.RTO))) == 1
+
+    def test_a_quotient_past_the_range_is_refused(self):
+        """The same quotient over an intermediate bounded by `2^30`, about `1.07e9`."""
+        narrow = fp.MPBFloatContext(24, -126, RealFloat(c=1, exp=30), RM.RTO)
+        ast = _pinned_div(self._RTZ16, fp.FP16)
+        assert SplitRound.sites(ast, ctx=narrow) == []
+        why = SplitRound.refusals(ast, ctx=narrow)
+        assert len(why) == 1 and 'past the intermediate' in why[0][1]
+
+
 class TestOperationRules:
     """Roux 2014: rules for the *results of* one operation, which admit nearest
     over nearest where Figure 8 cannot.  This is what lets a hardware format be

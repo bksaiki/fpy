@@ -122,9 +122,10 @@ class UnfoldTarget:
     rounding, `Len` is exact -- so it has no signature to miss."""
 
     intermediates: tuple[Context, ...]
-    """Native contexts to offer as an intermediate, narrowest first: the
-    intermediate's width becomes the arithmetic's storage, and a wider one is
-    never *less* admissible."""
+    """Contexts to offer as an intermediate, in order of preference: native
+    ones, or ones `admits` accepts per operation.  Narrower first among the
+    same kind: the intermediate's width becomes the arithmetic's storage, and
+    a wider one is never *less* admissible."""
 
     post: Callable[[FuncDef], FuncDef] = lambda f: f
     """Run after the roundings are lowered."""
@@ -244,19 +245,24 @@ def _split_arith(
 
     `SplitRound` owns the soundness -- it holds the correct-double-rounding
     rules and refuses what they do not cover -- so this only proposes.  Which
-    is why the candidates are *native* contexts and not
-    :func:`derive_intermediate`'s: that one is deliberately unbounded, so the
-    composition agrees at the ends of the range, but unbounded arithmetic is no
-    more emittable than the target's own.
+    is why the candidates are contexts the emitter spells -- native ones, and
+    ones it admits per operation -- and not :func:`derive_intermediate`'s: that
+    one is deliberately unbounded, so the composition agrees at the ends of the
+    range, but unbounded arithmetic is no more emittable than the target's own.
 
     A refusal is an ordinary outcome: an operation with no rule keeps the
     refusal it has.
     """
-    holds = target.holds
-    fmts = [] if holds is None else _Scopes(func, True).formats(site.cursor.resolve())
+    holds, admits = target.holds, target.admits
+    e = site.cursor.resolve()
+    fmts = [] if holds is None and admits is None else _Scopes(func, True).formats(e)
     for cand in target.intermediates:
-        # one that narrows an operand would only move the refusal
-        if holds is not None and not all(f is None or holds(cand, f) for f in fmts):
+        if target.native(cand):
+            # one that narrows an operand would only move the refusal
+            if holds is not None and not all(f is None or holds(cand, f) for f in fmts):
+                continue
+        elif admits is None or not admits(e, cand, fmts):
+            # one the emitter would refuse at this site
             continue
         try:
             return SplitRound.apply(func, cand, where=site.cursor)

@@ -97,7 +97,8 @@ the rounding mode, and FPy's round-to-odd agrees (`inf + -inf` and
 candidate: `double_round_ok` holds for RNE, RTZ and RAZ targets over it
 (FP32, FP16, BF16 and E4M3 checked), and its bounded range is covered by
 `SplitRound._within`, the exact result staying inside the intermediate --
-which the no-overflow condition already requires.  (`_composes_special`
+which the no-overflow condition already requires (for `div`, `sqrt` and
+`fma`, through a magnitude bound; Phase 4).  (`_composes_special`
 fails for saturating and RTZ targets under IEEE overflow to `±inf`, so it is
 not relied on.)  No change to `derive_intermediate`, which stays unbounded
 for its other callers.
@@ -283,6 +284,34 @@ triples: all 256³ is about 16M runs); directed arithmetic
 with `enable_fenv=False`; RNE targets still take an RNE intermediate.
 
 `.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_lowered_roundtrip.py tests/unit/backend/cpp/test_eft_double_round.py`
+
+**Done.**  Diverged from the plan:
+
+- `SplitRound._within` gained a magnitude bound for results with no exact
+  format (`_magnitude`): a quotient is at most `B₁ / 2^e₂`, a square root
+  `max(B₁, 1)`, an `fma` `B₁·B₂ + B₃`.  Without it the round-to-odd
+  intermediate unlocked only RAZ targets: for RTZ and saturating ones the
+  boundary probes fail (the intermediate overflows to `±inf`), and `_within`
+  had no exact format to read for `div` and `sqrt`.  The Design section's
+  claim that `_within` covers them was wrong until this.  A side effect:
+  `div` and `sqrt` under a saturating FP16 target now compile through the
+  RNE intermediate, whose probes failed the same way.  Tests in
+  `test_split_round.py` (`TestBoundedQuotient`): admitted inside FP32,
+  refused past a `2^30` bound.
+- `test_unfold_round.py`'s `test_a_directed_target_without_an_exact_rule_refuses`
+  pinned the refusal this phase lifts; it now checks the split lands under
+  FP32 RTO.
+- `fma` is not in the tests: FP8 products and sums are exact in FP32, so
+  no split happens.
+- The tests check the composition, not the round-to-odd values: dropping
+  the sticky bit in `round_finalize` fails none of them.  For `div` and
+  `sqrt` of `p`-digit operands the exact result is never within about
+  `2^-2p` of a target value unless equal to it (Roux), so any faithful
+  intermediate this wide rounds the same.  Phases 2 and 3 cover the values.
+- Exhaustive over FP8 pairs (E4M3 under RTZ and RAZ, E5M2 under RTZ and
+  saturating; `add`, `sub`, `mul`, `div`, `sqrt`), against the single
+  rounding; RNE targets keep the RNE intermediate; `enable_fenv=False` sets
+  no mode.  About 14 s.
 
 ### Phase 5 - `add3`
 

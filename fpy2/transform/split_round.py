@@ -76,6 +76,7 @@ target's ``NaN`` turns an infinite result into a raised error.
 
 import operator
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Any
 
 from ..analysis import SyntaxCheck
@@ -100,6 +101,7 @@ from ..ast.fpyast import (
     Dim,
     Div,
     Expr,
+    Fma,
     Fst,
     FuncDef,
     Len,
@@ -239,7 +241,7 @@ class _SplitRoundInstance(RoundingRewriter):
         # range, and the rule stays valid exactly where the composition agrees
         # there too -- which is a finite check.
         if isinstance(f2a.bound, RealFloat) and not (
-            self._composes_special(target, f2a) or self._within(exact, f2a)
+            self._composes_special(target, f2a) or self._within(e, exact, f2a)
         ):
             return Declined(
                 'the composition disagrees with the single rounding on a '
@@ -307,16 +309,41 @@ class _SplitRoundInstance(RoundingRewriter):
                 return False
         return True
 
-    @staticmethod
-    def _within(exact: AbstractFormat | None, f2: AbstractFormat) -> bool:
-        """Whether *exact* provably stays inside *f2*'s finite range, so that
-        rounding to *f2* cannot overflow."""
-        if exact is None:
+    def _within(self, e: Expr, exact: AbstractFormat | None, f2: AbstractFormat) -> bool:
+        """Whether *e*'s exact result provably stays inside *f2*'s finite
+        range, so that rounding to *f2* cannot overflow."""
+        if exact is not None:
+            pos, neg = exact.pos_bound, exact.neg_bound
+            if isinstance(pos, float) or isinstance(neg, float):
+                return False        # unbounded result: nothing to prove
+            return pos <= f2.pos_bound and neg >= f2.neg_bound
+        bound = self._magnitude(e)
+        if bound is None or isinstance(f2.pos_bound, float) or isinstance(f2.neg_bound, float):
             return False
-        pos, neg = exact.pos_bound, exact.neg_bound
-        if isinstance(pos, float) or isinstance(neg, float):
-            return False        # unbounded result: nothing to prove
-        return pos <= f2.pos_bound and neg >= f2.neg_bound
+        return bound <= min(f2.pos_bound.as_rational(), -f2.neg_bound.as_rational())
+
+    def _magnitude(self, e: Expr) -> Fraction | None:
+        """A bound on ``|e|``'s exact result where it has no format of its own,
+        from its operands' bounded formats; `None` where there is none."""
+        exps: list[int | float] = []
+        bs: list[Fraction] = []
+        for a in operands(e):
+            f = to_abstract(self.scopes.format_info.by_expr.get(a))
+            if f is None or isinstance(f.bound, float):
+                return None
+            exps.append(f.exp)
+            bs.append(f.bound.as_rational())
+        match e:
+            case Div():
+                # a nonzero divisor on `2^e₂` is at least `2^e₂`
+                e2 = exps[1]
+                return None if isinstance(e2, float) else bs[0] / Fraction(2) ** int(e2)
+            case Sqrt():
+                return max(bs[0], Fraction(1))
+            case Fma():
+                return bs[0] * bs[1] + bs[2]
+            case _:
+                return None
 
     def _wrap(self, t: NamedId, loc: Location | None) -> Expr:
         # an assignment rounds nothing in FPy, so the second rounding is
