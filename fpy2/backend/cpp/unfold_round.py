@@ -13,6 +13,7 @@ from ...number.context.context import Context
 from ...transform import Cursor
 from .. import unfold_round as _u
 from ..unfold_round import UnfoldKind, UnfoldMode, UnfoldSite, UnfoldTarget
+from .rto import rto_admits
 from .target import is_native_ctx, make_op_table
 
 __all__ = ['UnfoldKind', 'UnfoldMode', 'UnfoldSite', 'sites', 'unfold', 'unfold_arith']
@@ -50,6 +51,7 @@ def _target(enable_fenv: bool) -> UnfoldTarget:
             c for c in (IEEEContext(8, 32, RM.RNE), IEEEContext(11, 64, RM.RNE))
             if native(c)
         ),
+        admits=rto_admits,
     )
 
 

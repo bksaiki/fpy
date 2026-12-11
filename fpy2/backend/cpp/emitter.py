@@ -152,6 +152,7 @@ from ...number import (
 )
 from ...number.context.context import Context
 from .ops import CppOp, OpTable, ScalarOpTable
+from .rto import emit_rto, rto_admits, rto_op, rto_type
 from .storage import (
     CppStorage,
     StorageSelectionError,
@@ -1698,6 +1699,11 @@ class CppEmitter(Visitor):
             # No op uses this scope, or the scope is REAL (no fenv mode).
             self._visit_block(stmt.body, ctx)
             return
+        if rto_type(rctx) is not None:
+            # round-to-odd is computed from nearest-even operations
+            with self._fenv_scope(RM.RNE):
+                self._visit_block(stmt.body, ctx)
+            return
         storage = self._validate_context_rm(rctx, at=stmt)
         if (storage is None or storage.is_integer()
                 or isinstance(rctx, MPFixedContext | MPBFixedContext)):
@@ -1934,6 +1940,10 @@ class CppEmitter(Visitor):
                 for a, src, slot in zip(args, srcs, slots)
             ]
 
+        # round-to-odd, inline where the operands' formats admit it
+        if rto_admits(e, active, [self.format_info.by_expr.get(s) for s in srcs]):
+            return self._emit_rto(e, codes, storages, srcs, active)
+
         # (1) direct match
         for sig in sigs:
             if sig.matches(tuple(storages), active):
@@ -1970,6 +1980,21 @@ class CppEmitter(Visitor):
             at=e,
             unfold_answers=bool(advice),
         )
+
+    def _emit_rto(
+        self, e: UnaryOp | BinaryOp | TernaryOp, codes: list[str],
+        storages: list[CppScalar], srcs: list[Expr], active: Context,
+    ) -> str:
+        """*e* rounded to odd by its error-free transformation, emitted inline;
+        `rto_admits` has checked the operands are values of *active*'s format."""
+        op, ty = rto_op(e), rto_type(active)
+        assert op is not None and ty is not None
+        target = self._scalar_for_ctx(active, at=e)
+        args = [
+            self._maybe_cast(code, have, target, at=e, bound_of=src)
+            for code, have, src in zip(codes, storages, srcs)
+        ]
+        return emit_rto(op, ty, args, self.writer, self._fresh_temp)
 
     def _dispatch_unary(self, e: UnaryOp, arg: str) -> str:
         return self._dispatch(e, self.op_table.unary, [(arg, e.arg)])

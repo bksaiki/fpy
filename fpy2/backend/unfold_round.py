@@ -132,6 +132,9 @@ class UnfoldTarget:
     holds: Callable[[Context, FormatBound], bool] | None = None
     """Whether arithmetic under a native context takes an operand of a format
     as it is held, without narrowing it; `None` where every one is."""
+    admits: Callable[[Expr, Context, list[FormatBound]], bool] | None = None
+    """Whether the emitter spells an operation under a context that is not
+    native, given its operands' formats; `None` where it spells none."""
 
 
 class _Scopes:
@@ -198,6 +201,8 @@ def _classify(
         if active is None or active is REAL:
             return None
         if not target.native(active):
+            if target.admits is not None and target.admits(e, active, active_of.formats(e)):
+                return None
             return UnfoldKind.ARITH, active
         if not active_of.wide or target.holds is None:
             return None

@@ -240,6 +240,30 @@ refusal text.
 
 `.venv/bin/python -m pytest -n 8 -q tests/unit/backend/cpp/test_emit_rto.py tests/unit/backend/cpp/test_op_table.py`
 
+**Done.**  `rto_op`, `rto_type` and `rto_admits` (`fpy2/backend/cpp/rto.py`)
+are the one decision the emitter and `UnfoldTarget.admits` share.
+Diverged from the plan:
+
+- A round-to-odd block sets the hardware to nearest-even
+  (`_fenv_scope(RM.RNE)` in `_visit_context`), since the error-free code
+  assumes it; nothing is emitted where the mode is already nearest-even,
+  including under `enable_fenv=False`.  The compiled tests cannot pin this:
+  for the operations tried, a faithful `h` with a correctly signed error
+  already gives round-to-odd through the bit-level final step, so directed
+  hardware (RTZ around a division, RTP around an addition) still produced
+  the right bits.  An emission-order test pins it instead.
+- Tests: programs under FP64 RTO with FP32 operands and under FP32 RTO with
+  FP16 operands, compiled with `-Werror` and run against the interpreter
+  (1,500 inputs each); one inside an RTP block; a declined program keeps
+  its refusal; `unfold_round.sites` reports a declined operation and not an
+  admitted one.  A broken final step fails eight of the nine compiled
+  programs (the ninth, inside RTP, was then made exact: `t - a`).
+- An exact operation under the context (FP32 × FP32 into FP64) is emitted
+  as plain arithmetic by the existing exactness path, before the block;
+  `x * y * x` exercises the multiplication.
+- A loop condition with an admitted operation: the pipeline hoists the
+  loop-invariant operation out, so `_emit_inline`'s guard is not reached.
+
 ### Phase 4 - Round-to-odd intermediates for `DOUBLE_ROUND`
 
 The cpp `_target` (`fpy2/backend/cpp/unfold_round.py`) offers FP32 and FP64

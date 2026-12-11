@@ -16,9 +16,54 @@ nothing to fuse; ``FLT_EVAL_METHOD == 0`` is asserted where the code is emitted.
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
-from ...analysis.format_infer import EftOp
+from ...analysis.format_infer import (
+    AbstractFormat,
+    EftOp,
+    FormatBound,
+    eft_ok,
+    to_abstract,
+)
+from ...ast.fpyast import Add, Div, Expr, Fma, Mul, Sqrt, Sub
+from ...number import RM, Context
+from ...number.format import IEEEFormat
 
-__all__ = ['emit_rto']
+__all__ = ['emit_rto', 'rto_admits', 'rto_op', 'rto_type']
+
+_OPS: dict[type[Expr], EftOp] = {
+    Add: EftOp.ADD, Sub: EftOp.SUB, Mul: EftOp.MUL,
+    Div: EftOp.DIV, Sqrt: EftOp.SQRT, Fma: EftOp.FMA,
+}
+"""The nodes lowered one operation at a time."""
+
+_NATIVE = (('float', IEEEFormat(8, 32)), ('double', IEEEFormat(11, 64)))
+
+
+def rto_op(e: Expr) -> EftOp | None:
+    """*e*'s round-to-odd lowering, if it has one."""
+    return _OPS.get(type(e))
+
+
+def rto_type(ctx: Context) -> str | None:
+    """``float`` or ``double`` where *ctx* rounds to odd in that format."""
+    if ctx.rounding_mode() is not RM.RTO or ctx.is_stochastic():
+        return None
+    fmt = ctx.format()
+    return next((ty for ty, f in _NATIVE if fmt == f), None)
+
+
+def rto_admits(e: Expr, ctx: Context, formats: Sequence[FormatBound]) -> bool:
+    """Whether *e* under *ctx*, its operands of *formats*, is lowered inline."""
+    op = rto_op(e)
+    if op is None or rto_type(ctx) is None:
+        return False
+    afs: list[AbstractFormat] = []
+    for f in formats:
+        af = to_abstract(f)
+        if af is None:
+            return False
+        afs.append(af)
+    return eft_ok(op, ctx, *afs)
+
 
 _UINT = {'float': ('uint32_t', 32), 'double': ('uint64_t', 64)}
 """The unsigned type holding a float type's bits, and its width."""
