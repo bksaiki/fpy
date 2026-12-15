@@ -27,27 +27,18 @@ def to_anf(func: Function) -> Function:
     Rewrite `func` into administrative normal form: every proper subexpression
     of a statement becomes a name, a literal or a nullary constant.
 
-    Takes no `where`: normal form is not a per-site decision, so this rewrites
-    the whole function.
+    Rewrites the whole function; takes no `where`.
 
-    **Requires hoistable form.**  A name has to go in a statement slot running
-    exactly as often, and under exactly the same condition, as the expression it
-    replaces.  A ternary arm, an ``and``/``or`` tail and a ``while`` condition
-    have no such slot, so where one of those holds something needing a statement
-    this raises :class:`~fpy2.strategies.TransformError` rather than return a
-    program that looks normalized and is not.
-    :func:`fpy2.strategies.to_hoistable` is what gives those positions a slot;
-    run it first.  The gate is narrow -- it asks what *this* pass would have to
-    name -- so a ternary over pure arithmetic is accepted and left nested, where
-    ``to_hoistable`` would flatten it.
+    Requires hoistable form: run :func:`fpy2.strategies.to_hoistable` first.
+    Where a ternary arm, an ``and``/``or`` tail or a ``while`` condition holds
+    something that needs a statement, this raises
+    :class:`~fpy2.strategies.TransformError`.  A ternary over pure arithmetic
+    is accepted and left nested.
 
-    **What it leaves.**  Only scalars are bound: a name holding a list is a
-    second *place*, which decides whether the C++ backend can drop the list's
-    shared handle.  So a chain of subscripts is named at its outermost scalar
-    and the aggregate spine stays inline.  A comprehension's element and
-    iterables keep whatever nesting they had -- that is not a precondition
-    failure, and :meth:`fpy2.transform.ANF.refusals` reports each with the
-    reason.
+    Only scalars are bound: a chain of subscripts is named at its outermost
+    scalar and the aggregate spine stays inline.  A comprehension's element
+    and iterables keep their nesting; :meth:`fpy2.transform.ANF.refusals`
+    reports each with the reason.
 
     Cursors do not forward across this pass.
 
@@ -91,34 +82,25 @@ def to_hoistable(func: Function) -> Function:
     every expression node ends up evaluated exactly once, unconditionally,
     whenever its enclosing statement is reached.
 
-    Takes no `where`: normal form is not a per-site decision, so this rewrites
-    the whole function.
+    Rewrites the whole function; takes no `where`.
 
-    **Why a schedule wants it.**  A rewrite needing to emit a statement has
-    nowhere to put one inside an expression, so it declines to enter a
-    conditionally- or repeatedly-evaluated position:
-    :func:`fpy2.strategies.elim_round` and :func:`fpy2.strategies.insert_round`
-    both leave a ternary arm alone.  This pass gives each such position a
-    statement slot -- a ternary becomes an ``if``/``else``, an ``and``/``or``
-    tail becomes guarded statements, and a ``while`` loop is rotated so its
-    condition is evaluated once before the loop and once at the end of the body.
-    :func:`fpy2.strategies.comp_to_loop` is the same move for a comprehension,
-    and must run *first*: the loop body it generates is the slot a
-    comprehension's element lacked.
+    A ternary becomes an ``if``/``else``, an ``and``/``or`` tail becomes
+    guarded statements, and a ``while`` loop is rotated so its condition is
+    evaluated once before the loop and once at the end of the body.  A rotated
+    condition exists in two places, so a later rewrite aimed at one copy must
+    be aimed at the other too.  An expression is named only where a lowering
+    to its right would otherwise be hoisted above it.
 
-    **Weaker than** :func:`fpy2.strategies.to_anf`, which requires this and
-    additionally binds every nameable subexpression to a name -- what a backend
-    needs and a rewrite does not.  This names an expression only where a lowering
-    to its right would otherwise be hoisted above it and change the order of
-    evaluation.
+    Rewrites that emit statements, such as :func:`fpy2.strategies.elim_round`
+    and :func:`fpy2.strategies.insert_round`, leave a ternary arm alone; run
+    this first to reach it.  For a comprehension, run
+    :func:`fpy2.strategies.comp_to_loop` before this.
+    :func:`fpy2.strategies.to_anf` requires this form and also names every
+    nameable subexpression.
 
-    **What it leaves.**  A comprehension, which nothing raises about;
-    An ``assert``'s message is the same -- evaluated only on failure, with no
-    slot that runs then.  :meth:`fpy2.transform.Hoistable.refusals` reports both,
-    and is empty exactly when the whole function is hoistable.
-
-    One thing to know: a rotated condition exists in *two* places, so a later
-    rewrite aimed at one copy must be aimed at the other too.
+    Comprehensions and ``assert`` messages are left as is;
+    :meth:`fpy2.transform.Hoistable.refusals` reports both, and is empty
+    exactly when the whole function is hoistable.
 
     Cursors do not forward across this pass.
 
@@ -155,8 +137,7 @@ def to_hoistable(func: Function) -> Function:
                 return t
 
     The ternary is lowered because its second arm is not an atom; ``y``'s
-    right-hand side is left exactly as written, where
-    :func:`fpy2.strategies.to_anf` would name both products.
+    right-hand side is left as written.
     """
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
@@ -170,26 +151,19 @@ def single_exit(func: Function) -> Function:
 
     An early return becomes an assignment to one result name, and the
     statements that would have followed move into the branch that falls
-    through.  Nothing is duplicated: an arm that returns cannot reach what
-    follows it.
+    through.  Nothing is duplicated.  Rewrites the whole function; takes no
+    `where`.
 
-    Takes no `where`: a function has one exit structure, not one per return, so
-    this is not a per-site decision.
+    Run this before :class:`fpy2.backend.FPCoreCompiler` and
+    :func:`fpy2.strategies.inline`, which reject multiple returns (in a
+    callee, for `inline`), and before :func:`fpy2.strategies.simplify_if`,
+    which refuses a `return` inside a branch.
 
-    **Why a schedule wants it.**  Three consumers cannot express an early exit.
-    :class:`fpy2.backend.FPCoreCompiler` rejects multiple returns outright;
-    :func:`fpy2.strategies.inline` refuses a callee with more than one, so a
-    caller cannot be flattened; and :func:`fpy2.strategies.simplify_if` refuses
-    a `return` inside a branch, so the function cannot be put in expression
-    form.  Running this first removes the shape all three decline.
-
-    **What it refuses.**  A `return` inside a loop -- rewriting one needs a flag
-    suppressing the rest of the body and every later iteration, since FPy has no
-    `break`.  Such a loop unrolls away where its trip count is known
-    (:func:`fpy2.strategies.unroll_for`), after `Specialize` has fixed the
-    length.  A `return` under a `with` whose body only *sometimes* returns is
-    refused too: moving the continuation inside would change its rounding
-    context.
+    Refuses a `return` inside a loop; such a loop unrolls away with
+    :func:`fpy2.strategies.unroll_for` where its trip count is known, after
+    `Specialize` has fixed the length.  Also refuses a `return` under a `with`
+    whose body only sometimes returns, since moving the continuation inside
+    would change its rounding context.
 
     Cursors do not forward across this pass.
 
@@ -247,18 +221,14 @@ def simplify(
     """:class:`fpy2.transform.Simplify` over *func*: constant folding, copy
     propagation and dead-code elimination to a fixpoint.
 
-    The two ``enable_const_fold_*`` flags forward to
-    :class:`ConstFold`'s ``enable_context`` / ``enable_op`` knobs
-    (ignored when ``enable_const_fold=False``).  Context folding is off by
-    default: it replaces a ``with``-block's expression with the resolved
+    The two ``enable_const_fold_*`` flags forward to :class:`ConstFold`'s
+    ``enable_context`` / ``enable_op`` knobs (ignored when
+    ``enable_const_fold=False``).  Context folding is off by default: it
+    replaces a ``with``-block's expression with the resolved
     :class:`~fpy2.Context` object, whose ``repr`` is not FPy source for
-    anything but the named formats, so the result no longer re-parses.  Pass
-    ``enable_const_fold_context=True`` where an opaque context is wanted --
-    a consumer that needs a resolved value folds it itself, as the FPCore
-    backend does.
+    anything but the named formats, so the result no longer re-parses.
 
-    Cursors do not forward across this pass: it rewrites at sites it does
-    not report.
+    Cursors do not forward across this pass.
 
     Examples
     --------
@@ -302,40 +272,29 @@ def simplify_if(
     """:class:`fpy2.transform.SimplifyIf` over *func*: every `if` statement
     becomes an `if` expression, with each merged variable made explicit.
 
-    An arm whose statements are all plain assignments is reduced to one
-    expression per name and placed *inside* the `IfExpr`, which is lazy, so it
-    keeps its guard.  An arm that cannot be reduced -- a loop, a list write, a
-    nested `if` left unrewritten by ``where`` -- is hoisted into the enclosing
-    block and runs unconditionally.
+    An arm of plain assignments is reduced to one expression per name inside
+    the lazy `IfExpr`, so it keeps its guard.  An arm that cannot be reduced
+    (a loop, a list write, a nested `if` left unrewritten by ``where``) is
+    hoisted into the enclosing block and runs unconditionally.
 
-    Refusals are judged on the arm as written, before it is known to inline, so
-    an arm that would have inlined can still be declined.  A construct that
-    could change which value the function produces, or that aborts where the
-    program asked to, is declined under every mode: `return`, `assert`, an
-    effect, a list write, `while`, `for`, `fp.cast`, a call to another FPy
-    function, and any operation under an `ASSERT` overflow context.  That last
-    is keyed on whether an operation consults the rounding context, not on its
-    node class, so `x * x` overflows there exactly as `fp.round(x)` would.  A
-    declined `if` is no site: it is left in place, and :func:`refusals` says
-    why.  A cursor naming one raises :class:`~fpy2.transform.TransformDeclined`.
+    Refusals are judged on the arm as written.  Under every mode, an `if` is
+    declined if an arm contains `return`, `assert`, an effect, a list write,
+    `while`, `for`, `fp.cast`, a call to another FPy function, or any
+    operation that consults the rounding context under an `ASSERT` overflow
+    context.  A declined `if` is left in place and :func:`refusals` says why;
+    a cursor naming one raises :class:`~fpy2.transform.TransformDeclined`.
 
     ``where`` names one site: an index counting `if` statements in visit
     order, or a cursor or region, which takes the sites at or beneath it.
-    ``None`` rewrites every one.  A nested `if` left behind is sound: it
-    becomes unconditional, but a branch body is effect-free by this pass's own
-    refusals, so the value it computes is discarded by the enclosing
-    `IfExpr`.
+    ``None`` rewrites every one.
 
-    ``strict`` also declines what cannot be *shown* to be preserved: an
-    out-of-range subscript, an operation under an unresolved context, and one
-    whose context cannot hold an infinity or NaN it might produce
-    (`fp.logb(0)` under `fp.INTEGER`).  The default admits all three, so
-    ``strict`` is conservative in an unannotated function and most useful
+    ``strict`` also declines an out-of-range subscript, an operation under an
+    unresolved context, and one whose context cannot hold an infinity or NaN
+    it might produce (`fp.logb(0)` under `fp.INTEGER`).  It is most useful
     after :func:`monomorphize`, which makes contexts concrete.
 
     Cursors forward across this pass.  A rewritten `if` forwards to the region
-    that replaced it; a cursor naming a statement *inside* a branch does not,
-    since that subtree was rebuilt and renamed.
+    that replaced it; a cursor naming a statement inside a branch does not.
 
     Examples
     --------
@@ -367,18 +326,13 @@ def simplify_if(
 
 def close(func: Function) -> Function:
     """
-    Close `func` over its captured *data* values, materializing each as
-    a leading assignment ``x = <value>``.
+    Close `func` over its captured data values, materializing each as a
+    leading assignment ``x = <value>``.
 
-    Only values with an FPy literal form — numbers, booleans, and
-    tuples/lists thereof — are bound. Captures with no literal form
-    (a called function, a module, a rounding context) are left free
-    for their own resolving machinery.
-
-    Baking the captured values in makes the result self-contained and
-    visible to later passes; the bound values are those at the time of
-    the call, so subsequent changes to the captured globals no longer
-    affect the function.
+    Only values with an FPy literal form (numbers, booleans, and tuples/lists
+    thereof) are bound; other captures, such as a called function, a module
+    or a rounding context, are left free.  Values are bound as of the call, so
+    later changes to the captured globals do not affect the result.
 
     Parameters
     ----------
@@ -419,28 +373,21 @@ def monomorphize(
     args: Collection[Type | None] | None = None
 ) -> Function:
     """
-    Specialize `func` to a rounding context and/or argument types.
-
-    Pinning a context or concrete argument formats is what lets later
-    passes act on them, e.g. :func:`fpy2.strategies.simplify` folding
-    the context and eliminating rounding operations that the
-    pinned formats make identities.
+    Specialize `func` to a rounding context and/or argument types, so later
+    passes such as :func:`fpy2.strategies.simplify` can act on them.
 
     Parameters
     ----------
     func : Function
         The function to transform.
     ctx : Context | None
-        The rounding context to pin as the function's caller context.
-        If the function already pins a context (``@fp.fpy(ctx=...)``),
-        the pin wins, so requesting a non-equivalent context raises
-        rather than silently doing nothing. If `None`, the context is
-        unchanged.
+        The rounding context to pin as the function's caller context, or
+        `None` to leave it unchanged.  A context already pinned with
+        ``@fp.fpy(ctx=...)`` wins, so a non-equivalent `ctx` raises.
     args : Collection[Type | None] | None
-        One entry per parameter (e.g. ``fpy2.types.RealType(fp.FP32)``);
-        a `None` entry leaves that parameter's annotation unchanged.
-        Each entry must be consistent with the inferred parameter type.
-        If `None`, all annotations are unchanged.
+        One entry per parameter (e.g. ``fpy2.types.RealType(fp.FP32)``),
+        each consistent with the inferred parameter type.  A `None` entry
+        leaves that annotation unchanged; `None` leaves all unchanged.
 
     Returns
     -------
@@ -505,21 +452,18 @@ def inline(
     func : Function
         The function to transform.
     where : int | Cursor | None
-        Which call site to inline, among the candidates -- calls to FPy
-        functions that pass the `funcs` filter. An
-        :class:`fpy2.strategies.ExprCursor` names one call exactly, since the
-        candidates *are* expressions; an index counts them in visit order,
-        outermost-first; and a statement cursor or region takes every candidate
-        call at or beneath it, which is coarser -- a statement holding two
-        candidate calls names both. If `None`, inline every candidate site.
+        Which candidate call to inline (a call to an FPy function that passes
+        the `funcs` filter): an index counts candidates in visit order,
+        outermost-first; an :class:`fpy2.strategies.ExprCursor` names one
+        call; a statement cursor or region takes every candidate at or
+        beneath it.  If `None`, inline every candidate.
     funcs : Iterable[Function] | None
-        Restrict inlining to calls to these functions.
-        If `None`, every call to an FPy function is a candidate.
+        Restrict inlining to calls to these functions.  If `None`, every call
+        to an FPy function is a candidate.
     recursive : bool
-        If `True` (the default), inlined callee bodies are themselves
-        fully inlined before being spliced into `func`, so an inlined
-        site leaves no user-function calls behind. If `False`, only one
-        level of calls is inlined.
+        If `True` (the default), callee bodies are fully inlined before being
+        spliced in, so an inlined site leaves no user-function calls behind.
+        If `False`, only one level of calls is inlined.
 
     Returns
     -------
@@ -529,17 +473,13 @@ def inline(
     Raises
     ------
     CallGraphError
-        If the call graph reachable from `func` contains a cycle
-        (FPy forbids recursion; inlining a recursive call would not
-        terminate).
+        If the call graph reachable from `func` contains a cycle.
     TransformReferenceError
         If `where` does not correspond to a candidate call site.
     RuntimeError
-        If a callee cannot be inlined: its body must end in exactly
-        one trailing `return` statement, its free variables must not
-        conflict with the caller's, and the call must not be in a
-        `while` condition (the spliced body would be evaluated only
-        once, before the loop).
+        If a callee cannot be inlined: its body must end in exactly one
+        trailing `return` statement, its free variables must not conflict
+        with the caller's, and the call must not be in a `while` condition.
 
     Examples
     --------
@@ -581,18 +521,13 @@ def inline(
 
 def lift_context(func: Function) -> Function:
     """
-    Lift statically-known context expressions in `func` to the
-    top level.
+    Lift statically-known context expressions in `func` to the top level.
 
-    Every expression that provably evaluates to a rounding context
-    (e.g. a ``fp.IEEEContext(11, 64)`` constructor call) is hoisted to
-    a leading ``ctxN = ...`` assignment and its use sites become
-    variable references. In particular, a context constructed inside a
-    loop body is built once, before the loop, instead of once per
-    iteration.
-
-    Context expressions that cannot be statically evaluated (e.g. built
-    from an argument) are left in place. The pass is idempotent.
+    Every expression that provably evaluates to a rounding context (e.g. a
+    ``fp.IEEEContext(11, 64)`` constructor call) is hoisted to a leading
+    ``ctxN = ...`` assignment and its use sites become variable references.
+    Context expressions that cannot be statically evaluated (e.g. built from
+    an argument) are left in place.  The pass is idempotent.
 
     Parameters
     ----------
@@ -637,16 +572,13 @@ def drop_asserts(func: Function) -> Function:
     """
     Remove every ``assert`` from `func`.
 
-    **This changes what the program does.** The other strategies preserve a
-    function's result; this one does not. An input that made `func` abort
-    makes the result return whatever the unasserted code computes for it.
+    **This changes what the program does.**  Unlike the other strategies, it
+    does not preserve the function's result: an input that made `func` abort
+    now returns whatever the unasserted code computes for it.  Use it for a
+    target that cannot express an assertion.
 
-    It is for a target that cannot spell an assertion, where the choice is
-    between declining the program and compiling the rest of it.
-
-    FPy admits no empty block, so a statement whose body held only assertions
-    is removed with them, and a two-armed ``if`` that loses one arm becomes a
-    one-armed one over the other.
+    A statement whose body held only assertions is removed with them, and a
+    two-armed ``if`` that loses one arm becomes a one-armed one over the other.
 
     Parameters
     ----------
@@ -672,9 +604,6 @@ def drop_asserts(func: Function) -> Function:
         @fp.fpy
         def recip(x):
             return (1 / x)
-
-    where ``recip(0)`` raised before and is now the target's own answer for
-    dividing by zero.
     """
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
