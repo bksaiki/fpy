@@ -122,9 +122,10 @@ class UnfoldTarget:
     rounding, `Len` is exact -- so it has no signature to miss."""
 
     intermediates: tuple[Context, ...]
-    """Native contexts to offer as an intermediate, narrowest first: the
-    intermediate's width becomes the arithmetic's storage, and a wider one is
-    never *less* admissible."""
+    """Contexts to offer as an intermediate, in order of preference: native
+    ones, or ones `admits` accepts per operation.  Narrower first among the
+    same kind: the intermediate's width becomes the arithmetic's storage, and
+    a wider one is never *less* admissible."""
 
     post: Callable[[FuncDef], FuncDef] = lambda f: f
     """Run after the roundings are lowered."""
@@ -132,6 +133,9 @@ class UnfoldTarget:
     holds: Callable[[Context, FormatBound], bool] | None = None
     """Whether arithmetic under a native context takes an operand of a format
     as it is held, without narrowing it; `None` where every one is."""
+    admits: Callable[[Expr, Context, list[FormatBound]], bool] | None = None
+    """Whether the emitter spells an operation under a context that is not
+    native, given its operands' formats; `None` where it spells none."""
 
 
 class _Scopes:
@@ -198,6 +202,8 @@ def _classify(
         if active is None or active is REAL:
             return None
         if not target.native(active):
+            if target.admits is not None and target.admits(e, active, active_of.formats(e)):
+                return None
             return UnfoldKind.ARITH, active
         if not active_of.wide or target.holds is None:
             return None
@@ -239,19 +245,32 @@ def _split_arith(
 
     `SplitRound` owns the soundness -- it holds the correct-double-rounding
     rules and refuses what they do not cover -- so this only proposes.  Which
-    is why the candidates are *native* contexts and not
-    :func:`derive_intermediate`'s: that one is deliberately unbounded, so the
-    composition agrees at the ends of the range, but unbounded arithmetic is no
-    more emittable than the target's own.
+    is why the candidates are contexts the emitter spells -- native ones, and
+    ones it admits per operation -- and not :func:`derive_intermediate`'s: that
+    one is deliberately unbounded, so the composition agrees at the ends of the
+    range, but unbounded arithmetic is no more emittable than the target's own.
 
     A refusal is an ordinary outcome: an operation with no rule keeps the
     refusal it has.
     """
-    holds = target.holds
-    fmts = [] if holds is None else _Scopes(func, True).formats(site.cursor.resolve())
+    holds, admits = target.holds, target.admits
+    e = site.cursor.resolve()
+    fmts: list[FormatBound] | None = None
+
+    def formats() -> list[FormatBound]:
+        # format inference is a whole-program pass: only for a candidate that asks
+        nonlocal fmts
+        if fmts is None:
+            fmts = _Scopes(func, True).formats(e)
+        return fmts
+
     for cand in target.intermediates:
-        # one that narrows an operand would only move the refusal
-        if holds is not None and not all(f is None or holds(cand, f) for f in fmts):
+        if target.native(cand):
+            # one that narrows an operand would only move the refusal
+            if holds is not None and not all(f is None or holds(cand, f) for f in formats()):
+                continue
+        elif admits is None or not admits(e, cand, formats()):
+            # one the emitter would refuse at this site
             continue
         try:
             return SplitRound.apply(func, cand, where=site.cursor)

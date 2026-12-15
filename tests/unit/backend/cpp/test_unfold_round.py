@@ -242,9 +242,10 @@ class TestUnfoldArith:
         mono = self._mono(f, target)
         assert 'with fp.FP64:' in mono.with_ast(unfold_arith(mono.ast)).format()
 
-    def test_a_directed_target_without_an_exact_rule_refuses(self):
-        """`div` has no exact result to hold and no rule under a directed
-        target, so it keeps its refusal."""
+    def test_a_directed_target_without_an_exact_rule_takes_round_to_odd(self):
+        """`div` has no exact result to hold and no per-operation rule under a
+        directed target; Figure 8 composes it over a round-to-odd intermediate,
+        which the emitter spells for `FP16` operands."""
         target = fp.IEEEContext(5, 16, fp.RoundingMode.RTZ)
 
         @fp.fpy(ctx=target)
@@ -252,7 +253,8 @@ class TestUnfoldArith:
             return x / y
 
         mono = self._mono(f, target)
-        assert unfold_arith(mono.ast) is mono.ast
+        out = mono.with_ast(unfold_arith(mono.ast)).format()
+        assert 'with IEEEContext(es=8, nbits=32, rm=RoundingMode.RTO' in out
 
     def test_every_site_is_taken(self):
         @fp.fpy(ctx=fp.FP16)

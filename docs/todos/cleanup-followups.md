@@ -20,6 +20,16 @@ Open items left by the 2026-11 code review and cleanup (#369, #370).
 
 ## Bugs
 
+- **GCC moves floating-point operations across `fesetround`.**  At `-O2`,
+  even with `-frounding-math` (GCC bug 34678), the C++ backend's `with`
+  blocks under a non-default mode can miscompile: `with FP64: s = x / y`
+  then `with FP32(rm=RTZ): u = round(s)`, `x = 13839190·2⁻²³`,
+  `y = 9970599·2⁻²¹`, gives `11643387·2⁻²⁵` for `11643386·2⁻²⁵`, the
+  conversion scheduled after the mode is restored.  At `-O0` it is right.
+  Round-to-odd blocks inside directed ones share it, relying on the same
+  switch to nearest.  Needs a barrier the optimizer respects around each
+  mode change.
+
 - **Format inference refines from `abs(x)` as if it were exact.**
   `_implied_magnitude` reads `abs(x) <= c` as `|x| <= c`, but `abs` rounds
   under its context: under `MPFixedContext(-1, RTZ)`, `abs(1.9) <= 1`, and
