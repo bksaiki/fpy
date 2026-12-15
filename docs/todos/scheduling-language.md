@@ -51,11 +51,25 @@ sampled inputs.
 
 ## 5. Combinators, in user space
 
-`seq`, `try_else` and repeat-until-declined, a few lines of plain Python each
-since strategies share one type (`Function -> Function`). Ship a handful in
-`fpy2.strategies`, mostly as documentation of the intended style. No traversal
-language (`topDown` / `bottomUp`): FPy's transforms are flat and
-statement-level.
+**Done**: `attempt`, `repeat`, `predicate`, `foreach`, `seq` and `first`
+(`fpy2/strategies/combinators.py`), with Exo 2's spellings where Exo has one.
+
+- Arguments are forwarded (`ParamSpec`), not bound with `partial`: the program
+  is the first positional parameter, and a `where` comes from the program being
+  scheduled.
+- Failure is `TransformDeclined` alone. A `TransformReferenceError` names
+  nothing and propagates.
+- `repeat` runs a whole-program step until the body and `FuncMeta` stop
+  changing, with no internal limit (as in Exo and Coq); `at_most` bounds a step
+  that may not converge. It refuses a `where`, whose site the first pass
+  consumes.
+- `foreach` needs its sites in separate statements: a cursor inside a
+  rewritten statement does not forward. `to_anf` guarantees this.
+- No FPy-specific combinators: the candidates (anchored sequences, site
+  filters, a checked step, a cleanup wrapper) reduce to these, a `predicate`,
+  or item 4's verification.
+- No traversal language (`topDown` / `bottomUp`): FPy's transforms are flat
+  and statement-level.
 
 ## 6. Inspection for conditional schedules
 

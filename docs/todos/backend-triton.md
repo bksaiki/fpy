@@ -138,7 +138,7 @@ loop, and `_one_list` blocks it after the loop; no probe gave a wrong bound.
 It checks poles and bounded-format overflow, but not a `round` of an infinity
 or NaN under a context without one, which raises: `SimplifyIf` can turn a
 guarded `round(x * 1024)` at `x = inf` into a raise.  Only the opt-in
-`fpy2.strategies.if_simplify` runs it.  **Provisional:** a refusal keyed on
+`fpy2.strategies.simplify_if` runs it.  **Provisional:** a refusal keyed on
 `enable_inf` / `enable_nan`.
 
 ### `max` / `min` of an `fp16` value and a Python float?
