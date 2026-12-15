@@ -26,21 +26,26 @@ from ..transform import (
     UnfoldZip,
     WhileUnroll,
 )
-from .comp_lower import comp_to_loop
-from .fixed_rescale import rescale_fixed
-from .float_lower import float_to_fixed
-from .func_inline import inline
-from .if_simplify import simplify_if
-from .invariant_hoist import hoist_invariant
-from .iter_unfold import unfold_enumerate, unfold_zip
-from .loop_split import split
-from .loop_unroll import unroll_for, unroll_while
-from .neg_zero_unfold import unfold_neg_zero
-from .overflow_unfold import unfold_overflow
-from .round_insert import insert_round
-from .round_split import split_round
-from .scale_hoist import hoist_scale
-from .special_unfold import unfold_special
+from .loops import (
+    comp_to_loop,
+    hoist_invariant,
+    split,
+    unfold_enumerate,
+    unfold_zip,
+    unroll_for,
+    unroll_while,
+)
+from .normalize import inline, simplify_if
+from .rounding import (
+    float_to_fixed,
+    hoist_scale,
+    insert_round,
+    rescale_fixed,
+    split_round,
+    unfold_neg_zero,
+    unfold_overflow,
+    unfold_special,
+)
 
 _REFUSALS: dict[Callable, Callable] = {
     unfold_special: UnfoldSpecial.refusals,

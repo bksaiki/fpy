@@ -16,33 +16,41 @@ from ..transform import (
     TransformError,
     TransformReferenceError,
 )
-from .anf import to_anf
-from .assert_elim import drop_asserts
-from .comp_lower import comp_to_loop
-from .context_lift import lift_context
-from .exit_single import single_exit
-from .fixed_rescale import rescale_fixed
-from .float_lower import float_to_fixed
-from .free_var import close
-from .func_inline import inline
-from .hoistable import to_hoistable
-from .if_simplify import simplify_if
-from .invariant_hoist import hoist_invariant
-from .iter_elim import elim_iter
-from .iter_unfold import unfold_enumerate, unfold_zip
-from .loop_split import split
-from .loop_unroll import unroll_for, unroll_while
-from .mono import monomorphize
-from .neg_zero_unfold import unfold_neg_zero
-from .overflow_unfold import unfold_overflow
-from .reduce_fusion import fuse
-from .round_elim import elim_round
-from .round_insert import insert_round
-from .round_split import split_round
-from .scale_hoist import hoist_scale
-from .simple import simplify
+from .loops import (
+    comp_to_loop,
+    elim_iter,
+    fuse,
+    hoist_invariant,
+    split,
+    unfold_enumerate,
+    unfold_zip,
+    unroll_for,
+    unroll_while,
+)
+from .normalize import (
+    close,
+    drop_asserts,
+    inline,
+    lift_context,
+    monomorphize,
+    simplify,
+    simplify_if,
+    single_exit,
+    to_anf,
+    to_hoistable,
+)
+from .rounding import (
+    elim_round,
+    float_to_fixed,
+    hoist_scale,
+    insert_round,
+    rescale_fixed,
+    split_round,
+    unfold_neg_zero,
+    unfold_overflow,
+    unfold_special,
+)
 from .sites import refusals, sites
-from .special_unfold import unfold_special
 
 __all__ = [
     'BlockCursor',
