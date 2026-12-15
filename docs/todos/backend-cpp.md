@@ -519,7 +519,7 @@ final step on the bits.  It is emitted only where `eft_ok`
 hypotheses of mpfx-lean's `Mpfx/Eft.lean` -- and otherwise refused; a
 round-to-odd block sets the hardware to nearest-even.  The code assumes IEEE
 nearest-even arithmetic in `float` and `double`: no `-ffast-math`, no
-flush-to-zero.
+`-ffp-contract=fast`, no flush-to-zero.
 
 `DOUBLE_ROUND` offers FP32 and FP64 round-to-odd as intermediates after the
 nearest ones, where the emitter would admit the operation; `SplitRound` accepts

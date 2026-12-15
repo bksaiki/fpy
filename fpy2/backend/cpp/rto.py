@@ -9,8 +9,10 @@ odd and otherwise steps to its neighbor toward the error.  Emitted only where
 operands, a zero divisor and a non-positive square root take the nearest-even
 operation, whose result the rounding mode does not change.
 
-Products and their errors go through ``std::fma``, so FMA contraction has
-nothing to fuse; ``FLT_EVAL_METHOD == 0`` is asserted where the code is emitted.
+Each operation is its own statement, which contraction within a statement
+(clang's default) leaves alone; ``-ffp-contract=fast`` fuses across statements
+and breaks ``fma``'s.  ``FLT_EVAL_METHOD == 0`` is asserted where the code is
+emitted.
 """
 
 from collections.abc import Callable, Sequence

@@ -3,9 +3,8 @@ The round-to-odd code :func:`emit_rto` emits inline, against the oracle
 (:func:`tests.unit.analysis.eft_oracle.eft_round`), bit for bit.
 
 Lean proves the algorithm; the oracle runs it with Lean's final step.  This
-checks what neither covers: that the C++ is that algorithm, that its bit
-manipulation is the final step, and that the compiler leaves its nearest-even
-operations alone -- so it runs again under ``-ffp-contract=fast``.
+checks what neither covers: that the C++ is that algorithm, and that its bit
+manipulation is the final step.
 
 Cases are the ones a lowering would emit: finite operands `eft_ok` admits, at
 the native formats' limits and at random, and the non-finite, zero-divisor and
@@ -30,12 +29,7 @@ from tests.unit.analysis.eft_oracle import eft_round, tight_format
 
 _CXX = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')
 
-_BUILDS = {
-    'plain': ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror'],
-    # `-march=native` gives it FMA instructions to contract into, where the host has them
-    'contract': ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror', '-march=native',
-                 '-ffp-contract=fast'],
-}
+_FLAGS = ['-std=c++11', '-O2', '-Wall', '-Wextra', '-Werror']
 
 _ARITY = {
     EftOp.ADD: 2, EftOp.SUB: 2, EftOp.MUL: 2, EftOp.DIV: 2,
@@ -102,23 +96,19 @@ int main() {
 
 
 @pytest.fixture(scope='module')
-def drivers():
+def driver():
     if _CXX is None:
         pytest.skip('no C++ compiler')
     cc = CppCompiler()
     fns = [_function(op, ty) for ty in (CppScalar.F32, CppScalar.F64) for op in _ARITY]
     src = '\n'.join([cc.prelude(), *fns, _dispatch('float'), _dispatch('double'), _DRIVER])
     with tempfile.TemporaryDirectory() as td:
-        cpp = Path(td) / 'd.cpp'
+        cpp, exe = Path(td) / 'd.cpp', Path(td) / 'd'
         cpp.write_text(src)
-        exes = {}
-        for name, flags in _BUILDS.items():
-            exe = Path(td) / name
-            build = subprocess.run([_CXX, *flags, '-o', str(exe), str(cpp)],
-                                   capture_output=True, text=True)
-            assert build.returncode == 0, build.stderr[-3000:]
-            exes[name] = exe
-        yield exes
+        build = subprocess.run([_CXX, *_FLAGS, '-o', str(exe), str(cpp)],
+                               capture_output=True, text=True)
+        assert build.returncode == 0, build.stderr[-3000:]
+        yield exe
 
 
 _F32 = IEEEContext(8, 32, RM.RTO)
@@ -207,17 +197,16 @@ def _same(a: Float, b: Float) -> bool:
     return a == b and (not a.is_zero() or a.s == b.s)
 
 
-@pytest.mark.parametrize('build', list(_BUILDS))
 @pytest.mark.parametrize('ctx', [_F32, _F64], ids=['fp32', 'fp64'])
 @pytest.mark.parametrize('op', list(EftOp), ids=lambda op: op.name)
-def test_inline_matches_oracle(drivers, op: EftOp, ctx: IEEEContext, build: str):
+def test_inline_matches_oracle(driver, op: EftOp, ctx: IEEEContext):
     cases = _cases(op, ctx)
     assert len(cases) > 100
     stdin = '\n'.join(
         f'{op.value} {ctx.nbits} {len(xs)} ' + ' '.join(f'{ctx.encode(x):x}' for x in xs)
         for xs in cases
     )
-    run = subprocess.run([str(drivers[build])], input=stdin, capture_output=True, text=True)
+    run = subprocess.run([str(driver)], input=stdin, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     got = [ctx.decode(int(h, 16)) for h in run.stdout.split()]
     assert len(got) == len(cases)
