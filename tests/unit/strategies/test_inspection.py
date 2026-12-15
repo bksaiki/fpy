@@ -1,9 +1,14 @@
 """Unit tests for the inspection queries, each on real programs."""
 
+from typing import Any
+
 import pytest
 
 import fpy2 as fp
+from fpy2.analysis import FormatAnalysis, FormatInfer
 from fpy2.analysis.format_infer import SetFormat
+from fpy2.ast import FuncDef
+from fpy2.ast.accessors import BlockField, ExprField
 from fpy2.function import Function
 from fpy2.strategies import (
     Cursor,
@@ -92,26 +97,28 @@ def _mono(f: Function, ctx: fp.Context, n: int) -> Function:
     return monomorphize(f, args=[RealType(ctx)] * n)
 
 
-def _at(f: Function, *steps: tuple[str, int]) -> ExprCursor:
-    """The expression of the statement at `steps`: (block field, index) pairs
-    below the function body, the first being the body's own index."""
-    (_, i), *rest = steps
+_STMT_EXPRS: tuple[ExprField, ...] = ('expr', 'cond', 'ctx')
+
+
+def _at(f: Function, i: int, *steps: tuple[BlockField, int]) -> ExprCursor:
+    """The expression of body statement `i`, or of the statement `steps`
+    (block field, index) pairs below it."""
     stmt = FuncBody().stmt(i)
-    for field, j in rest:
-        stmt = stmt.block(field).stmt(j)  # type: ignore[arg-type]
-    for field in ('expr', 'cond', 'ctx'):
+    for field, j in steps:
+        stmt = stmt.block(field).stmt(j)
+    for name in _STMT_EXPRS:
         try:
-            return ExprCursor(f.ast, stmt.expr(field))  # type: ignore[arg-type]
+            return ExprCursor(f.ast, stmt.expr(name))
         except TransformReferenceError:
             continue
-    raise AssertionError(f'no expression at {steps}')
+    raise AssertionError(f'no expression at body[{i}] {steps}')
 
 
 def test_context_at_names_the_enclosing_scope() -> None:
-    add = _at(_scoped, ('body', 0), ('body', 0))
-    test = _at(_scoped, ('body', 0), ('body', 1))
-    mul = _at(_scoped, ('body', 0), ('body', 1), ('body', 0), ('body', 0))
-    ret = _at(_scoped, ('body', 1))
+    add = _at(_scoped, 0, ('body', 0))
+    test = _at(_scoped, 0, ('body', 1))
+    mul = _at(_scoped, 0, ('body', 1), ('body', 0), ('body', 0))
+    ret = _at(_scoped, 1)
     assert context_at(_scoped, add) == fp.FP32
     assert context_at(_scoped, test) == fp.FP32  # a comparison consults none
     assert context_at(_scoped, mul) == fp.FP16
@@ -119,43 +126,59 @@ def test_context_at_names_the_enclosing_scope() -> None:
 
 
 def test_context_at_a_with_expression_is_real() -> None:
-    ctor = _at(_fixed, ('body', 0))
+    ctor = _at(_fixed, 0)
     assert context_at(_fixed, ctor) == fp.REAL
     assert context_at(_fixed, ctor.children()[0]) == fp.REAL
 
 
 def test_context_at_a_partial_context() -> None:
-    rnd = _at(_fixed, ('body', 0), ('body', 0))
+    rnd = _at(_fixed, 0, ('body', 0))
     ctx = context_at(_fixed, rnd)
     assert isinstance(ctx, PartialContext)
     assert ctx.cls is fp.MPFixedContext
 
 
 def test_context_at_a_variable_context_is_none() -> None:
-    assert context_at(_unpinned, _at(_unpinned, ('body', 0), ('body', 0))) is None
-    assert context_at(_unpinned, _at(_unpinned, ('body', 1))) is None
+    assert context_at(_unpinned, _at(_unpinned, 0, ('body', 0))) is None
+    assert context_at(_unpinned, _at(_unpinned, 1)) is None
 
 
 def test_format_at_reads_operands() -> None:
     f = _mono(_scoped, fp.FP32, 2)
-    add = _at(f, ('body', 0), ('body', 0))
+    add = _at(f, 0, ('body', 0))
     assert [format_at(f, c) for c in add.children()] == [fp.FP32.format()] * 2
 
 
+def test_format_at_a_context_argument() -> None:
+    f = _mono(_fixed, fp.FP64, 2)
+    n = _at(f, 0).children()[0]
+    assert format_at(f, n) == fp.FP64.format()
+
+
 def test_format_at_a_small_range_is_a_set() -> None:
-    i = _at(_counted, ('body', 1), ('body', 0)).children()[1]
+    i = _at(_counted, 1, ('body', 0)).children()[1]
     assert isinstance(format_at(_counted, i), SetFormat)
 
 
-def test_format_at_with_digit_bounds() -> None:
+def test_format_at_forwards_digit_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bool] = []
+    analyze = FormatInfer.analyze
+
+    def spy(func: FuncDef, **kwargs: Any) -> FormatAnalysis:
+        seen.append(kwargs['use_digit_bounds'])
+        return analyze(func, **kwargs)
+
+    monkeypatch.setattr(FormatInfer, 'analyze', spy)
     f = _mono(_two_rounds, fp.FP64, 2)
-    ret = _at(f, ('body', 1))
-    assert format_at(f, ret, digit_bounds=True) is not None
+    ret = _at(f, 1)
+    format_at(f, ret)
+    format_at(f, ret, digit_bounds=True)
+    assert seen == [False, True]
 
 
 def test_value_class_at_is_refined_by_a_guard() -> None:
-    tested = _at(_guarded, ('body', 0)).children()[0].children()[0]
-    guarded = _at(_guarded, ('body', 0), ('ift', 0)).children()[0]
+    tested = _at(_guarded, 0).children()[0].children()[0]
+    guarded = _at(_guarded, 0, ('ift', 0)).children()[0]
     assert value_class_at(_guarded, tested) == ValueClass.TOP
     cls = value_class_at(_guarded, guarded)
     assert cls is not None and ValueClass.NAN not in cls
@@ -171,7 +194,7 @@ def test_queries_forward_the_cursor() -> None:
 
 
 def test_queries_check_their_arguments() -> None:
-    ret = _at(_scoped, ('body', 1))
+    ret = _at(_scoped, 1)
     with pytest.raises(TypeError):
         context_at(_scoped.ast, ret)  # type: ignore[arg-type]
     with pytest.raises(TypeError):

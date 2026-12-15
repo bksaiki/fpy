@@ -44,6 +44,25 @@ somewhere else.
 A pattern is the other way: :func:`fpy2.rewrite.find` names a location by what
 it looks like rather than by counting candidates. See :doc:`rewrite`.
 
+Inspection
+----------
+
+A query asks what an expression cursor names: the rounding context it
+evaluates under, its inferred format, or the special values it can take.
+Each re-runs its analysis on the program it is given, so a schedule can
+choose among the cursors :func:`~fpy2.strategies.sites` returns:
+
+.. code-block:: python
+
+    site = sites(split_round, f, ctx=fp.FP64)[0]
+    ops = [format_at(f, c) for c in site.children()]
+
+.. autofunction:: fpy2.strategies.context_at
+
+.. autofunction:: fpy2.strategies.format_at
+
+.. autofunction:: fpy2.strategies.value_class_at
+
 Strategies
 ----------
 
