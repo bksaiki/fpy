@@ -257,6 +257,15 @@ Record here each nondeterministic pass found and its fix.
 .venv/bin/python -m pytest -n 8 -q tests/unit/test_determinism.py
 ```
 
+**Done.**  No pass was nondeterministic, so nothing needed fixing.  Checked
+once in full: the 14 pipeline passes and 28 strategies applied twice to each
+of the 237 corpus functions (9,878 applications); the 221 compiling functions
+compiled twice in one process; and all 237 compiled under two hash seeds --
+every pair identical.  The test samples every eighth corpus function and runs
+in about 11 s: one case per pass and per strategy, a second compile, and a
+compile under each of two seeds in a subprocess.  A pass that refuses a
+function must refuse it the same way both times.
+
 ### Phase 3 - Identity preservation
 
 `_RebindCalls` returns its input when no call target is in its mapping; `map`
