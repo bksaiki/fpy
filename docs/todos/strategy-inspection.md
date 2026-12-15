@@ -70,17 +70,17 @@ class ExprCursor:
     def children(self) -> list[ExprCursor]: ...
 
 # fpy2/strategies/inspection.py
-def context_at(func: Function, where: ExprCursor) -> Context | PartialContext | None: ...
+def context_at(func: Function, where: Cursor) -> Context | PartialContext | None: ...
 def format_at(
-    func: Function, where: ExprCursor, *, digit_bounds: bool = False,
+    func: Function, where: Cursor, *, digit_bounds: bool = False,
 ) -> FormatBound: ...
-def value_class_at(func: Function, where: ExprCursor) -> ValueClass | None: ...
+def value_class_at(func: Function, where: Cursor) -> ValueClass | None: ...
 ```
 
 ```python
-def has_nan(g: Function, where: ExprCursor) -> bool:
+def has_nan(g: Function, where: Cursor) -> bool:
     ctx = context_at(g, where)
-    return isinstance(ctx, Context) and ctx.enable_nan
+    return isinstance(ctx, MPBFloatContext) and ctx.enable_nan
 
 f = foreach(predicate(unfold_special, has_nan))(f, sites(unfold_special, f))
 
@@ -105,8 +105,10 @@ ops = [format_at(f, c) for c in site.children()]
   `ContextUse` 0.9 ms, `FormatInfer` 8.7 ms, `ValueClassInfer` 5.0 ms.
   `Function` is immutable, so a per-program cache stays sound if a schedule
   ever needs one.
-- **Expression cursors only**: all three facts belong to expressions.  A
-  statement or region cursor raises `TypeError`.
+- **Expression cursors only**: all three facts belong to expressions.  The
+  signatures take any `Cursor`, since that is what `sites` returns (the kind
+  depends on the strategy), and a statement or region cursor raises
+  `TypeError` at run time.
 - **`context_at` answers for any expression**: the context of its enclosing
   scope, found from the cursor's path through `ContextUse.scopes`, so the
   analysis is unchanged.  It returns the context, not its format: a decision
@@ -186,6 +188,14 @@ Tests, `tests/unit/strategies/test_inspection.py`, each on real programs:
 .venv/bin/mypy fpy2/strategies fpy2/transform tests/unit/strategies/test_inspection.py
 ```
 
+**Done.**  Divergences: the queries take `Cursor` rather than `ExprCursor`, so
+``context_at(f, sites(op, f)[0])`` type-checks; the expression-only check
+moved to run time.  An `IEEEContext` has no `enable_nan` (an IEEE format
+always has NaN), so the design's example predicate tests for a bounded float
+context, and the filtering test uses two `MPBFloatContext`s differing in
+`enable_nan`; see Open items.  The `TypeError` test caught `context_at`
+reading `func.ast` before checking `func`.
+
 ### After the last phase
 
 - `docs/source/strategies.rst`: an Inspection section after Cursors.
@@ -213,3 +223,16 @@ want the tight bound; one asking whether a format has NaN does not.
 Provisional: a keyword, `digit_bounds=False` by default, since only the caller
 knows which it needs.  Reopen if every use turns it on (make it the default)
 or none does (drop the keyword).
+
+### Should a schedule ask "can this context hold NaN?" uniformly?
+
+Contexts state their specials differently: `MPBFloatContext` and the
+fixed-point contexts carry `enable_nan` / `enable_inf`, while an
+`IEEEContext` has no such attribute, its format always holding both.  So a
+predicate like ``ctx.enable_nan`` works on some contexts and raises on others.
+`fpy2/analysis/value_class.py` already answers it uniformly:
+`representable_classes(ctx)` gives the `ValueClass` flags a context can
+produce.  Exporting it from `fpy2.strategies` would make the example
+``ValueClass.NAN in representable_classes(ctx)``.  Provisional: leave it out
+of this item.  Reopen with the first schedule that needs it across context
+kinds.
