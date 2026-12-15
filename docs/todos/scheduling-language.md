@@ -57,6 +57,9 @@ since strategies share one type (`Function -> Function`). Ship a handful in
 language (`topDown` / `bottomUp`): FPy's transforms are flat and
 statement-level.
 
+**Done**: `attempt`, `repeat`, `predicate`, `foreach`, `seq` and `first`
+(`fpy2/strategies/combinators.py`).
+
 ## 6. Inspection for conditional schedules
 
 Let a schedule query, at a cursor, the rounding context, the inferred format,

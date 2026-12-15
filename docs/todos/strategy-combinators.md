@@ -231,6 +231,10 @@ division of an RTZ `(x / y) / z`, then a round-to-nearest one at the outer.
 - **Code review**: `loops.py`, `normalize.py` and `rounding.py` moved verbatim
   in Phase 1, so the review brings them in line with the current code style
   guide.
+- **Retiring this document**: after the review, `git rm` it, first folding the
+  design decisions worth keeping into item 5 of `scheduling-language.md` --
+  at least that there are no FPy-specific combinators, that failure is
+  `TransformDeclined` alone, and that `repeat` has no internal limit.
 - `docs/source/strategies.rst`: strategies under group headings (normalize,
   loops, rounding), and a combinators section.
 - `scheduling-language.md`, item 5: done.
