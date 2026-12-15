@@ -2,6 +2,7 @@
 Scheduling language constructs for FPy programs.
 """
 
+from ..analysis import PartialContext, ValueClass
 from ..transform import (
     BlockCursor,
     BlockPath,
@@ -17,6 +18,7 @@ from ..transform import (
     TransformReferenceError,
 )
 from .combinators import Strategy, attempt, first, foreach, predicate, repeat, seq
+from .inspection import context_at, format_at, value_class_at
 from .loops import (
     comp_to_loop,
     elim_iter,
@@ -60,6 +62,7 @@ __all__ = [
     'ExprCursor',
     'ExprPath',
     'FuncBody',
+    'PartialContext',
     'StmtCursor',
     'StmtPath',
     'Strategy',
@@ -67,15 +70,18 @@ __all__ = [
     'TransformDeclined',
     'TransformError',
     'TransformReferenceError',
+    'ValueClass',
     'attempt',
     'close',
     'comp_to_loop',
+    'context_at',
     'drop_asserts',
     'elim_iter',
     'elim_round',
     'first',
     'float_to_fixed',
     'foreach',
+    'format_at',
     'fuse',
     'hoist_invariant',
     'hoist_scale',
@@ -103,4 +109,5 @@ __all__ = [
     'unfold_zip',
     'unroll_for',
     'unroll_while',
+    'value_class_at',
 ]

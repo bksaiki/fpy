@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 
+from ..ast.accessors import subexprs
 from ..ast.fpyast import Expr, FuncDef, Stmt, StmtBlock
 from .error import TransformReferenceError
 from .path import (
@@ -148,6 +149,14 @@ class ExprCursor:
     def stmt(self) -> StmtCursor:
         """The statement the expression belongs to."""
         return StmtCursor(self.func, self.path.stmt())
+
+    def children(self) -> list['ExprCursor']:
+        """The expressions this one holds, in evaluation order: an operation's
+        operands, a call's arguments."""
+        return [
+            ExprCursor(self.func, self.path.expr(field, index))
+            for field, index, _ in subexprs(self.resolve())
+        ]
 
     def __str__(self) -> str:
         loc = self.resolve().loc

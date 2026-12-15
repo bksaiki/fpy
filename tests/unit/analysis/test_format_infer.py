@@ -4969,3 +4969,29 @@ class TestMeet:
 
     def test_no_number_stays_as_it_is(self):
         assert _meet(None, fp.FP32.format()) is None
+
+
+class TestContextArguments:
+    """A `with`'s context expression is evaluated under `REAL`: the context is
+    no number, but its arguments are, and each gets a format."""
+
+    def test_a_context_argument_has_a_format(self):
+        from fpy2.ast.fpyast import ContextStmt, Var
+        from fpy2.transform import Monomorphize
+
+        @fp.fpy
+        def f(x: fp.Real, n: fp.Real) -> fp.Real:
+            with fp.MPFixedContext(n - 1):  # type: ignore[arg-type]
+                r = fp.round(x)
+            return r
+
+        mono = Monomorphize.apply(f.ast, None, [RealType(fp.FP64)] * 2)
+        info = FormatInfer.analyze(mono)
+        with_stmt = mono.body.stmts[0]
+        assert isinstance(with_stmt, ContextStmt)
+        ctor = with_stmt.ctx
+        diff = ctor.args[0]
+        n = diff.args[0]
+        assert info.by_expr[ctor] is None
+        assert isinstance(n, Var) and info.by_expr[n] == fp.FP64.format()
+        assert info.by_expr[diff] is not None

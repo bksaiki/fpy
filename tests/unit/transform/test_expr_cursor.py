@@ -99,6 +99,31 @@ def test_the_cursor_validates_and_prints():
         ExprCursor(arith.ast, FuncBody().stmt(0))  # type: ignore[arg-type]
 
 
+@fp.fpy(ctx=fp.REAL)
+def nested(x: fp.Real, y: fp.Real, z: fp.Real) -> fp.Real:
+    return fp.fma(x, y * 2, z) if x > y else x
+
+
+def test_children_name_the_operands_in_order():
+    root = ExprCursor(arith.ast, FuncBody().stmt(0).expr('expr'))
+    kids = root.children()
+    assert [k.resolve().format() for k in kids] == ['(x * 2)', 'y']
+    assert [k.resolve().format() for k in kids[0].children()] == ['x', '2']
+
+
+def test_children_of_a_call_and_a_ternary():
+    ternary = ExprCursor(nested.ast, FuncBody().stmt(0).expr('expr'))
+    cond, fma, other = ternary.children()
+    assert cond.resolve().format() == 'x > y'
+    assert other.resolve().format() == 'x'
+    assert [k.resolve().format() for k in fma.children()] == ['x', '(y * 2)', 'z']
+
+
+def test_a_leaf_has_no_children():
+    leaf = ExprCursor(arith.ast, FuncBody().stmt(1).expr('expr'))
+    assert leaf.children() == []
+
+
 # ----------------------------------------------------------------------
 # Forwarding
 
@@ -133,6 +158,14 @@ def test_an_expression_shifts_with_its_statement():
     assert isinstance(out, ExprCursor)
     assert out.path == FuncBody().stmt(2).expr('expr').expr('args', 0)
     assert out.resolve().format() == cur.resolve().format()
+
+
+def test_a_child_forwards_like_any_cursor():
+    root = ExprCursor(two_stmts.ast, FuncBody().stmt(1).expr('expr'))
+    child = root.children()[0]
+    out = _log(exprs_preserved=True).forward(child)
+    assert isinstance(out, ExprCursor)
+    assert out.path == FuncBody().stmt(2).expr('expr').expr('args', 0)
 
 
 def test_an_expression_of_a_rewritten_statement_does_not_forward():

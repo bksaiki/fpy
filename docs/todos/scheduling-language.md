@@ -73,11 +73,34 @@ sampled inputs.
 
 ## 6. Inspection for conditional schedules
 
-Let a schedule query, at a cursor, the rounding context, the inferred format,
-and the value class (`fpy2/analysis/value_class.py`,
-`fpy2/analysis/format_infer/`) — e.g. "does this format have NaN?" before
-`unfold_special`. Re-run the analysis on the rewritten program rather than
-carrying it (item 3).
+**Done**: `context_at`, `format_at` and `value_class_at`
+(`fpy2/strategies/inspection.py`), plus `ExprCursor.children()` for operands.
+A query reads a cursor that `sites` or `find` produced and returns a fact about
+it, so a schedule filters cursors with a comprehension or `predicate`.
+
+- A query returns what the analysis knows, in the analysis's own types: a
+  `PartialContext`, a raw `FormatBound` (`SetFormat` included).  A library in
+  user space can then make the decisions in-tree code makes; partial contexts
+  have four in-tree consumers.
+- `context_at` answers for any expression, since every expression evaluates
+  under a context: the innermost `with` body's, or the function's, or
+  ``REAL`` in a `with`'s own context expression.  `None` only for a symbolic
+  context, whose fresh name says nothing.
+- Each query re-runs its analysis on the program it is given, with no cache
+  (`FormatInfer` about 9 ms on a ten-site program; digit bounds, behind
+  `digit_bounds=`, about 25 times that).
+- The queries take any `Cursor`, as `sites` returns, and refuse a
+  non-expression one at run time.  Free functions, not cursor methods: a query
+  needs the current `Function` to forward to.
+
+Open:
+
+- `digit_bounds=False` is provisional.  Make it the default if every use
+  turns it on; drop it if none does.
+- A uniform "can this context hold NaN?": `IEEEContext` has no `enable_nan`,
+  while `representable_classes(ctx)` in `fpy2/analysis/value_class.py`
+  answers for every context.  Export it with the first schedule that needs it
+  across context kinds.
 
 ## 7. The recipe as a parameterized function
 

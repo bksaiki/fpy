@@ -30,8 +30,9 @@ fires before any of them is read, so the values only have to be well-typed."""
 _NOT_STRATEGIES = {
     'sites', 'refusals',
     'attempt', 'first', 'foreach', 'predicate', 'repeat', 'seq',
+    'context_at', 'format_at', 'value_class_at',
 }
-"""Exports that take strategies or steps rather than a `Function`."""
+"""Exports that are not strategies: listings, combinators, queries."""
 
 _STRATEGIES = sorted(
     n for n in st.__all__

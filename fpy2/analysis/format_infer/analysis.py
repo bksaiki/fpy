@@ -3398,8 +3398,9 @@ class _FormatInferInstance(Visitor):
             self._fixpoint(self.def_use.phis[stmt], iterate)
 
     def _visit_context(self, stmt: ContextStmt, ctx: None) -> None:
-        # The context expression itself is not a numerical computation.
-        # Record the context variable (if named) with format ``None``.
+        # The context is not a number, but its arguments may be: each is
+        # evaluated under `REAL`, which `ContextUse` gives their operations.
+        self._visit_expr(stmt.ctx, ctx)
         if isinstance(stmt.target, NamedId):
             d = self.def_use.find_def_from_site(stmt.target, stmt)
             self._set_def_bound(d, None)
