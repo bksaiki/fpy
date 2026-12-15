@@ -169,8 +169,7 @@ def elim_round(func: Function) -> Function:
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
 
-    ast = RoundElim.apply(func.ast)
-    return func.with_ast(ast)
+    return func.with_ast(RoundElim.apply(func.ast))
 
 
 def split_round(

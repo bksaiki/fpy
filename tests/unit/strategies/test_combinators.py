@@ -59,6 +59,11 @@ def _copy(x: fp.Real) -> fp.Real:
     return t + 1
 
 
+@fp.fpy
+def _unpinned(x: fp.Real) -> fp.Real:
+    return x + 1
+
+
 def _mono(f: Function, ctx: Context, n: int) -> Function:
     return monomorphize(f, args=[RealType(ctx)] * n)
 
@@ -105,6 +110,17 @@ def test_repeat_of_a_whole_program_step() -> None:
     out = repeat(counted)(f)
     assert calls == 2
     assert out.ast.is_equiv(simplify(f).ast)
+
+
+def test_repeat_keeps_a_metadata_change() -> None:
+    """`monomorphize` of an unpinned function changes only its context."""
+    assert repeat(monomorphize)(_unpinned, fp.FP32).ast.ctx == fp.FP32
+
+
+def test_repeat_refuses_a_where() -> None:
+    f, c = _refused_site()
+    with pytest.raises(TypeError):
+        repeat(split_round)(f, RTO32, where=c)
 
 
 def test_predicate_gates_on_arguments() -> None:

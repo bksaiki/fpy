@@ -122,12 +122,14 @@ f = first(lambda f: split_round(f, FP32, where=c),
   for the `where` it adds.
 - **Failure is `TransformDeclined`.**  A `TransformReferenceError` propagates:
   it means the schedule named nothing.  So the combinators that catch failure
-  (`attempt`, `first`, `repeat`) are for steps aimed with a cursor or at
+  (`attempt`, `first`) are for steps aimed with a cursor or at
   `where=None` -- an integer `where` aimed at a refused site names nothing.
 - **`repeat` runs to a fixed point**: until a pass leaves the program
-  structurally unchanged (`FuncDef.is_equiv`, which needs no edit log, so
-  whole-program strategies qualify) or declines, which also leaves it
-  unchanged.  This is the transform-then-simplify loop -- the one `Simplify`
+  unchanged -- `FuncDef.is_equiv` on the body and equal `FuncMeta`, since a
+  pass may change only the context (`monomorphize`) -- or declines, which also
+  leaves it unchanged.  It runs on the whole program and refuses a `where`:
+  the first pass consumes the site a `where` names, so the second raises
+  `TransformReferenceError` (a cursor) or rewrites another site (an index).  This is the transform-then-simplify loop -- the one `Simplify`
   runs internally over its sub-passes.  `at_most=None` is unbounded, as in
   Exo and Coq; `at_most=n` bounds a step that may not converge, and reaching
   `n` is a normal outcome.  `split_round` over a round-to-odd intermediate
@@ -199,7 +201,8 @@ Tests, `tests/unit/strategies/test_combinators.py`, each on real strategies:
 - `attempt` over a cursor at a refused site returns the program unchanged, and
   lets a `TransformReferenceError` through;
 - `repeat` converges on `split_round` over a round-to-nearest intermediate,
-  and over a round-to-odd one with `at_most=3` returns three splits; a whole-program step converges by `is_equiv`;
+  and over a round-to-odd one with `at_most=3` returns three splits; a whole-program step converges; a metadata-only change is kept; a `where`
+  is refused;
 - `predicate` gates a step on a condition of its arguments, and through
   `foreach` on its `where` (querying a site's format waits for roadmap item 6);
 - `foreach` over `sites(unfold_overflow, f)` rewrites every site; `TypeError`
@@ -225,6 +228,12 @@ in review: no precedent has one, it made `at_most=None` and `at_most=100`
 behave differently, and 100 was arbitrary.  `foreach`'s ignore is `type: ignore[arg-type]`.  The rollback
 test uses real refusals: after `to_anf`, a round-to-odd split at the inner
 division of an RTZ `(x / y) / z`, then a round-to-nearest one at the outer.
+
+**Code review.**  Two `repeat` bugs: `is_equiv` ignores `FuncMeta`, so a
+metadata-only change was discarded, and a `where` broke after one pass; both
+fixed as described above, with tests that fail on the old code.  Style pass
+over the moved modules: escaped quotes, one misindented call, two needless
+temporaries, one long comment.  Docstring length is left for a separate pass.
 
 ### After the last phase
 

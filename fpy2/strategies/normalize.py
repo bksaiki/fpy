@@ -475,9 +475,8 @@ def monomorphize(
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
 
-    # `Monomorphize` silently keeps a pinned function context; fail
-    # rather than silently no-op (an `FPCoreContext` pin is replaced,
-    # so only a `Context` pin can conflict).
+    # Monomorphize keeps a pinned context; refuse a conflicting one
+    # (an FPCoreContext pin is replaced).
     if (
         ctx is not None
         and isinstance(func.ast.ctx, Context)

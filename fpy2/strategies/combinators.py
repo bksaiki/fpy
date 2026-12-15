@@ -46,9 +46,10 @@ def repeat[**P](op: Strategy[P], at_most: int | None = None) -> Strategy[P]:
     """
     `op` until the function stops changing or `op` declines.
 
-    A pass that leaves the function structurally unchanged ends the loop, so
-    any strategy can be repeated, including whole-program ones:
-    ``repeat(seq(simplify_if, simplify))`` simplifies to a fixed point.
+    A pass that leaves the function structurally unchanged ends the loop:
+    ``repeat(seq(simplify_if, simplify))`` simplifies to a fixed point.  The
+    step runs on the whole function: a `where` would name a site the first
+    pass consumes.
 
     Parameters
     ----------
@@ -64,16 +65,23 @@ def repeat[**P](op: Strategy[P], at_most: int | None = None) -> Strategy[P]:
     -------
     Strategy
         A strategy with `op`'s parameters.
+
+    Raises
+    ------
+    TypeError
+        If the call passes a `where`.
     """
 
     def run(func: Function, *args: P.args, **kwargs: P.kwargs) -> Function:
+        if kwargs.get('where') is not None:
+            raise TypeError('repeat runs on the whole function; it takes no `where`')
         passes = count() if at_most is None else range(at_most)
         for _ in passes:
             try:
                 out = op(func, *args, **kwargs)
             except TransformDeclined:
                 return func
-            if out.ast.is_equiv(func.ast):
+            if out.ast.is_equiv(func.ast) and out.ast.meta == func.ast.meta:
                 return func
             func = out
         return func

@@ -144,7 +144,7 @@ def split(
     elif isinstance(factor, str):
         factor_e = Var(NamedId(factor), None)
     else:
-        raise TypeError(f"Expected an \'int\' or \'str\' for factor, got {factor}")
+        raise TypeError(f"Expected an 'int' or 'str' for factor, got {factor}")
 
     log = SplitLoop.apply_with_edits(
         func.ast, factor_e, func.rebase(where), strategy,
@@ -207,7 +207,7 @@ def unroll_while(
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
     if not isinstance(times, int):
-        raise TypeError(f"Expected an \'int\' for times, got {times}")
+        raise TypeError(f"Expected an 'int' for times, got {times}")
     if times < 1:
         raise ValueError(f"Expected a positive integer for times, got {times}")
 
@@ -289,14 +289,14 @@ def unroll_for(
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
     if not isinstance(times, int):
-        raise TypeError(f"Expected an \'int\' for times, got {times}")
+        raise TypeError(f"Expected an 'int' for times, got {times}")
     if times < 1:
         raise ValueError(f"Expected a positive integer for times, got {times}")
 
     log = ForUnroll.apply_with_edits(
-         func.ast, func.rebase(where), times, strategy,
-         temp_id=NamedId(temp_id), len_id=NamedId(len_id),
-         idx_id=NamedId(idx_id), use_fmod=use_fmod
+        func.ast, func.rebase(where), times, strategy,
+        temp_id=NamedId(temp_id), len_id=NamedId(len_id),
+        idx_id=NamedId(idx_id), use_fmod=use_fmod
     )
 
     return func.with_edits(log)
@@ -687,8 +687,7 @@ def fuse(func: Function) -> Function:
     if not isinstance(func, Function):
         raise TypeError(f"Expected a 'Function', got {func}")
 
-    ast = ReduceFusion.apply(func.ast)
-    return func.with_ast(ast)
+    return func.with_ast(ReduceFusion.apply(func.ast))
 
 
 def hoist_invariant(
