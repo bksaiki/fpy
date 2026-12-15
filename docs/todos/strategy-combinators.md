@@ -128,12 +128,12 @@ f = first(lambda f: split_round(f, FP32, where=c),
   structurally unchanged (`FuncDef.is_equiv`, which needs no edit log, so
   whole-program strategies qualify) or declines, which also leaves it
   unchanged.  This is the transform-then-simplify loop -- the one `Simplify`
-  runs internally over its sub-passes.  With `at_most=None` a step that never
-  converges is a schedule bug, and an internal limit raises: `split_round` over
-  a round-to-odd intermediate splits again on every pass (`rounding-axes.md`),
-  while over a round-to-nearest one it converges after one.  With
-  `at_most=n`, reaching `n` is a normal outcome and returns quietly, even when
-  `n` equals the internal limit.  The docstring says so.
+  runs internally over its sub-passes.  `at_most=None` is unbounded, as in
+  Exo and Coq; `at_most=n` bounds a step that may not converge, and reaching
+  `n` is a normal outcome.  `split_round` over a round-to-odd intermediate
+  splits again on every pass (`rounding-axes.md`), while over a
+  round-to-nearest one it converges after one; the docstring says to bound the
+  former.
 - **`seq` and `first` take plain steps** (`Function -> Function`), their steps
   having different parameters.  At the top level consecutive statements
   sequence; `seq` is for a sequence passed to another combinator, which only it
@@ -199,8 +199,7 @@ Tests, `tests/unit/strategies/test_combinators.py`, each on real strategies:
 - `attempt` over a cursor at a refused site returns the program unchanged, and
   lets a `TransformReferenceError` through;
 - `repeat` converges on `split_round` over a round-to-nearest intermediate,
-  raises on it over a round-to-odd one, and with `at_most=3` returns three
-  splits; a whole-program step converges by `is_equiv`;
+  and over a round-to-odd one with `at_most=3` returns three splits; a whole-program step converges by `is_equiv`;
 - `predicate` gates a step on a condition of its arguments, and through
   `foreach` on its `where` (querying a site's format waits for roadmap item 6);
 - `foreach` over `sites(unfold_overflow, f)` rewrites every site; `TypeError`
@@ -218,8 +217,20 @@ mypy over the test file checks the `ParamSpec` typing.
 .venv/bin/mypy fpy2/strategies tests/unit/strategies/test_combinators.py
 ```
 
+**Done.**  Divergences and details: `repeat` returns the function from before
+the pass that changed nothing, not that pass's output; `first` raises a
+`TransformDeclined` chained to the last step's refusal.  An internal limit for
+an unbounded `repeat` (raising after 100 passes) was implemented, then dropped
+in review: no precedent has one, it made `at_most=None` and `at_most=100`
+behave differently, and 100 was arbitrary.  `foreach`'s ignore is `type: ignore[arg-type]`.  The rollback
+test uses real refusals: after `to_anf`, a round-to-odd split at the inner
+division of an RTZ `(x / y) / z`, then a round-to-nearest one at the outer.
+
 ### After the last phase
 
+- **Code review**: `loops.py`, `normalize.py` and `rounding.py` moved verbatim
+  in Phase 1, so the review brings them in line with the current code style
+  guide.
 - `docs/source/strategies.rst`: strategies under group headings (normalize,
   loops, rounding), and a combinators section.
 - `scheduling-language.md`, item 5: done.

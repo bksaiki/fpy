@@ -27,9 +27,15 @@ _EXTRA_ARGS = {
 """Positional arguments a strategy needs beyond the function itself.  The guard
 fires before any of them is read, so the values only have to be well-typed."""
 
+_NOT_STRATEGIES = {
+    'sites', 'refusals',
+    'attempt', 'first', 'foreach', 'predicate', 'repeat', 'seq',
+}
+"""Exports that take strategies or steps rather than a `Function`."""
+
 _STRATEGIES = sorted(
     n for n in st.__all__
-    if not n[0].isupper() and n not in ('sites', 'refusals')
+    if not n[0].isupper() and n not in _NOT_STRATEGIES
 )
 
 
@@ -38,7 +44,7 @@ def test_every_strategy_is_covered():
     one that is added later."""
     public = {
         n for n in st.__all__
-        if not n[0].isupper() and n not in ('sites', 'refusals')
+        if not n[0].isupper() and n not in _NOT_STRATEGIES
     }
     assert set(_STRATEGIES) == public
 
