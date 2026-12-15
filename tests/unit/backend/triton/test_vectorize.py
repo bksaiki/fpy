@@ -40,7 +40,7 @@ def _why(func: Function) -> str | None:
 def _normal(func: Function, arg_types: list[Type]) -> FuncDef:
     m = Module()
     m.add(func, arg_types=arg_types)
-    m = m.map(lambda _m, fd: ZipElim.apply(fd))
+    m = m.map(lambda f: f.with_ast(ZipElim.apply(f.ast)))
     spec = Specialize.apply(m, size_key=True)
     return normalize_module(spec).get(func.name).func.ast
 

@@ -4470,7 +4470,7 @@ class TestTheCheckInCppShape:
         mod = Module()
         mod.add(f, ctx=fp.REAL, arg_types=[cls._L, cls._L])
         # `checked` is a closure value, where a design's bounds are literals
-        mod = mod.map(lambda _m, fd: ConstFold.apply(FreeVarElim.apply(fd)))
+        mod = mod.map(lambda f: f.with_ast(ConstFold.apply(FreeVarElim.apply(f.ast))))
         params: dict = {}
         out = Specialize.apply(mod, size_key=True, bound_params=params)
         out_precs = []

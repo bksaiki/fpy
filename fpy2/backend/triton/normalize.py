@@ -130,4 +130,4 @@ def normalize_module(module: Module) -> Module:
     """
     if not isinstance(module, Module):
         raise TypeError(f"Expected a 'Module', got {module}")
-    return module.map(lambda _m, fd: normalize(fd))
+    return module.map(lambda f: f.with_ast(normalize(f.ast)))

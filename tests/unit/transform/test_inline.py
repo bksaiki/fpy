@@ -195,7 +195,7 @@ class TestFuncInline():
 
         mod = fp.Module()
         mod.add(root)
-        mod = mod.map(lambda _m, f: fp.transform.FuncInline.apply(f, recursive=False))
+        mod = mod.map(lambda f: f.with_ast(fp.transform.FuncInline.apply(f.ast, recursive=False)))
         fn = mod.public()[0]
         assert _count_fpy_calls(fn.ast) == 0
         for xv in (0.0, 1.5, -3.0):

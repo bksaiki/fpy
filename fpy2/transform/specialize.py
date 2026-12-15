@@ -537,12 +537,12 @@ def _drop_dead_args(
     public = {f.ast.name for f in module.call_graph().publics}
     dropped: dict[FuncDef, tuple[int, ...]] = {}
 
-    def step(_m: Module, func: FuncDef) -> FuncDef:
+    def step(f: Function) -> Function:
         # callees first, so what each one shed is already known
-        func = _DropCallArgs(dropped).apply(func)
+        func = _DropCallArgs(dropped).apply(f.ast)
         gone = () if func.name in public else _dead_args(func)
         if not gone:
-            return func
+            return f.with_ast(func)
         gone_set = set(gone)
         kept = [a for i, a in enumerate(func.args) if i not in gone_set]
         out = FuncDef(func.name, kept, func.body, func.meta, loc=func.loc)
@@ -552,7 +552,7 @@ def _drop_dead_args(
             bound_params[func.name] = replace(  # type: ignore[index]
                 params, args=tuple(a for i, a in enumerate(params.args) if i not in gone_set),
                 elements=tuple(k for i, k in enumerate(params.elements) if i not in gone_set))
-        return out
+        return f.with_ast(out)
 
     return module.map(step)
 

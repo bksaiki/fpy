@@ -1345,7 +1345,7 @@ class FPCoreCompiler(Backend):
             raise TypeError(f'Expected `Module`, got {type(module)} for {module}')
 
         # Module-level normalization — applies to publics and callees alike.
-        module = module.map(lambda _m, fd: _apply_fpc_passes(fd))
+        module = module.map(lambda f: f.with_ast(_apply_fpc_passes(f.ast)))
 
         return {entry.name: self._emit_entry(entry) for entry in module}
 

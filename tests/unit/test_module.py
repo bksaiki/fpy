@@ -147,72 +147,6 @@ class TestPublicPrivate:
         assert {f.name for f in m.functions()} == {'top', 'mid', 'leaf'}
 
 
-class TestRescan:
-    """``_rescan`` reconciles the stored private set with the publics'
-    ASTs after external mutation."""
-
-    def test_rescan_is_noop_for_freshly_built_module(self):
-        leaf, mid, top = _funcs()
-        m = Module()
-        m.add(top)
-        before = m.private()
-        m._rescan()
-        assert m.private() == before
-
-    def test_rescan_picks_up_new_callee(self):
-        """Splicing a call to an unregistered function into a public's
-        body — after rescan, that callee shows up as a private."""
-        from fpy2.ast.fpyast import Call
-        from fpy2.ast.visitor import DefaultVisitor
-
-        leaf, mid, top = _funcs()
-        m = Module()
-        m.add(top)
-        assert 'stranger' not in {f.name for f in m.private()}
-
-        @fp.fpy
-        def stranger(x: fp.Real) -> fp.Real: return x
-
-        first_call: list[Call] = []
-        class _Find(DefaultVisitor):
-            def _visit_call(self, e, ctx):
-                if not first_call:
-                    first_call.append(e)
-                super()._visit_call(e, ctx)
-        _Find()._visit_function(top.ast, None)
-        first_call[0].fn = stranger
-
-        m._rescan()
-        assert 'stranger' in {f.name for f in m.private()}
-
-    def test_rescan_drops_orphan_private(self):
-        """A private no longer reached from any public is dropped on
-        rescan."""
-        leaf, mid, top = _funcs()
-        m = Module()
-        m.add(top)
-        # Force a stale private: pretend an unrelated function was stored.
-        @fp.fpy
-        def ghost(x: fp.Real) -> fp.Real: return x
-        m._privates.append(ghost)
-        m._privates_set.add(ghost)
-        assert ghost in m.private()
-
-        m._rescan()
-        assert ghost not in m.private()
-
-    def test_map_result_is_consistent_without_rescan(self):
-        """``map`` builds a fresh module via ``add`` — its result is
-        already consistent and ``_rescan`` is a no-op."""
-        leaf, mid, top = _funcs()
-        m = Module()
-        m.add(top)
-        m2 = m.map(lambda _mod, fd: fd)
-        before = m2.private()
-        m2._rescan()
-        assert m2.private() == before
-
-
 def _fpy_callees(func):
     """Callee `Function`s referenced in a function's body."""
     from fpy2.ast.visitor import DefaultVisitor
@@ -236,31 +170,17 @@ class TestMap:
         m = Module()
         m.add(top)
         before = m.public() + m.private()
-        m2 = m.map(lambda mod, fd: fd)
+        m2 = m.map(lambda f: f)
         assert m2 is not m
         # original module's functions are untouched (same objects)
         assert m.public() + m.private() == before
         assert all(a is not b for a, b in zip(before, m2.functions()))
 
-    def test_transform_receives_the_module(self):
-        leaf, mid, top = _funcs()
-        m = Module()
-        m.add(top)
-        seen_modules = []
-
-        def T(mod, fd):
-            seen_modules.append(mod)
-            return fd
-
-        m.map(T)
-        # the module passed in is the one `.map` was called on, once per function
-        assert seen_modules == [m] * len(m.functions())
-
     def test_preserves_public_entries(self):
         leaf, mid, top = _funcs()
         m = Module()
         m.add(top, name='entry', ctx=fp.FP64)
-        m2 = m.map(lambda mod, fd: fd)
+        m2 = m.map(lambda f: f)
         assert [e.name for e in m2] == ['entry']
         assert m2.get('entry').ctx is fp.FP64
         assert {f.name for f in m2.private()} == {'mid', 'leaf'}
@@ -271,7 +191,7 @@ class TestMap:
         leaf, _, _ = _funcs()
         m = Module()
         m.add(leaf)
-        T = lambda mod, fd: fp.transform.ConstFold.apply(fd, enable_op=False)
+        T = lambda f: f.with_ast(fp.transform.ConstFold.apply(f.ast, enable_op=False))
         direct = fp.transform.ConstFold.apply(leaf.ast, enable_op=False)
         through = m.map(T).get('leaf').func.ast
         assert through.is_equiv(direct)
@@ -280,7 +200,7 @@ class TestMap:
         leaf, mid, top = _funcs()
         m = Module()
         m.add(top)
-        m2 = m.map(lambda mod, fd: fd)
+        m2 = m.map(lambda f: f)
         new_ids = {id(f) for f in m2.functions()}
         old_ids = {id(f) for f in m.functions()}
         for caller in m2.functions():
@@ -292,7 +212,7 @@ class TestMap:
         leaf, mid, top = _funcs()
         m = Module()
         m.add(top)
-        T = lambda mod, fd: fp.transform.ConstFold.apply(fd, enable_op=False)
+        T = lambda f: f.with_ast(fp.transform.ConstFold.apply(f.ast, enable_op=False))
         new_top = m.map(T).get('top').func
         for xv in (0.0, 1.5, -3.25, 10.0):
             assert top(xv) == new_top(xv)
@@ -303,7 +223,7 @@ class TestMap:
         leaf, mid, top = _funcs()
         m = Module()
         m.add(top)
-        m2 = m.map(lambda mod, fd: fp.transform.FuncInline.apply(fd))
+        m2 = m.map(lambda f: f.with_ast(fp.transform.FuncInline.apply(f.ast)))
         new_top = m2.get('top').func
         assert _fpy_callees(new_top) == []
         for xv in (0.0, 1.5, -3.25, 10.0):
@@ -348,7 +268,7 @@ class TestCompileModule:
         leaf, mid, top = _funcs()
         m = Module()
         m.add(top, ctx=fp.FP64, arg_types=[RealType(fp.FP64)])
-        m2 = m.map(lambda mod, fd: fp.transform.FuncInline.apply(fd))
+        m2 = m.map(lambda f: f.with_ast(fp.transform.FuncInline.apply(f.ast)))
         out = CppCompiler().compile_module(m2)
         assert 'top' in out
 

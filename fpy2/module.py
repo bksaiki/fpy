@@ -199,12 +199,7 @@ class Module:
 
     Structural views (callees, callers, leaves-first order) are still
     derived from the publics' ASTs on demand (:meth:`_derive`, memoized
-    and invalidated whenever ``add`` mutates the module).
-
-    Callers who edit Function ASTs outside the module API should call
-    :meth:`_rescan` to reconcile the private set with the new AST
-    shape.  ``map`` doesn't need it — it builds a fresh module via
-    ``add``."""
+    and invalidated whenever ``add`` mutates the module)."""
 
     name: str | None
     _entries: list[ModuleEntry]
@@ -404,60 +399,28 @@ class Module:
         )
 
     # ------------------------------------------------------------------
-    # External-mutation reconciliation
-
-    def _rescan(self) -> None:
-        """Reconcile the private set with the publics' ASTs.
-
-        Discovers callees reached from publics that aren't currently
-        stored, and drops privates that are no longer reachable.
-
-        After this returns, ``private()`` is in leaves-first order
-        (matching the per-public CallGraph walk order)."""
-        new_privates: list[Function] = []
-        seen: set[Function] = set(self._publics_set)
-        for f in self._publics:
-            cg = CallGraph.analyze(f.ast)
-            fdef_to_func = _wrappers(f, cg)
-            for fdef in cg.order:
-                if fdef is f.ast:
-                    continue
-                fn = fdef_to_func[fdef]
-                if fn in seen:
-                    continue
-                seen.add(fn)
-                new_privates.append(fn)
-        self._privates = new_privates
-        self._privates_set = set(new_privates)
-        self._derived = None
-
-    # ------------------------------------------------------------------
     # Per-function passes
 
-    def map(self, transform: Callable[['Module', FuncDef], FuncDef]) -> 'Module':
-        """Apply *transform* to every function in the module, returning a
-        **new** module.
-
-        *transform* takes ``(module, func)`` — this module (so a pass can
-        consult the surrounding program, e.g. its call graph or other
-        functions) and the ``FuncDef`` to rewrite — and returns the rewritten
-        ``FuncDef``.
+    def map(self, fn: Callable[[Function], Function]) -> 'Module':
+        """Apply *fn* to every function in the module, returning a **new**
+        module.
 
         Functions are transformed in leaves-first order, and each caller's
         ``Call.fn`` references are rebound to the already-transformed callees
-        before the caller is transformed — so cross-function calls keep
-        resolving correctly (and a transform like ``FuncInline`` inlines the
-        transformed callee bodies).  The new module re-registers the
-        transformed public entries with their original names and
-        monomorphization specs; the private functions get re-discovered by
-        each ``add`` from the transformed call graph.
+        before *fn* sees it -- so cross-function calls keep resolving (and a
+        transform like ``FuncInline`` inlines the transformed callee bodies).
+        The new module re-registers the public entries under their names and
+        monomorphization specs; the privates are re-discovered by each ``add``.
+
+        A ``FuncDef`` transform lifts as ``lambda f: f.with_ast(T.apply(f.ast))``.
         """
         derived = self._derive()
         old_to_new: dict[Function, Function] = {}
         for old in derived.order:  # leaves-first: callees before callers
-            rebound = _RebindCalls(old_to_new).apply(old.ast)
-            new_ast = transform(self, rebound)
-            old_to_new[old] = old.with_ast(new_ast)
+            new = fn(old.with_ast(_RebindCalls(old_to_new).apply(old.ast)))
+            if not isinstance(new, Function):
+                raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
+            old_to_new[old] = new
 
         result = Module(self.name)
         for entry in self._entries:

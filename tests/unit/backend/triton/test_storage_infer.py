@@ -48,7 +48,7 @@ def _storage(
     """
     m = Module()
     m.add(func, ctx=ctx, arg_types=arg_types)
-    m = m.map(lambda _m, fd: FreeVarElim.apply(fd))
+    m = m.map(lambda f: f.with_ast(FreeVarElim.apply(f.ast)))
     spec = Specialize.apply(m, size_key=True)
     ast = list(spec.call_graph().order)[-1].ast
 

@@ -513,13 +513,13 @@ class CppCompiler(Backend):
             raise TypeError(f'Expected `Module`, got {type(module)} for {module}')
 
         # required: codegen has no closure environment
-        module = module.map(lambda _m, fd: FreeVarElim.apply(fd))
+        module = module.map(lambda f: f.with_ast(FreeVarElim.apply(f.ast)))
 
         if self._optimize:
             # before ZipElim: `enumerate(zip(...))` must be matched while the
             # `zip` is still in an iterable position
-            module = module.map(lambda _m, fd: EnumerateElim.apply(fd))
-            module = module.map(lambda _m, fd: ZipElim.apply(fd))
+            module = module.map(lambda f: f.with_ast(EnumerateElim.apply(f.ast)))
+            module = module.map(lambda f: f.with_ast(ZipElim.apply(f.ast)))
 
         # `size_key`: a spec per distinct argument-length vector, so a proven
         # length crosses the call edge as the callee's annotation and both ends
@@ -539,14 +539,14 @@ class CppCompiler(Backend):
             # `Hoistable`, so every reduction has a slot to fuse into
             sized = not self._arrays
             specialized = specialized.map(
-                lambda _m, fd: ReduceFusion.apply(Hoistable.apply(fd), sized=sized))
+                lambda f: f.with_ast(ReduceFusion.apply(Hoistable.apply(f.ast), sized=sized)))
 
         # Before `RoundElim`, whose hoist is suppressed in two of the positions
         # this gives a slot.
-        specialized = specialized.map(lambda _m, fd: StatementForm.apply(fd))
+        specialized = specialized.map(lambda f: f.with_ast(StatementForm.apply(f.ast)))
 
         if self._optimize:
-            specialized = specialized.map(lambda _m, fd: RoundElim.apply(fd))
+            specialized = specialized.map(lambda f: f.with_ast(RoundElim.apply(f.ast)))
 
         if self._unfold is not UnfoldMode.NONE:
             # after `RoundElim`, which removes roundings this would otherwise
@@ -555,16 +555,16 @@ class CppCompiler(Backend):
             mode = self._unfold
             fenv = self._enable_fenv
             specialized = specialized.map(
-                lambda _m, fd: unfold_round(fd, mode, enable_fenv=fenv))
-            specialized = specialized.map(lambda _m, fd: StatementForm.apply(fd))
+                lambda f: f.with_ast(unfold_round(f.ast, mode, enable_fenv=fenv)))
+            specialized = specialized.map(lambda f: f.with_ast(StatementForm.apply(f.ast)))
 
         if self._optimize:
             # Last, and after everything that names: the lowerings above leave
             # debris only a later pass can see -- a length read into a name
             # nothing goes on to use, a copy of an accumulator.
-            specialized = specialized.map(lambda _m, fd: Simplify.apply(fd))
+            specialized = specialized.map(lambda f: f.with_ast(Simplify.apply(f.ast)))
             # after unfolding, which puts per-element scale factors in loop bodies
-            specialized = specialized.map(lambda _m, fd: hoist(fd))
+            specialized = specialized.map(lambda f: f.with_ast(hoist(f.ast)))
 
         return list(specialized.call_graph().order)
 
