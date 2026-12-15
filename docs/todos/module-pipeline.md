@@ -265,7 +265,7 @@ byte for byte, and the measurement rerun, recorded here.
 
 The cache activates only inside `Module` operations, so a schedule run on a
 bare `Function` (the inspection queries of
-[strategy-inspection.md](strategy-inspection.md), a `repeat` loop) still
+item 6 of [scheduling-language.md](scheduling-language.md#6-inspection-for-conditional-schedules), a `repeat` loop) still
 re-analyzes.  A `Function`-level activation would reach them, at the cost of a
 second owner for cache lifetime.  Provisional: modules only.  Reopen if
 strategy-heavy schedules show the same repeat share as the compiler.
