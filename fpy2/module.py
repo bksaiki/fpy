@@ -207,6 +207,13 @@ class Module:
       function membership.  Both are populated eagerly by ``add``: each
       call walks the new public's call graph and appends every reachable
       private :class:`Function`.
+    - ``_prev`` / ``_repair``: the module :meth:`map` or :meth:`update` built
+      this one from, and each of its functions' version here, so a handle
+      from an earlier module resolves to its function (:meth:`_resolve`).
+
+    A module never changes a function it holds.  ``map`` and ``update`` keep
+    every function they leave unchanged as the same object, so its memoized
+    analyses carry over.
 
     Structural views (callees, callers, leaves-first order) are still
     derived from the publics' ASTs on demand (:meth:`_derive`, memoized
