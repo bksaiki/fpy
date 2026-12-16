@@ -12,8 +12,6 @@ import fpy2 as fp
 from fpy2.analysis import (
     Alias,
     ArraySizeInfer,
-    ContextUse,
-    DefineUse,
     FormatInfer,
     ValueClassInfer,
 )
@@ -52,16 +50,13 @@ def _storage(
     spec = Specialize.apply(m, size_key=True)
     ast = list(spec.call_graph().order)[-1].ast
 
-    def_use = DefineUse.analyze(ast)
-    ctx_use = ContextUse.analyze(ast, def_use=def_use)
     array_size = ArraySizeInfer.analyze(ast)
     fmt = FormatInfer.analyze(
-        ast, def_use=def_use, ctx_use=ctx_use, array_size=array_size,
+        ast, array_size=array_size,
     )
-    alias = Alias.analyze(ast, def_use=def_use)
+    alias = Alias.analyze(ast)
     cls = ValueClassInfer.analyze(
-        ast, def_use=def_use, type_info=fmt.type_info,
-        ctx_use=ctx_use, alias=alias,
+        ast, alias=alias,
     )
     du = fmt.type_info.def_use
     chosen = StorageInfer.infer(

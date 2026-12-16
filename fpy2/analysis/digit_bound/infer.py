@@ -690,7 +690,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._gather = None
         self._returns = []
         self._classes = classes if classes is not None else ValueClassInfer.analyze(
-            func, def_use=self.def_use, type_info=self.type_info, ctx_use=self.ctx_use)
+            func)
         self._unvalued_regions = set()
         self._written_args = []
         self._read_phis = set()

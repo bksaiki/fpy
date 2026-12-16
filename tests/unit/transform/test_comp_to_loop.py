@@ -22,7 +22,7 @@ import pytest
 
 import fpy2 as fp
 from fpy2 import Function
-from fpy2.analysis import ArraySizeInfer, ContextUse, DefineUse
+from fpy2.analysis import ArraySizeInfer
 from fpy2.analysis.array_size import ListSize, concrete_size
 from fpy2.analysis.format_infer import FormatInfer
 from fpy2.ast.fpyast import Empty, ForStmt, IndexedAssign, ListComp
@@ -540,10 +540,8 @@ class TestPrecision:
         from fpy2.ast.fpyast import ListTypeAnn, RealTypeAnn
 
         ast.args[0].type = ListTypeAnn(RealTypeAnn(None, None), 3, None)
-        du = DefineUse.analyze(ast)
-        cu = ContextUse.analyze(ast, def_use=du)
         size = ArraySizeInfer.analyze(ast).ret_size
-        fmt = FormatInfer.analyze(ast, def_use=du, ctx_use=cu)
+        fmt = FormatInfer.analyze(ast)
         ret = ast.body.stmts[-1].expr
         return (
             concrete_size(size.size) if isinstance(size, ListSize) else None,

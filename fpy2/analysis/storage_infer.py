@@ -123,7 +123,7 @@ class StorageAnalysis:
         """
         cls = self.def_class[d]
         return any(
-            m is not d and isinstance(m, AssignDef) and isinstance(m.site, Assign)
+            m != d and isinstance(m, AssignDef) and isinstance(m.site, Assign)
             for m in self.class_members[cls]
         )
 

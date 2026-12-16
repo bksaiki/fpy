@@ -150,7 +150,7 @@ import math
 import operator
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import reduce
 from typing import Any
@@ -1714,64 +1714,21 @@ class PreAnalyses:
     partial_eval: PartialEvalAnalysis
 
 
-class PreAnalysisCache:
-    """Memoizes :class:`PreAnalyses` per :class:`FuncDef`.
-
-    Shared across a single top-level :meth:`FormatInfer.analyze` call
-    and all the recursive sub-analyses that walk into the call graph.
-    Each ``FuncDef`` is analyzed structurally exactly once, no matter
-    how many call sites reach it or under how many contexts.
-    """
-
-    _table: dict[tuple[int, frozenset[tuple[int, int]]], PreAnalyses]
-
-    def __init__(self) -> None:
-        self._table = {}
-
-    def get(
-        self,
-        func: FuncDef,
-        *,
-        def_use: DefineUseAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
-        ctx_use: ContextUseAnalysis | None = None,
-        array_size: ArraySizeAnalysis | None = None,
-        alias: AliasAnalysis | None = None,
-        linked: frozenset[tuple[int, int]] = frozenset(),
-    ) -> PreAnalyses:
-        """Return the pre-analyses for *func*, computing them on the
-        first request.  Pre-supplied analyses (via the keyword args)
-        populate the cache for *func* if it hasn't been computed
-        yet — used by the public :meth:`FormatInfer.analyze` to
-        thread externally-computed analyses in.  Subsequent lookups
-        ignore the keyword args.
-
-        *linked* names parameters a call site passes one list to; only the
-        alias analysis differs for it (see :meth:`Alias.analyze`)."""
-        key = (id(func), linked)
-        cached = self._table.get(key)
-        if cached is not None:
-            return cached
-        if linked:
-            base = self.get(func)
-            pre = replace(base, alias=Alias.analyze(
-                func, def_use=base.def_use, type_info=base.type_info, linked=linked))
-            self._table[key] = pre
-            return pre
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=def_use)
-        partial_eval = PartialEval.apply(func, def_use=def_use)
-        if ctx_use is None:
-            ctx_use = ContextUse.analyze(func, partial_eval=partial_eval)
-        if array_size is None:
-            array_size = ArraySizeInfer.analyze(func, type_info=type_info)
-        if alias is None:
-            alias = Alias.analyze(func, def_use=def_use, type_info=type_info)
-        pre = PreAnalyses(def_use, type_info, ctx_use, array_size, alias, partial_eval)
-        self._table[key] = pre
-        return pre
+def _pre_analyses(
+    func: FuncDef,
+    *,
+    array_size: ArraySizeAnalysis | None = None,
+    linked: frozenset[tuple[int, int]] = frozenset(),
+) -> PreAnalyses:
+    """*func*'s pre-analyses; *linked* as in :meth:`Alias.analyze`."""
+    return PreAnalyses(
+        DefineUse.analyze(func),
+        TypeInfer.check(func),
+        ContextUse.analyze(func),
+        ArraySizeInfer.analyze(func) if array_size is None else array_size,
+        Alias.analyze(func, linked=linked),
+        PartialEval.apply(func),
+    )
 
 
 #####################################################################
@@ -1836,9 +1793,8 @@ class FormatAnalysis:
     :class:`FormatInfer` recurses into the callee with the call site's
     active rounding context threaded through as the callee's
     ``outer_ctx``.  Structural analyses (def-use, types, context
-    scopes, array sizes) are shared across instantiations via a
-    :class:`PreAnalysisCache`; only :class:`FormatInfer` itself re-runs
-    per call site.
+    scopes, array sizes) are memoized per function; only
+    :class:`FormatInfer` itself re-runs per call site.
 
     Calls into foreign / unknown functions are absent from this map —
     in those cases the call's format falls back to a type-based bound.
@@ -1971,7 +1927,6 @@ class _FormatInferInstance(Visitor):
     _def_values: dict[Definition, object]
     _scope_ctx_cache: dict[ContextScope, Context | PartialContext]
     _digit_bound: DigitBoundAnalysis | None
-    _pre_cache: PreAnalysisCache
     _fn_fmt: FunctionFormat | None
     _return_fmt: FormatBound | None
     _loop_iter_limit: int
@@ -1986,7 +1941,6 @@ class _FormatInferInstance(Visitor):
         self,
         func: FuncDef,
         pre: PreAnalyses,
-        pre_cache: PreAnalysisCache,
         fn_fmt: FunctionFormat | None,
         loop_iter_limit: int,
         range_set_threshold: int,
@@ -2009,7 +1963,6 @@ class _FormatInferInstance(Visitor):
         self._region_inserts = {}
         self.by_expr = {}
         self.by_call = {}
-        self._pre_cache = pre_cache
         self.pre = pre
         # Values the call site pinned for parameters, and a memo for the
         # `PartialContext` resolution they feed -- which replays a call through
@@ -3039,7 +2992,7 @@ class _FormatInferInstance(Visitor):
         definitions in its parameter's region describe that object at every
         point, so their join bounds what it holds after the call."""
         assert isinstance(e.fn, Function)
-        pre = self._pre_cache.get(e.fn.ast, linked=self._linked_args(e))
+        pre = _pre_analyses(e.fn.ast, linked=self._linked_args(e))
         for i, region in pre.alias.param_regions().items():
             if not pre.alias.may_write(region):
                 continue
@@ -3076,9 +3029,8 @@ class _FormatInferInstance(Visitor):
         """Recursive sub-analysis on the callee at this site.
 
         The callee's structural pre-analyses (def-use, types, context
-        scopes, array sizes) are shared via the :class:`PreAnalysisCache`
-        — analyzed once per :class:`FuncDef`.  Only :class:`FormatInfer`
-        re-runs per instantiation, with the call site's active
+        scopes, array sizes) are memoized per :class:`FuncDef`.  Only
+        :class:`FormatInfer` re-runs per instantiation, with the call site's active
         rounding context threaded through as ``outer_ctx`` so symbolic
         scopes inside the callee resolve correctly and parameter
         formats get pinned.
@@ -3105,11 +3057,10 @@ class _FormatInferInstance(Visitor):
             ret_fmt=REAL_FORMAT,
             arg_vals=arg_vals,
         )
-        pre = self._pre_cache.get(fn.ast, linked=self._linked_args(e))
+        pre = _pre_analyses(fn.ast, linked=self._linked_args(e))
         return _FormatInferInstance(
             fn.ast,
             pre=pre,
-            pre_cache=self._pre_cache,
             fn_fmt=callee_signature,
             loop_iter_limit=self._loop_iter_limit,
             range_set_threshold=self._range_set_threshold,
@@ -3603,11 +3554,7 @@ class FormatInfer:
     def analyze(
         func: FuncDef,
         *,
-        def_use: DefineUseAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
-        ctx_use: ContextUseAnalysis | None = None,
         array_size: ArraySizeAnalysis | None = None,
-        pre_cache: PreAnalysisCache | None = None,
         fn_fmt: FunctionFormat | None = None,
         digit_bound_params: DigitBoundParams | None = None,
         use_digit_bounds: bool = False,
@@ -3623,11 +3570,8 @@ class FormatInfer:
         :class:`Function` and recurses to produce a graph of
         :class:`FormatAnalysis` mirroring the call graph
         (:attr:`FormatAnalysis.by_call`).  Structural pre-analyses
-        (def-use, types, context scopes, array sizes) are shared
-        across all sub-analyses via a :class:`PreAnalysisCache` —
-        each :class:`FuncDef` is structurally analyzed at most once
-        for the lifetime of a top-level call to :meth:`analyze`.
-        :class:`FormatInfer` itself re-runs per instantiation so each
+        (def-use, types, context scopes, array sizes) are memoized per
+        :class:`FuncDef`.  :class:`FormatInfer` itself re-runs per instantiation so each
         callee sees the caller's active rounding context.
 
         The call graph must be acyclic; recursion (direct or mutual)
@@ -3637,9 +3581,6 @@ class FormatInfer:
 
         Args:
             func:        The :class:`FuncDef` AST node to analyse.
-            def_use:     Optional pre-computed definition-use analysis.
-            type_info:   Optional pre-computed type analysis.
-            ctx_use:     Optional pre-computed context-use analysis.
             array_size:  Optional pre-computed array-size analysis.
                 Used to recognise ``for`` loops whose iterable has a
                 statically-known length, so the phi update can be driven
@@ -3647,14 +3588,6 @@ class FormatInfer:
                 fixpoint.  This is strictly more precise — important for
                 the exact-arithmetic lattice (``+``/``-``/``*`` under
                 :data:`REAL`) which has infinite ascending chains.
-            pre_cache:
-                Optional :class:`PreAnalysisCache` shared with
-                sub-analyses.  Useful when a caller wants to
-                amortize structural analysis across multiple
-                independent :meth:`analyze` invocations on a
-                shared corpus.  When ``None``, a fresh cache is
-                allocated for this call (and its recursive
-                descents).
             fn_fmt:
                 Format-level signature to instantiate the function
                 at.  Supplies the incoming rounding context (used
@@ -3716,14 +3649,7 @@ class FormatInfer:
         CallGraph.analyze(func)
 
         def compute() -> FormatAnalysis:
-            cache = PreAnalysisCache() if pre_cache is None else pre_cache
-            pre = cache.get(
-                func,
-                def_use=def_use,
-                type_info=type_info,
-                ctx_use=ctx_use,
-                array_size=array_size,
-            )
+            pre = _pre_analyses(func, array_size=array_size)
 
             def pass_(
                 digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
@@ -3731,7 +3657,6 @@ class FormatInfer:
                 return _FormatInferInstance(
                     func,
                     pre=pre,
-                    pre_cache=cache,
                     fn_fmt=fn_fmt,
                     loop_iter_limit=loop_iter_limit,
                     range_set_threshold=range_set_threshold,
@@ -3757,7 +3682,6 @@ class FormatInfer:
         # store is mutable
         if fn_fmt is not None or digit_bound_params is not None:
             return compute()
-        # `pre_cache` is a memo, so not part of the key
         sizes = (None, True) if array_size is None \
             else (array_size.arg_sizes, array_size.seed_from_asserts)
         classes = None if value_classes is None else value_classes.alias.linked

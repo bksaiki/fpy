@@ -90,7 +90,7 @@ class _Purity(DefaultVisitor):
         assert isinstance(self.ast, FuncDef), 'a statement outside a function'
         if self.alias is None:
             try:
-                self.alias = Alias.analyze(self.ast, def_use=self.def_use)
+                self.alias = Alias.analyze(self.ast)
             except TypeInferError as exc:
                 raise _ImpureError(f'Impure: untyped list write {stmt}') from exc
         region = self.alias.region_of(self.def_use.find_def_from_use(stmt))
@@ -109,7 +109,7 @@ class Purity:
     """
 
     @staticmethod
-    def analyze(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> PurityAnalysis:
+    def analyze(func: FuncDef) -> PurityAnalysis:
         """Analyze whether the given function is pure."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
@@ -119,8 +119,8 @@ class Purity:
         CallGraph.analyze(func)
 
         def compute() -> PurityAnalysis:
-            du = DefineUse.analyze(func) if def_use is None else def_use
-            return PurityAnalysis(_Purity(func, du).apply(), func, du)
+            def_use = DefineUse.analyze(func)
+            return PurityAnalysis(_Purity(func, def_use).apply(), func, def_use)
 
         return memoized(func, PurityAnalysis, (), compute)
 

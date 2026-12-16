@@ -353,7 +353,7 @@ class TestMayAlias:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         defs = {str(d.name): d for d in du.defs}
         assert a.may_alias(defs['xs'], defs['ys'])
 
@@ -368,7 +368,7 @@ class TestMayAlias:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         defs = {str(d.name): d for d in du.defs}
         assert not al.may_alias(defs['a'], defs['b'])
 
@@ -380,7 +380,7 @@ class TestCallResults:
     @staticmethod
     def _defs(f: fp.Function) -> tuple[AliasAnalysis, dict[str, Definition]]:
         du = DefineUse.analyze(f.ast)
-        return Alias.analyze(f.ast, def_use=du), {str(d.name): d for d in du.defs}
+        return Alias.analyze(f.ast), {str(d.name): d for d in du.defs}
 
     def test_result_aliases_a_retained_argument(self):
         @fp.fpy
@@ -437,7 +437,7 @@ class TestCallResults:
 
         du = DefineUse.analyze(f.ast)
         d = {str(x.name): x for x in du.defs}
-        al = Alias.analyze(f.ast, def_use=du, linked=frozenset({(0, 1)}))
+        al = Alias.analyze(f.ast, linked=frozenset({(0, 1)}))
         assert al.region_of(d['a']) is al.region_of(d['bs'], 1)
         assert not al.may_alias(d['a'], d['c'])
 
@@ -505,7 +505,7 @@ class TestTupleFields:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         d = {str(x.name): x for x in du.defs}
         assert al.may_alias(d['a'], d['xs'])
         assert al.may_alias(d['b'], d['ys'])
@@ -522,7 +522,7 @@ class TestTupleFields:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         d = {str(x.name): x for x in du.defs}
         assert al.may_alias(d['a'], d['xs'])
         assert not al.may_alias(d['a'], d['ys'])
@@ -572,7 +572,7 @@ class TestConservativeRoutes:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         d = {str(x.name): x for x in du.defs}
         assert al.may_alias(d['row'], d['other'])
 
@@ -589,7 +589,7 @@ class TestConservativeRoutes:
         from fpy2.analysis import DefineUse
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         d = {str(x.name): x for x in du.defs}
         assert al.may_alias(d['p'], d['a'])
         assert not al.may_alias(d['q'], d['a'])
@@ -610,7 +610,7 @@ class TestRegionFacts:
                 return xs
 
         du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         region = a.region_of(next(d for d in du.defs if str(d.name) == 'xs'))
         assert region in a.written_regions
 
@@ -621,7 +621,7 @@ class TestRegionFacts:
                 return xs[0]
 
         du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         region = a.region_of(next(d for d in du.defs if str(d.name) == 'xs'))
         assert region not in a.written_regions
 
@@ -636,7 +636,7 @@ class TestRegionFacts:
                 return xss
 
         du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         d = next(d for d in du.defs if str(d.name) == 'xss')
         assert a.region_of(d, 1) in a.slot_replaced
         # the outer spine is written, not replaced
@@ -649,8 +649,7 @@ class TestRegionFacts:
                 xs[0] = v
                 return xs
 
-        du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         assert not a.slot_replaced
 
     def test_two_returns_put_their_regions_in_one_level(self):
@@ -665,8 +664,7 @@ class TestRegionFacts:
                 else:
                     return [y, y]
 
-        du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         assert len(a.returned_levels) == 1
         assert len(a.returned_levels[0]) == 2
 
@@ -677,7 +675,7 @@ class TestRegionFacts:
                 return xss
 
         du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         d = next(d for d in du.defs if str(d.name) == 'xss')
         assert len(a.returned_levels) == 2
         assert a.returned_levels[0] == {a.region_of(d, 0)}
@@ -689,8 +687,7 @@ class TestRegionFacts:
             with fp.FP64:
                 return xs[0]
 
-        du = DefineUse.analyze(f.ast)
-        a = Alias.analyze(f.ast, def_use=du)
+        a = Alias.analyze(f.ast)
         assert a.returned_levels == []
 
 
@@ -700,8 +697,7 @@ class TestConsumedNames:
 
     @staticmethod
     def _consumed(func: fp.Function) -> set[str]:
-        du = DefineUse.analyze(func.ast)
-        a = Alias.analyze(func.ast, def_use=du)
+        a = Alias.analyze(func.ast)
         return {str(d.name) for ds in a.consumed_defs.values() for d in ds}
 
     def test_sole_use_in_a_tuple_is_consumed(self):
@@ -840,7 +836,7 @@ class TestConsumedNames:
                 return zs[0][0] + xs[1]
 
         du = DefineUse.analyze(f.ast)
-        al = Alias.analyze(f.ast, def_use=du)
+        al = Alias.analyze(f.ast)
         consumed = {d for ds in al.consumed_defs.values() for d in ds}
         assert consumed, 'the single-use definition should be consumed'
         assert all(len(du.uses.get(d, ())) == 1 for d in consumed)

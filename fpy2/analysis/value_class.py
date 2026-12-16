@@ -30,7 +30,6 @@ from .array_size import (
 from .context_use import ContextUse, ContextUseAnalysis, ContextUseSite
 from .define_use import (
     AssignDef,
-    DefineUse,
     DefineUseAnalysis,
     Definition,
     DefSite,
@@ -494,33 +493,14 @@ class ValueClassAnalysis:
 #####################################################################
 # Analysis
 
-type _CalleePre = tuple[
-    TypeAnalysis, ContextUseAnalysis, AliasAnalysis, ReachabilityAnalysis
-]
-
-
 class _CalleeCache:
     """Shared by an analysis and every callee analysis under it, so a callee
     reached on several paths with the same argument classes is analyzed once."""
 
-    pre: dict[FuncDef, _CalleePre]
     ret: dict[tuple[FuncDef, tuple[ValueClass | None, ...]], ValueClass]
 
     def __init__(self) -> None:
-        self.pre = {}
         self.ret = {}
-
-    def analyses(self, func: FuncDef) -> _CalleePre:
-        if func not in self.pre:
-            def_use = DefineUse.analyze(func)
-            type_info = TypeInfer.check(func, def_use=def_use)
-            self.pre[func] = (
-                type_info,
-                ContextUse.analyze(func, def_use=def_use),
-                Alias.analyze(func, def_use=def_use, type_info=type_info),
-                Reachability.analyze(func),
-            )
-        return self.pre[func]
 
 
 class _ValueClassInstance(DefaultVisitor):
@@ -1598,9 +1578,10 @@ class _ValueClassInstance(DefaultVisitor):
         key = (callee, arg_classes)
         if key not in self._cache.ret:
             # the call graph is acyclic (`TypeInfer.check`), so this terminates
-            type_info, ctx_use, alias, reach = self._cache.analyses(callee)
+            reach = Reachability.analyze(callee)
             info = _ValueClassInstance(
-                callee, type_info, ctx_use, alias, arg_classes, self._cache, reach,
+                callee, TypeInfer.check(callee), ContextUse.analyze(callee),
+                Alias.analyze(callee), arg_classes, self._cache, reach,
             ).analyze()
             ret = _BOT
             for stmt in reach.ret_stmts:
@@ -1915,16 +1896,10 @@ class ValueClassInfer:
     def analyze(
         func: FuncDef,
         *,
-        def_use: DefineUseAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
-        ctx_use: ContextUseAnalysis | None = None,
         alias: AliasAnalysis | None = None,
     ) -> ValueClassAnalysis:
         """
         Runs value-class analysis on a function.
-
-        The pre-analyses are accepted as keyword arguments so a caller that
-        already holds them does not recompute them.
 
         *alias* is computed here when absent: without it a list fact would
         have to be dropped silently.
@@ -1932,11 +1907,8 @@ class ValueClassInfer:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected \'FuncDef\', got {type(func)} for {func}')
         def compute() -> ValueClassAnalysis:
-            du = DefineUse.analyze(func) if def_use is None else def_use
-            types = TypeInfer.check(func, def_use=du) if type_info is None else type_info
-            ctxs = ContextUse.analyze(func, def_use=du) if ctx_use is None else ctx_use
-            aa = Alias.analyze(func, def_use=du, type_info=types) if alias is None else alias
-            return _ValueClassInstance(func, types, ctxs, aa).analyze()
+            aa = Alias.analyze(func) if alias is None else alias
+            return _ValueClassInstance(func, TypeInfer.check(func), ContextUse.analyze(func), aa).analyze()
 
         linked = frozenset() if alias is None else alias.linked
         return memoized(func, ValueClassAnalysis, linked, compute)

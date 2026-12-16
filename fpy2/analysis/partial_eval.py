@@ -469,14 +469,10 @@ class PartialEval:
     """
 
     @staticmethod
-    def apply(func: FuncDef, *, def_use: DefineUseAnalysis | None = None) -> PartialEvalAnalysis:
-        """Run partial evaluation on *func* and return the
-        :class:`PartialEvalAnalysis`.  Pass an existing ``def_use=`` to
-        avoid recomputing the def-use analysis."""
+    def apply(func: FuncDef) -> PartialEvalAnalysis:
+        """Run partial evaluation on *func*."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        def compute() -> PartialEvalAnalysis:
-            du = DefineUse.analyze(func) if def_use is None else def_use
-            return _PartialEvalInstance(func, du).apply()
-
-        return memoized(func, PartialEvalAnalysis, (), compute)
+        return memoized(
+            func, PartialEvalAnalysis, (), lambda: _PartialEvalInstance(func, DefineUse.analyze(func)).apply()
+        )

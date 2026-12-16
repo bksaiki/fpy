@@ -245,24 +245,15 @@ type _Affine = tuple[Expr | None, int, int]
 class _CalleeCache:
     """Shared by an analysis and every callee analysis under it.
 
-    Both keys are run-independent -- the structural pre-analyses are a property
-    of the callee, and a signature holds only concrete sizes -- so sharing keeps
-    a diamond-shaped call graph from re-analyzing a callee on every path to it.
+    The key is run-independent -- a signature holds only concrete sizes -- so
+    sharing keeps a diamond-shaped call graph from re-analyzing a callee on
+    every path to it.
     """
 
-    pre: dict[FuncDef, tuple[PartialEvalAnalysis, TypeAnalysis]]
     ret: dict[_CalleeSignature, ArraySizeBound]
 
     def __init__(self) -> None:
-        self.pre = {}
         self.ret = {}
-
-    def analyses(self, func: FuncDef) -> tuple[PartialEvalAnalysis, TypeAnalysis]:
-        if func not in self.pre:
-            partial_eval = PartialEval.apply(func)
-            type_info = TypeInfer.check(func, def_use=partial_eval.def_use)
-            self.pre[func] = (partial_eval, type_info)
-        return self.pre[func]
 
 
 class _ArraySizeInferInstance(DefaultVisitor):
@@ -360,7 +351,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
         # Lazy: only symbolic-offset slices need it.  Reuses partial_eval.
         if self._ctx_use_cache is None:
             self._ctx_use_cache = ContextUse.analyze(
-                self.func, partial_eval=self.partial_eval
+                self.func
             )
         return self._ctx_use_cache
 
@@ -929,9 +920,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
         if key not in self._cache.ret:
             # The call graph is acyclic (enforced by ``TypeInfer.check``,
             # which has already run), so this recursion terminates.
-            partial_eval, type_info = self._cache.analyses(callee)
             self._cache.ret[key] = _ArraySizeInferInstance(
-                callee, partial_eval, type_info, arg_sizes, self._cache,
+                callee, PartialEval.apply(callee), TypeInfer.check(callee), arg_sizes, self._cache,
             ).analyze().ret_size
         return self._cache.ret[key]
 
@@ -1146,8 +1136,6 @@ class ArraySizeInfer:
     def analyze(
         func: FuncDef,
         *,
-        partial_eval: PartialEvalAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
         arg_sizes: tuple[ArraySizeBound, ...] | None = None,
         seed_from_asserts: bool = True,
     ) -> ArraySizeAnalysis:
@@ -1155,8 +1143,6 @@ class ArraySizeInfer:
 
         Args:
             func: Function definition to analyze.
-            partial_eval: Optional pre-computed partial-evaluation info.
-            type_info: Optional pre-computed type analysis.
             arg_sizes: Optional per-parameter bounds from a call site; their
                 concrete lengths seed the parameters.
             seed_from_asserts: Whether an unconditional ``assert len(a) ==
@@ -1168,10 +1154,9 @@ class ArraySizeInfer:
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
 
         def compute() -> ArraySizeAnalysis:
-            pe = PartialEval.apply(func) if partial_eval is None else partial_eval
-            types = TypeInfer.check(func, def_use=pe.def_use) if type_info is None else type_info
             return _ArraySizeInferInstance(
-                func, pe, types, arg_sizes, seed_from_asserts=seed_from_asserts,
+                func, PartialEval.apply(func), TypeInfer.check(func), arg_sizes,
+                seed_from_asserts=seed_from_asserts,
             ).analyze()
 
         return memoized(func, ArraySizeAnalysis, (arg_sizes, seed_from_asserts), compute)

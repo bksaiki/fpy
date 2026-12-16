@@ -337,8 +337,7 @@ class TestContextUse:
         def f(x):
             return x + 1.0
 
-        def_use = fp.analysis.DefineUse.analyze(f.ast)
-        result = fp.analysis.ContextUse.analyze(f.ast, def_use=def_use)
+        result = fp.analysis.ContextUse.analyze(f.ast)
 
         assert len(result.scopes) == 1
         assert isinstance(result.scopes[0].ctx, fp.utils.NamedId)

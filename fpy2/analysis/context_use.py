@@ -8,7 +8,7 @@ from ..fpc_context import FPCoreContext
 from ..number import REAL, Context
 from ..types import ContextParam
 from ..utils import Gensym, NamedId, default_repr
-from .define_use import DefineUse, DefineUseAnalysis
+from .define_use import DefineUseAnalysis
 from .memo import memoized
 from .partial_eval import PartialEval, PartialEvalAnalysis
 
@@ -294,32 +294,10 @@ class ContextUse:
     """
 
     @staticmethod
-    def analyze(
-        func: FuncDef,
-        *,
-        def_use: DefineUseAnalysis | None = None,
-        partial_eval: PartialEvalAnalysis | None = None,
-    ) -> ContextUseAnalysis:
-        """
-        Runs context-use analysis on a function.
-
-        Parameters
-        ----------
-        func:
-            The function to analyze.
-        def_use:
-            Optional pre-computed definition-use analysis.  If ``None``,
-            it is computed automatically.  Ignored when *partial_eval*
-            is supplied (the partial-eval info already carries its own).
-        partial_eval:
-            Optional pre-computed partial-evaluation info.  If ``None``,
-            it is computed from *def_use*.  Supply it to avoid recomputing
-            partial evaluation when the caller already has it.
-        """
+    def analyze(func: FuncDef) -> ContextUseAnalysis:
+        """Runs context-use analysis on a function."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        def compute() -> ContextUseAnalysis:
-            pe = PartialEval.apply(func, def_use=def_use) if partial_eval is None else partial_eval
-            return _ContextUseInstance(func, pe).analyze()
-
-        return memoized(func, ContextUseAnalysis, (), compute)
+        return memoized(
+            func, ContextUseAnalysis, (), lambda: _ContextUseInstance(func, PartialEval.apply(func)).analyze()
+        )

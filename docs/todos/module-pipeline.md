@@ -454,6 +454,27 @@ Phase 6: before the memo, removing the arguments would recompute.
 .venv/bin/python -m pytest -n 8 -q tests/unit/analysis tests/unit/transform tests/unit/backend tests/unit/strategies
 ```
 
+**Done.**  The derived arguments are gone from every analysis entry point,
+and from 35 files of call sites and tests.  `Alias.analyze` now takes
+`summaries` and `linked` by keyword, and `Escape.analyze`'s `alias` is
+keyword-only, so a stale positional call is a type error, not a silent
+misbinding.  Three caches the memo covers went too: `FormatInfer`'s
+`PreAnalysisCache` (replaced by `_pre_analyses`, which reads the memoized
+analyses), and the `pre` tables of `ArraySizeInfer`'s and `ValueClassInfer`'s
+`_CalleeCache` (their `ret` tables stay: they key by call-site arguments).
+Transforms' own `def_use=` parameters (`DeadCodeEliminate.apply`,
+`UnnestContext.apply`, `LiftContext.apply`'s `eval_info=`) are out of scope
+and stay.
+
+The byte-identity check caught a latent bug: `StorageAnalysis.is_rebound`
+excluded a definition's own assignment with `m is not d`, so a definition
+from another, equal def-use run counted as a rebind.  It never fired while
+the C++ compiler threaded one def-use result through every analysis; with the
+memo off and nothing threaded, `set_row`, `set_column` and `test_list_comp5`
+boxed lists they should not.  Now `m != d`; the corpus compiles identically
+with the memo on, off, and at the previous commit.  Compile time is
+unchanged (timed in alternation with the previous commit).
+
 ### After the last phase
 
 - `AGENTS.md`: one line on memoized analyses beside the AST-immutability

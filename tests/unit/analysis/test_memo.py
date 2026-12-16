@@ -54,12 +54,6 @@ def test_a_different_parameter_misses():
     assert Alias.analyze(ast, linked=frozenset()) is a
 
 
-def test_a_derived_argument_is_not_part_of_the_key():
-    ast = _f().ast
-    types = TypeInfer.check(ast)
-    assert TypeInfer.check(ast, def_use=DefineUse.analyze(_copy(ast))) is types
-
-
 def test_a_memo_argument_is_not_part_of_the_key():
     ast = _f().ast
     assert Alias.analyze(ast, summaries={}) is Alias.analyze(ast)

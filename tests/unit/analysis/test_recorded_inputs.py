@@ -24,6 +24,7 @@ from fpy2.analysis import (
 )
 from fpy2.analysis.array_size import ListSize
 from fpy2.analysis.digit_bound import DigitBoundInfer
+from fpy2.ast.visitor import DefaultTransformVisitor
 
 
 @fp.fpy
@@ -32,6 +33,11 @@ def _f(xs: list[fp.Real]) -> fp.Real:
     for x in xs:
         s += x
     return s
+
+
+def _fresh():
+    # a new `FuncDef`, so no result is memoized from another test
+    return DefaultTransformVisitor()._visit_function(_f.ast, None)
 
 
 def test_the_function_is_recorded():
@@ -49,41 +55,37 @@ def test_the_function_is_recorded():
     assert Purity.analyze(ast).ast is ast
 
 
-def test_given_analyses_are_recorded():
-    ast = _f.ast
+def test_child_analyses_are_recorded():
+    ast = _fresh()
     def_use = DefineUse.analyze(ast)
-    pe = PartialEval.apply(ast, def_use=def_use)
-    types = TypeInfer.check(ast, def_use=def_use)
+    pe = PartialEval.apply(ast)
+    types = TypeInfer.check(ast)
     assert pe.def_use is def_use
     assert types.def_use is def_use
-    assert Purity.analyze(ast, def_use=def_use).def_use is def_use
+    assert Purity.analyze(ast).def_use is def_use
 
-    ctx_use = ContextUse.analyze(ast, partial_eval=pe)
+    ctx_use = ContextUse.analyze(ast)
     assert (ctx_use.func, ctx_use.partial_eval) == (ast, pe)
 
-    alias = Alias.analyze(ast, def_use=def_use, type_info=types)
+    alias = Alias.analyze(ast)
     assert alias.func is ast
     assert (alias.def_use, alias.type_info) == (def_use, types)
 
     summaries: dict = {}
-    escape = Escape.analyze(ast, summaries, def_use=def_use, alias=alias)
+    escape = Escape.analyze(ast, summaries, alias=alias)
     assert escape.func is ast
     assert escape.summaries is summaries
     assert (escape.def_use, escape.alias) == (def_use, alias)
 
-    classes = ValueClassInfer.analyze(
-        ast, def_use=def_use, type_info=types, ctx_use=ctx_use, alias=alias,
-    )
+    classes = ValueClassInfer.analyze(ast, alias=alias)
     assert classes.func is ast
     assert (classes.type_info, classes.ctx_use, classes.alias) == (types, ctx_use, alias)
 
-    sizes = ArraySizeInfer.analyze(ast, partial_eval=pe, type_info=types)
+    sizes = ArraySizeInfer.analyze(ast)
     assert sizes.func is ast
     assert (sizes.partial_eval, sizes.type_info, sizes.def_use) == (pe, types, def_use)
 
-    fmt = FormatInfer.analyze(
-        ast, def_use=def_use, type_info=types, ctx_use=ctx_use, array_size=sizes,
-    )
+    fmt = FormatInfer.analyze(ast, array_size=sizes)
     assert fmt.func is ast
     assert (fmt.type_info, fmt.ctx_use, fmt.array_size) == (types, ctx_use, sizes)
 
@@ -92,17 +94,8 @@ def test_given_analyses_are_recorded():
     assert (db.view, db.classes) == (fmt, classes)
 
 
-def test_computed_analyses_are_recorded():
-    ast = _f.ast
-    classes = ValueClassInfer.analyze(ast)
-    assert classes.alias.func is ast
-    assert classes.alias.type_info is classes.type_info
-    pe = PartialEval.apply(ast)
-    assert ContextUse.analyze(ast, partial_eval=pe).partial_eval.def_use is pe.def_use
-
-
 def test_settings_are_recorded():
-    ast = _f.ast
+    ast = _fresh()
     linked = frozenset({(0, 0)})
     summaries: dict = {}
     alias = Alias.analyze(ast, summaries=summaries, linked=linked)

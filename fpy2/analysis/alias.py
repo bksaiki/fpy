@@ -1255,8 +1255,7 @@ class Alias:
     @staticmethod
     def analyze(
         func: FuncDef,
-        def_use: DefineUseAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
+        *,
         summaries: 'dict[FuncDef, EscapeAnalysis] | None' = None,
         linked: frozenset[tuple[int, int]] = frozenset(),
     ) -> AliasAnalysis:
@@ -1264,9 +1263,6 @@ class Alias:
 
         Args:
             func: the function to analyze.
-            def_use: reuse an existing def-use analysis.
-            type_info: reuse an existing type analysis (needed to tell which
-                expressions carry lists).
             summaries: escape summaries for the callees, so an argument a callee
                 does not retain is not treated as shared.  A memo: one absent
                 from it is computed and added.  A foreign callee, or one that
@@ -1277,10 +1273,8 @@ class Alias:
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
         def compute() -> AliasAnalysis:
-            du = DefineUse.analyze(func) if def_use is None else def_use
-            types = TypeInfer.check(func, def_use=du) if type_info is None else type_info
             memo = {} if summaries is None else summaries
-            return _Builder(func, du, types, memo, linked).run()
+            return _Builder(func, DefineUse.analyze(func), TypeInfer.check(func), memo, linked).run()
 
         # `summaries` is a memo, so not part of the key
         return memoized(func, AliasAnalysis, linked, compute)

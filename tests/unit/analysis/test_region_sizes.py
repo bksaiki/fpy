@@ -16,7 +16,7 @@ from fpy2.analysis.alias import region_sizes
 def _sizes(func: fp.Function):
     """``(alias, def_use, sizes)`` for *func*."""
     du = DefineUse.analyze(func.ast)
-    alias = Alias.analyze(func.ast, def_use=du)
+    alias = Alias.analyze(func.ast)
     array_size = ArraySizeInfer.analyze(func.ast)
     return alias, du, region_sizes(alias, array_size)
 

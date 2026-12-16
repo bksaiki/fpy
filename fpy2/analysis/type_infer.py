@@ -843,7 +843,7 @@ class TypeInfer:
     #
 
     @staticmethod
-    def check(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> TypeAnalysis:
+    def check(func: FuncDef) -> TypeAnalysis:
         """
         Analyzes the function for type errors.
 
@@ -852,10 +852,10 @@ class TypeInfer:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a \'FuncDef\', got {func}')
-        return memoized(func, TypeAnalysis, (), lambda: TypeInfer._check(func, def_use))
+        return memoized(func, TypeAnalysis, (), lambda: TypeInfer._check(func))
 
     @staticmethod
-    def _check(func: FuncDef, def_use: DefineUseAnalysis | None) -> TypeAnalysis:
+    def _check(func: FuncDef) -> TypeAnalysis:
         # Build the call graph: this guards against recursion (FPy
         # forbids it; `CallGraph` raises on any reachable cycle) and
         # gives the leaves-first order to check callees before callers.
@@ -871,9 +871,7 @@ class TypeInfer:
         sigs: dict[FuncDef, FunctionType] = {}
         result: TypeAnalysis | None = None
         for fdef in cg.order:
-            fdef_du = def_use if fdef is func and def_use is not None \
-                else DefineUse.analyze(fdef)
-            analysis = _TypeInferInstance(fdef, fdef_du, sigs).analyze()
+            analysis = _TypeInferInstance(fdef, DefineUse.analyze(fdef), sigs).analyze()
             sigs[fdef] = analysis.fn_type
             if fdef is func:
                 result = analysis

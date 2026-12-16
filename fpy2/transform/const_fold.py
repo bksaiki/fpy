@@ -385,21 +385,20 @@ class ConstFold:
         if def_use is None:
             def_use = DefineUse.analyze(func)
         if partial_eval is None:
-            partial_eval = PartialEval.apply(func, def_use=def_use)
+            partial_eval = PartialEval.apply(func)
         shape: _ShapeFacts | None = None
         if enable_op:
             scan = _ShapeScan.scan(func)
             if scan.found:
                 # shared with `ArraySizeInfer`, which would otherwise run it itself
                 if type_info is None:
-                    type_info = TypeInfer.check(func, def_use=def_use)
+                    type_info = TypeInfer.check(func)
                 if array_size is None:
                     array_size = ArraySizeInfer.analyze(
-                        func, partial_eval=partial_eval, type_info=type_info
+                        func
                     )
                 no_assert = ArraySizeInfer.analyze(
-                    func, partial_eval=partial_eval, type_info=type_info,
-                    seed_from_asserts=False,
+                    func, seed_from_asserts=False,
                 ) if scan.in_assert else None
                 shape = _ShapeFacts(type_info, array_size, no_assert)
 

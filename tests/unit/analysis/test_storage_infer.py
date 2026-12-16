@@ -11,7 +11,6 @@ import pytest
 import fpy2 as fp
 from fpy2.analysis import (
     ArraySizeInfer,
-    ContextUse,
     DefineUse,
     StorageInfer,
     StorageSelectionError,
@@ -19,6 +18,7 @@ from fpy2.analysis import (
 )
 from fpy2.analysis.format_infer import FormatInfer, ListFormat, SetFormat
 from fpy2.analysis.format_infer.format import MPBFixedFormat, RealFloat
+from fpy2.analysis.memo import disabled
 from fpy2.analysis.storage_infer import join
 
 _I8 = fp.SINT8.format()
@@ -50,10 +50,8 @@ class _NoIntegers:
 
 def _analyze(func, domain):
     ast = func.ast
-    du = DefineUse.analyze(ast)
-    cu = ContextUse.analyze(ast, def_use=du)
     sz = ArraySizeInfer.analyze(ast)
-    fmt = FormatInfer.analyze(ast, def_use=du, ctx_use=cu, array_size=sz)
+    fmt = FormatInfer.analyze(ast, array_size=sz)
     return fmt, StorageInfer.infer(
         fmt.type_info.def_use, fmt.by_def, fmt.by_expr, domain,
     )
@@ -173,6 +171,23 @@ class TestIsRebound:
 
         _fmt, storage = _analyze(f, _Tiny())
         d = next(d for d in storage.def_class if str(d.name) == 'ys')
+        assert not storage.is_rebound(d)
+
+    def test_a_definition_from_another_run_is_its_own(self):
+        """A consumer may hold an equal definition from its own def-use run."""
+        @fp.fpy
+        def f() -> list[fp.Real]:
+            with fp.FP64:
+                ys = [1.0, 2.0]
+                return ys
+
+        _fmt, storage = _analyze(f, _Tiny())
+        with disabled():
+            fresh = DefineUse.analyze(f.ast)
+        d = next(d for d in fresh.defs if str(d.name) == 'ys')
+        # equal to the storage analysis's definition, not the same object
+        assert d in storage.def_class
+        assert all(m is not d for m in storage.def_class)
         assert not storage.is_rebound(d)
 
 

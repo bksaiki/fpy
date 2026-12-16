@@ -4,7 +4,6 @@ Scheduling language: inspection
 
 from ..analysis import (
     ContextUse,
-    DefineUse,
     FormatInfer,
     PartialContext,
     ValueClass,
@@ -77,7 +76,7 @@ def context_at(func: Function, where: Cursor) -> Context | PartialContext | None
             break
         block = block.parent.parent
 
-    use = ContextUse.analyze(ast, def_use=DefineUse.analyze(ast))
+    use = ContextUse.analyze(ast)
     for scope in use.scopes:
         if scope.site is target:
             ctx = scope.ctx

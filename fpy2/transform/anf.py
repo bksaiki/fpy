@@ -417,7 +417,7 @@ class ANF:
             raise TypeError(f'expected a \'FuncDef\', got `{func}`')
         _check_precondition(func)
         def_use = DefineUse.analyze(func)
-        types = TypeInfer.check(func, def_use=def_use)
+        types = TypeInfer.check(func)
         out = _ANFInstance(func, def_use, types).apply()
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

@@ -296,7 +296,7 @@ class RoundingScopes:
     def __init__(self, func: FuncDef) -> None:
         self.func = func
         self.def_use = DefineUse.analyze(func)
-        self.ctx_use = ContextUse.analyze(func, def_use=self.def_use)
+        self.ctx_use = ContextUse.analyze(func)
         self._format_info = None
 
     @property
@@ -305,7 +305,7 @@ class RoundingScopes:
         context scopes alone and must not pay for this."""
         if self._format_info is None:
             self._format_info = FormatInfer.analyze(
-                self.func, def_use=self.def_use, ctx_use=self.ctx_use,
+                self.func,
             )
         return self._format_info
 

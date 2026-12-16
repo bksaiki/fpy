@@ -21,7 +21,6 @@ from ...analysis import (
     Escape,
     FormatInfer,
     Hoistability,
-    TypeInfer,
     ValueClassAnalysis,
     ValueClassInfer,
 )
@@ -588,21 +587,15 @@ class CppCompiler(Backend):
         _check_comparison_tails(ast)
 
         def_use = DefineUse.analyze(ast)
-        ctx_use = ContextUse.analyze(ast, def_use=def_use)
+        ctx_use = ContextUse.analyze(ast)
         array_size = ArraySizeInfer.analyze(ast)
-        type_info = TypeInfer.check(ast, def_use=def_use)
-        alias = Alias.analyze(ast, def_use=def_use, type_info=type_info, summaries=summaries)
-        class_info = ValueClassInfer.analyze(
-            ast, def_use=def_use, type_info=type_info, ctx_use=ctx_use, alias=alias,
-        )
+        alias = Alias.analyze(ast, summaries=summaries)
+        class_info = ValueClassInfer.analyze(ast, alias=alias)
         # `use_digit_bounds`: storage selection is the one consumer of the
         # relational bounds, which are what put a rescaled rounding in an
         # `int16_t`.  They assume what the value classes prove.
         format_info = FormatInfer.analyze(
             ast,
-            def_use=def_use,
-            type_info=type_info,
-            ctx_use=ctx_use,
             array_size=array_size,
             digit_bound_params=digit_bound_params,
             use_digit_bounds=True,
@@ -637,7 +630,7 @@ class CppCompiler(Backend):
         # argument as shared; it reads its own to decide the same about its
         # parameters, so both ends reach the same answer.
         summary = Escape.analyze(
-            ast, summaries, def_use=def_use, alias=alias,
+            ast, summaries, alias=alias,
         )
         unbox = None
         if self._unbox is not UnboxMode.NEVER:

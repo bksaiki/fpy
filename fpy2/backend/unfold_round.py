@@ -152,7 +152,7 @@ class _Scopes:
     def __init__(self, func: FuncDef, wide: bool) -> None:
         self.func = func
         self.def_use = DefineUse.analyze(func)
-        self.ctx_use = ContextUse.analyze(func, def_use=self.def_use)
+        self.ctx_use = ContextUse.analyze(func)
         self.wide = wide
         self._formats = None
 
@@ -160,7 +160,7 @@ class _Scopes:
         """The inferred formats of *e*'s operands."""
         if self._formats is None:
             self._formats = FormatInfer.analyze(
-                self.func, def_use=self.def_use, ctx_use=self.ctx_use).by_expr
+                self.func).by_expr
         return [self._formats.get(a) for a in operands(e)]
 
     def __call__(self, e: Expr) -> Context | None:
