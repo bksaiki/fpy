@@ -180,11 +180,28 @@ class ArraySizeAnalysis:
     function's return value (if list-shaped).
     """
     by_expr: dict[Expr, ArraySizeBound]
+    """the bound of each expression"""
     by_def: dict[Definition, ArraySizeBound]
+    """the bound of each definition"""
     ret_size: ArraySizeBound
-    def_use: DefineUseAnalysis
+    """the bound of the return value"""
     alignment: dict[ListSlice, int]
     """a number each slice's start is a multiple of; `0` for a start of `0`"""
+    func: FuncDef
+    """the function analyzed"""
+    partial_eval: PartialEvalAnalysis
+    """the partial evaluation it was computed from"""
+    type_info: TypeAnalysis
+    """the type analysis it was computed from"""
+    arg_sizes: tuple[ArraySizeBound, ...] | None
+    """the parameter bounds it was seeded with; `None` for none"""
+    seed_from_asserts: bool
+    """whether assertions constrained sizes"""
+
+    @property
+    def def_use(self) -> DefineUseAnalysis:
+        """the def-use analysis it was computed from"""
+        return self.partial_eval.def_use
 
 
 def trip_count(iterable: Expr, sizes: ArraySizeAnalysis) -> ArraySize:
@@ -354,7 +371,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
         by_def = {d: self._resolve(b) for d, b in self.by_def.items()}
         ret_size = self._resolve(self.ret_size)
         return ArraySizeAnalysis(
-            by_expr, by_def, ret_size, self.partial_eval.def_use, self.alignment
+            by_expr, by_def, ret_size, self.alignment, self.func,
+            self.partial_eval, self.type_info, self._arg_sizes, self._seed_from_asserts,
         )
 
     def _resolve(self, bound: ArraySizeBound) -> ArraySizeBound:

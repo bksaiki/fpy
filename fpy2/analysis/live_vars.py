@@ -16,6 +16,8 @@ class LiveVarsAnalysis:
 
     live_at_join: dict[Stmt, frozenset[NamedId]]
     """The variables live at each join: after an `if`, and at a loop's head."""
+    ast: FuncDef | StmtBlock | Expr
+    """the program analyzed"""
 
 class LiveVarsInstance(Visitor):
     """Single-use live variable analyzer"""
@@ -247,4 +249,4 @@ class LiveVars:
             raise TypeError(f'expected a \'Function\', \'StmtBlock\' or \'Expr\', got {ast}')
         inst = LiveVarsInstance(ast)
         live = inst.analyze()
-        return LiveVarsAnalysis(live, inst.live_at_join)
+        return LiveVarsAnalysis(live, inst.live_at_join, ast)

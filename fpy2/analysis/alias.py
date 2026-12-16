@@ -7,7 +7,7 @@ unified by equality constraints, so only places in the same region may alias.
 """
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -385,6 +385,17 @@ class AliasAnalysis:
     slot_replaced: set[Region] = field(default_factory=set)
     returned_levels: list[set[Region]] = field(default_factory=list)
     consumed_defs: dict[Region, set[Definition]] = field(default_factory=dict)
+    _: KW_ONLY
+    func: FuncDef
+    """the function analyzed"""
+    def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
+    type_info: TypeAnalysis
+    """the type analysis it was computed from"""
+    summaries: 'dict[FuncDef, EscapeAnalysis]'
+    """the callees' escape summaries it read, a memo it filled"""
+    linked: frozenset[tuple[int, int]]
+    """the parameter pairs it treated as possibly the same list"""
 
     def region_of(self, d: Definition, depth: int = 0) -> Region | None:
         """What may be the same list as *d*, *depth* levels in.
@@ -576,12 +587,12 @@ class AliasAnalysis:
             for r in self.within(region)
         )
 
-    def param_regions(self, func: FuncDef, def_use: DefineUseAnalysis) -> dict[int, Region]:
-        """The region of each of *func*'s list parameters, by position."""
+    def param_regions(self) -> dict[int, Region]:
+        """The region of each list parameter, by position."""
         out: dict[int, Region] = {}
-        for i, arg in enumerate(func.args):
+        for i, arg in enumerate(self.func.args):
             if isinstance(arg.name, NamedId):
-                r = self.region_of(def_use.find_def_from_site(arg.name, arg))
+                r = self.region_of(self.def_use.find_def_from_site(arg.name, arg))
                 if r is not None:
                     out[i] = r
         return out
@@ -656,7 +667,8 @@ class _Builder(DefaultVisitor):
         self._visit_function(self.func, None)
         alias = AliasAnalysis(
             self.sites, self.regions, self.by_def, self._by_expr,
-            self.site_region,
+            self.site_region, func=self.func, def_use=self.def_use,
+            type_info=self.types, summaries=self.summaries, linked=self.linked,
         )
         # A second walk, because every fact asks `region_of` for where a place
         # ends up and that is settled only once every merge has run.  Inside

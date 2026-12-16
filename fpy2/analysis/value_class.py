@@ -396,9 +396,6 @@ def _pow_table(base: Expr) -> dict[ValueClass, ValueClass] | None:
 class ValueClassAnalysis:
     """Result of value-class analysis for an FPy function."""
 
-    func: FuncDef
-    """The function whose body was analyzed."""
-
     by_expr: dict[Expr, ValueClass | None]
     """Class of each expression, refined by the branches that dominate it.
     ``None`` for a non-real-valued expression."""
@@ -420,19 +417,6 @@ class ValueClassAnalysis:
     :attr:`by_expr`, which is where a branch's refinement shows up; this is the
     per-definition view the other analyses expose."""
 
-    alias: AliasAnalysis
-    """Underlying alias analysis: which lists may be the same location.  A class
-    for a list's *elements* is a property of that location rather than of a
-    name, so a `Region` -- the set of locations a place may hold -- is the key,
-    or the naming definition where a region holds several lists
-    (:data:`_ElementKey`).  See :meth:`element_region`."""
-
-    type_info: TypeAnalysis
-    """Underlying basic-type analysis, which decides what carries a class."""
-
-    ctx_use: ContextUseAnalysis
-    """Underlying context-use analysis, which supplies each operation's context."""
-
     arm_facts: dict[Stmt, tuple[list[tuple[Definition, ValueClass]], ...]]
     """What each ``if``'s condition being true, then false, says of the
     definitions it tests -- the refinement each arm starts from."""
@@ -442,6 +426,22 @@ class ValueClassAnalysis:
 
     elements_seen: dict[Expr, dict[_ElementKey, ValueClass]]
     """What every element of each list is, wherever each expression is read."""
+
+    func: FuncDef
+    """The function whose body was analyzed."""
+
+    type_info: TypeAnalysis
+    """Underlying basic-type analysis, which decides what carries a class."""
+
+    ctx_use: ContextUseAnalysis
+    """Underlying context-use analysis, which supplies each operation's context."""
+
+    alias: AliasAnalysis
+    """Underlying alias analysis: which lists may be the same location.  A class
+    for a list's *elements* is a property of that location rather than of a
+    name, so a `Region` -- the set of locations a place may hold -- is the key,
+    or the naming definition where a region holds several lists
+    (:data:`_ElementKey`).  See :meth:`element_region`."""
 
     def class_at(self, d: Definition, e: Expr) -> ValueClass:
         """*d*'s class wherever *e* is evaluated."""

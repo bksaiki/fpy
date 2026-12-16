@@ -1787,9 +1787,6 @@ class FormatAnalysis:
     and lists it is a structural :class:`TupleFormat` or :class:`ListFormat`.
     """
 
-    func: FuncDef
-    """The function whose body was analyzed."""
-
     fn_fmt: FunctionFormat
     """
     The format-level signature of this instantiation (mirror of the
@@ -1805,12 +1802,6 @@ class FormatAnalysis:
     across the function's :class:`ReturnStmt` expressions, as
     derived by this analysis.
     """
-
-    type_info: TypeAnalysis
-    """Underlying basic-type analysis (bool, real, list, …)."""
-
-    ctx_use: ContextUseAnalysis
-    """Underlying context-use analysis (maps operations to rounding scopes)."""
 
     by_def: dict[Definition, FormatBound]
     """
@@ -1829,24 +1820,6 @@ class FormatAnalysis:
     rounding context.  For variable references it is the definition's format.
     For non-numeric expressions it is ``None``.
     """
-
-    array_size: ArraySizeAnalysis
-    """The structural array-size pre-analysis this instantiation used.
-
-    Exposed so a consumer already holding a :class:`FormatAnalysis` -- notably
-    :class:`~fpy2.transform.specialize.Specialize`, which keys specs on argument
-    sizes -- reads it instead of recomputing.
-    """
-
-    partial_eval: PartialEvalAnalysis
-    """The partial evaluation this instantiation used, exposed for the same
-    reason as :attr:`array_size`: ``Specialize`` reads the values a call site
-    pins from it."""
-
-    digit_bound: DigitBoundAnalysis | None
-    """The digit-bound inference this instantiation used, exposed so
-    ``Specialize`` can replay a call site's constraints onto the callee's
-    specialized copy; see :class:`DigitBoundParams`."""
 
     scopes: dict[ContextScope, Context | PartialContext]
     """Each context scope's resolved context, with call-site-pinned arguments
@@ -1872,6 +1845,40 @@ class FormatAnalysis:
     analysis; the caller is expected to rule them out with a separate
     pre-check.
     """
+
+    func: FuncDef
+    """The function whose body was analyzed."""
+
+    type_info: TypeAnalysis
+    """Underlying basic-type analysis (bool, real, list, …)."""
+
+    ctx_use: ContextUseAnalysis
+    """Underlying context-use analysis (maps operations to rounding scopes)."""
+
+    array_size: ArraySizeAnalysis
+    """The structural array-size pre-analysis this instantiation used.
+
+    Exposed so a consumer already holding a :class:`FormatAnalysis` -- notably
+    :class:`~fpy2.transform.specialize.Specialize`, which keys specs on argument
+    sizes -- reads it instead of recomputing.
+    """
+
+    partial_eval: PartialEvalAnalysis
+    """The partial evaluation this instantiation used, exposed for the same
+    reason as :attr:`array_size`: ``Specialize`` reads the values a call site
+    pins from it."""
+
+    digit_bound: DigitBoundAnalysis | None
+    """The digit-bound inference this instantiation used, exposed so
+    ``Specialize`` can replay a call site's constraints onto the callee's
+    specialized copy; see :class:`DigitBoundParams`."""
+
+    loop_iter_limit: int
+    """The ``loop_iter_limit`` given to :meth:`FormatInfer.analyze`."""
+    range_set_threshold: int
+    """The ``range_set_threshold`` given to :meth:`FormatInfer.analyze`."""
+    set_format_threshold: int
+    """The ``set_format_threshold`` given to :meth:`FormatInfer.analyze`."""
 
     # -- the view digit-bound inference reads -------------------------------
     #
@@ -3032,7 +3039,7 @@ class _FormatInferInstance(Visitor):
         point, so their join bounds what it holds after the call."""
         assert isinstance(e.fn, Function)
         pre = self._pre_cache.get(e.fn.ast, linked=self._linked_args(e))
-        for i, region in pre.alias.param_regions(sub.func, pre.def_use).items():
+        for i, region in pre.alias.param_regions().items():
             if not pre.alias.may_write(region):
                 continue
             fmts = [sub.by_def[d] for d in pre.alias.defs_in(region) if d in sub.by_def]
@@ -3535,6 +3542,9 @@ class _FormatInferInstance(Visitor):
             digit_bound=self._digit_bound,
             scopes=self._scope_ctx_cache,
             by_call=self.by_call,
+            loop_iter_limit=self._loop_iter_limit,
+            range_set_threshold=self._range_set_threshold,
+            set_format_threshold=self._set_format_threshold,
         )
 
 

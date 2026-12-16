@@ -75,6 +75,8 @@ class SyntaxCheckAnalysis:
 
     free_vars: set[NamedId]
     """The free variables given that the function references."""
+    func: FuncDef
+    """the function checked"""
 
 
 @dataclass
@@ -454,4 +456,4 @@ class SyntaxCheck:
                 )
 
         inst = SyntaxCheckInstance(func, free_vars, ignore_unknown, allow_wildcard)
-        return SyntaxCheckAnalysis(inst.analyze())
+        return SyntaxCheckAnalysis(inst.analyze(), func)

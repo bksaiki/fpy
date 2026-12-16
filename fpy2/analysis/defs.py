@@ -22,6 +22,8 @@ class DefsAnalysis:
 
     blocks: dict[StmtBlock, set[NamedId]]
     """The targets bound within each block."""
+    ast: FuncDef | StmtBlock
+    """the program analyzed"""
 
 
 class _DefsInstance(DefaultVisitor):
@@ -118,4 +120,4 @@ class Defs:
     def analyze(ast: FuncDef | StmtBlock) -> DefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
-        return DefsAnalysis(_DefsInstance(ast).analyze())
+        return DefsAnalysis(_DefsInstance(ast).analyze(), ast)

@@ -78,8 +78,13 @@ _FUNCS: dict[_Shape, Function] = {}
 @dataclass
 class PartialEvalAnalysis:
     by_def: dict[Definition, Value]
+    """the value of each definition that evaluates statically"""
     by_expr: dict[Expr, Value]
+    """the value of each expression that evaluates statically"""
+    func: FuncDef
+    """the function analyzed"""
     def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
 
 
 class _PartialEvalInstance(DefaultVisitor):
@@ -112,7 +117,7 @@ class _PartialEvalInstance(DefaultVisitor):
         public_by_def: dict[Definition, Value] = {
             d: v for d, v in self.by_def.items() if not isinstance(v, _TopType)
         }
-        return PartialEvalAnalysis(public_by_def, self.by_expr, self.def_use)
+        return PartialEvalAnalysis(public_by_def, self.by_expr, self.func, self.def_use)
 
     def _is_value(self, e: Expr) -> bool:
         return e in self.by_expr

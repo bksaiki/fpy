@@ -20,6 +20,10 @@ class PurityAnalysis:
 
     pure: bool
     """Is it free of side effects?"""
+    ast: FuncDef | Expr
+    """the function or expression analyzed"""
+    def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
 
 
 class _ImpureError(Exception):
@@ -114,11 +118,11 @@ class Purity:
         CallGraph.analyze(func)
         if def_use is None:
             def_use = DefineUse.analyze(func)
-        return PurityAnalysis(_Purity(func, def_use).apply())
+        return PurityAnalysis(_Purity(func, def_use).apply(), func, def_use)
 
     @staticmethod
     def analyze_expr(expr: Expr, def_use: DefineUseAnalysis) -> PurityAnalysis:
         """Analyze whether the given expression is pure."""
         if not isinstance(expr, Expr):
             raise TypeError(f'Expected `Expr`, got {type(expr)} for {expr}')
-        return PurityAnalysis(_Purity(expr, def_use).apply())
+        return PurityAnalysis(_Purity(expr, def_use).apply(), expr, def_use)

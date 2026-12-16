@@ -156,7 +156,7 @@ def _returned_class(e: Expr, class_info: ValueClassAnalysis) -> ClassBound:
             return class_info.classify(e)
 
 
-def _return_bound(ast: FuncDef, class_info: ValueClassAnalysis) -> ClassBound:
+def _return_bound(class_info: ValueClassAnalysis) -> ClassBound:
     """The class of the return value, joined over every ``ReturnStmt``.
 
     The return is the one storage choice :class:`StorageInfer` does not make,
@@ -167,7 +167,7 @@ def _return_bound(ast: FuncDef, class_info: ValueClassAnalysis) -> ClassBound:
     """
     out: ClassBound | None = None
     first = True
-    for _, stmt in walk_stmts(ast):
+    for _, stmt in walk_stmts(class_info.func):
         if isinstance(stmt, ReturnStmt):
             cls = _returned_class(stmt.expr, class_info)
             out, first = (cls if first else join_class(out, cls)), False
@@ -610,11 +610,10 @@ class CppCompiler(Backend):
         )
 
         try:
-            du = format_info.type_info.def_use
             chosen = StorageInfer.infer(
-                du, format_info.by_def, format_info.by_expr,
+                def_use, format_info.by_def, format_info.by_expr,
                 DOMAIN,
-                {d: class_info.bound_of(d) for d in du.defs},
+                {d: class_info.bound_of(d) for d in def_use.defs},
             )
         except StorageSelectionError as e:
             raise CppCompileError(
@@ -631,7 +630,7 @@ class CppCompiler(Backend):
 
         # the analysis answers in formats; this is the target's spelling
         storage = CppStorage(chosen)
-        variables = VariableAlloc.assign(func.ast, du, storage)
+        variables = VariableAlloc.assign(ast, def_use, storage)
 
         # This function's own summary, from the alias analysis it already has.
         # Its callers read it to decide whether they can stop treating an
@@ -661,7 +660,7 @@ class CppCompiler(Backend):
         try:
             ret_ty = return_storage(
                 format_info.fn_fmt.ret_fmt, unbox,
-                _return_bound(ast, class_info),
+                _return_bound(class_info),
             )
         except StorageSelectionError as e:
             raise CppCompileError(

@@ -19,7 +19,17 @@ class EscapeAnalysis:
     store into, by index."""
 
     retained: frozenset[int]
+    """the parameters that outlive a call"""
     written: frozenset[int]
+    """the parameters it may store into"""
+    func: FuncDef
+    """the function summarized"""
+    summaries: dict[FuncDef, 'EscapeAnalysis']
+    """the callees' summaries it read, a memo it filled"""
+    def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
+    alias: AliasAnalysis
+    """the alias analysis it was computed from"""
 
     def retains(self, index: int) -> bool:
         return index in self.retained
@@ -51,18 +61,20 @@ class Escape:
             raise TypeError(f"expected a 'FuncDef', got {func}")
         if def_use is None:
             def_use = DefineUse.analyze(func)
+        summaries = {} if summaries is None else summaries
         if alias is None:
             alias = Alias.analyze(
                 func, def_use=def_use, summaries=summaries,
             )
 
-        params = alias.param_regions(func, def_use)
+        params = alias.param_regions()
         return EscapeAnalysis(
             frozenset(
                 i for i, region in params.items()
                 if any(_retains(alias, r, func.args[i]) for r in alias.within(region))
             ),
             frozenset(i for i, region in params.items() if alias.may_write(region)),
+            func, summaries, def_use, alias,
         )
 
 

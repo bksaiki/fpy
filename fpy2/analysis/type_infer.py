@@ -169,10 +169,17 @@ class TypeInferError(Exception):
 @dataclass(frozen=True)
 class TypeAnalysis:
     fn_type: FunctionType
+    """the function's generalized signature"""
     by_def: dict[Definition, Type]
+    """the type of each definition"""
     by_expr: dict[Expr, Type]
+    """the type of each expression"""
     tvars: Unionfind[Type]
+    """the type variables, unified"""
+    func: FuncDef
+    """the function analyzed"""
     def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
 
     @property
     def arg_types(self) -> tuple[Type, ...]:
@@ -811,7 +818,7 @@ class _TypeInferInstance(Visitor):
             e: self._resolve_type(ty).subst_type(subst)
             for e, ty in self.by_expr.items()
         }
-        return TypeAnalysis(fn_ty, by_defs, by_expr, self.tvars, self.def_use)
+        return TypeAnalysis(fn_ty, by_defs, by_expr, self.tvars, self.func, self.def_use)
 
 ###########################################################
 # Type checker

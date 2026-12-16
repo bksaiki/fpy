@@ -21,7 +21,7 @@ term.
 import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from enum import Enum, auto
 from fractions import Fraction
 from typing import Any, Protocol
@@ -306,15 +306,16 @@ class DigitBoundParams:
 class DigitBoundAnalysis:
     """Result of digit-bound inference: the constraint system, and what names it."""
 
-    params: DigitBoundParams
-    """The binding this function was walked under, so the same one can be
-    replayed on a specialized copy of it."""
     by_expr: dict[Expr, Terms] = field(default_factory=dict)
+    """the terms naming each expression"""
     by_def: dict[Definition, Terms] = field(default_factory=dict)
+    """the terms naming each definition"""
     by_call: dict[Call, 'DigitBoundAnalysis'] = field(default_factory=dict)
+    """the callee's analysis at each call site"""
     ret_elements: tuple[Key, ...] = ()
     """The element spaces of a list it returns."""
     ret: Terms = field(default_factory=Terms)
+    """the terms naming the return value"""
     ret_fields: tuple[Terms | None, ...] | None = None
     """The result's fields, where it is a tuple."""
     assume_at: Callable[[Expr], frozenset[int]] = lambda _e: frozenset()
@@ -322,6 +323,16 @@ class DigitBoundAnalysis:
     refine: Callable[['FormatView'], bool] = lambda _v: False
     """Restate every format bound and fact, callees' included, from a later
     view of the same function; whether any tightened."""
+    _: KW_ONLY
+    func: FuncDef
+    """the function analyzed"""
+    view: 'FormatView'
+    """the formats the walk started from; :attr:`refine` restates from later ones"""
+    params: DigitBoundParams
+    """The binding this function was walked under, so the same one can be
+    replayed on a specialized copy of it."""
+    classes: ValueClassAnalysis | None
+    """the value classes it was given; `None` for none"""
 
     @property
     def store(self) -> DigitBoundStore:
@@ -458,9 +469,8 @@ def _exprs(node: Stmt | Expr) -> Iterator[Expr]:
 
 def _written_params(fn: FuncDef) -> frozenset[int]:
     """The parameters whose lists *fn* may store into."""
-    def_use = DefineUse.analyze(fn)
-    alias = Alias.analyze(fn, def_use=def_use)
-    return frozenset(i for i, r in alias.param_regions(fn, def_use).items() if alias.may_write(r))
+    alias = Alias.analyze(fn)
+    return frozenset(i for i, r in alias.param_regions().items() if alias.may_write(r))
 
 
 def _is_empty_alloc(d: Definition) -> bool:
@@ -662,7 +672,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self.ctx_use = view.ctx_use
         self.array_size = view.array_size
         self.scopes = view.scopes
-        self.out = DigitBoundAnalysis(params)
+        self.out = DigitBoundAnalysis(func=func, view=view, params=params, classes=classes)
         self._loop_index = {}
         self._trip = None
         self._builders = {}

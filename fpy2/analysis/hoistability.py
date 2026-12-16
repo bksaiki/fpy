@@ -158,6 +158,9 @@ class HoistabilityAnalysis:
     """Every expression reached from its statement through strict operands
     only."""
 
+    func: FuncDef
+    """the function analyzed"""
+
 
 def _strict_exprs(block: StmtBlock, out: set[Expr]) -> None:
     for stmt in block.stmts:
@@ -225,4 +228,4 @@ class Hoistability:
         v._visit_function(func, None)
         strict: set[Expr] = set()
         _strict_exprs(func.body, strict)
-        return HoistabilityAnalysis(v.found, strict)
+        return HoistabilityAnalysis(v.found, strict, func)

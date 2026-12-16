@@ -351,6 +351,28 @@ or the one it computed; plus the analysis and transform suites unchanged.
 .venv/bin/python -m pytest -n 8 -q tests/unit/analysis tests/unit/transform
 ```
 
+**Done.**  Each result lists its results first, then its inputs in the entry
+point's argument order and under its parameter names: `ast` for the analyses
+that take a block or expression too, `func` otherwise, `CallGraph`'s existing
+`root`.  Where result fields have defaults (`AliasAnalysis`,
+`DigitBoundAnalysis`), the inputs follow a `KW_ONLY` marker.  Every field
+gained a docstring.
+
+Not recorded: the flags that only decide whether an analysis raises
+(`Reachability`'s `check_*`, `SyntaxCheck`'s `ignore_unknown` and
+`allow_wildcard`); `SyntaxCheck`'s `free_vars` argument, whose name the result
+already uses for the subset referenced, and which defaults to the function's;
+`FormatInfer`'s `pre_cache`, a memo.  `FormatAnalysis` records
+`digit_bound_params`, `use_digit_bounds` and `value_classes` through its
+`digit_bound` (`params`, presence, `classes`).  `ArraySizeAnalysis.def_use`
+became a property of its `partial_eval`.
+
+Cleanup: `AliasAnalysis.param_regions()` takes no arguments, so three callers
+stop passing the function and def-use; the C++ compiler's `_return_bound`
+reads `class_info.func`, and its storage step uses the def-use it already
+holds.  The wider removal of derived arguments stays in Phase 7.  The corpus
+compiles byte-identically (237 functions).
+
 ### Phase 6 - Memoized analyses
 
 New `fpy2/analysis/memo.py`: the weak map, and the decorator declaring each

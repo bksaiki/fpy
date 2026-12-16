@@ -45,8 +45,6 @@ class CallGraphAnalysis:
     All maps are keyed by ``FuncDef`` identity and have an entry for
     every node in :attr:`nodes` (including the root and leaves)."""
 
-    root: FuncDef
-    """the function the graph was built from"""
     nodes: set[FuncDef]
     """every function reachable from the root, including the root"""
     callees: dict[FuncDef, list[FuncDef]]
@@ -57,6 +55,8 @@ class CallGraphAnalysis:
     """every ``Call`` to a user-defined function in each body (not deduped)"""
     order: list[FuncDef]
     """leaves-first order: a function appears after all of its callees"""
+    root: FuncDef
+    """the function the graph was built from"""
 
     def callees_of(self, func: FuncDef) -> list[FuncDef]:
         """Direct callees of *func*."""

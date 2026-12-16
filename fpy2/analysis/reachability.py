@@ -26,6 +26,8 @@ class ReachabilityAnalysis:
     """all return statements in the program"""
     has_fallthrough: bool
     """is there a path that does not end in a return statement"""
+    func: FuncDef | StmtBlock
+    """the program analyzed"""
 
     def falls_through(self, block: StmtBlock) -> bool:
         """Does some path reach the end of *block*?"""
@@ -59,7 +61,7 @@ class _ReachabilityInstance(DefaultVisitor):
                 has_fallthrough = self._visit_block(self.func, True)
             case _:
                 raise RuntimeError(f'unexpected AST node {self.func}')
-        return ReachabilityAnalysis(self.has_entry, self.has_exit, self.ret_stmts, has_fallthrough)
+        return ReachabilityAnalysis(self.has_entry, self.has_exit, self.ret_stmts, has_fallthrough, self.func)
 
     def _visit_assign(self, stmt: Assign, reachable: bool) -> bool:
         return reachable

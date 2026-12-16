@@ -111,11 +111,20 @@ class ContextUseAnalysis:
     use_to_scope: dict[ContextUseSite, ContextScope]
     """mapping from use site to context scope"""
 
+    func: FuncDef
+    """the function analyzed"""
+    partial_eval: PartialEvalAnalysis
+    """the partial evaluation it was computed from"""
+
     def __init__(
         self,
         scopes: list[ContextScope],
         uses: dict[ContextScope, set[ContextUseSite]],
+        func: FuncDef,
+        partial_eval: PartialEvalAnalysis,
     ) -> None:
+        self.func = func
+        self.partial_eval = partial_eval
         self.scopes = scopes
         self.uses = uses
         self.use_to_scope = {}
@@ -261,7 +270,7 @@ class _ContextUseInstance(DefaultVisitor):
 
     def analyze(self) -> ContextUseAnalysis:
         self._visit_function(self.func, None)
-        return ContextUseAnalysis(self.scopes, self.uses)
+        return ContextUseAnalysis(self.scopes, self.uses, self.func, self.eval_info)
 
 
 class ContextUse:
