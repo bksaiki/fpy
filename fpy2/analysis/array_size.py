@@ -30,6 +30,7 @@ from ..types import ListType, TupleType, Type
 from ..utils import Gensym, NamedId, Unionfind
 from .context_use import ContextUse, ContextUseAnalysis, ContextUseSite
 from .define_use import AssignDef, DefineUseAnalysis, Definition, DefSite, PhiDef
+from .memo import memoized
 from .partial_eval import PartialEval, PartialEvalAnalysis, Value
 from .type_infer import TypeAnalysis, TypeInfer
 
@@ -172,19 +173,30 @@ def is_size_eq(b1: ArraySizeBound, b2: ArraySizeBound) -> bool:
 
 @dataclass
 class ArraySizeAnalysis:
-    """
-    Result of array-size analysis for an FPy function.
-
-    Maps each variable definition site and expression to its inferred
-    :data:`ArraySizeBound`.  ``ret_size`` is the inferred bound of the
-    function's return value (if list-shaped).
-    """
+    """Result of array-size analysis for an FPy function."""
     by_expr: dict[Expr, ArraySizeBound]
+    """the bound of each expression"""
     by_def: dict[Definition, ArraySizeBound]
+    """the bound of each definition"""
     ret_size: ArraySizeBound
-    def_use: DefineUseAnalysis
+    """the bound of the return value"""
     alignment: dict[ListSlice, int]
     """a number each slice's start is a multiple of; `0` for a start of `0`"""
+    func: FuncDef
+    """the function analyzed"""
+    partial_eval: PartialEvalAnalysis
+    """the partial evaluation it was computed from"""
+    type_info: TypeAnalysis
+    """the type analysis it was computed from"""
+    arg_sizes: tuple[ArraySizeBound, ...] | None
+    """the parameter bounds it was seeded with; `None` for none"""
+    seed_from_asserts: bool
+    """whether assertions constrained sizes"""
+
+    @property
+    def def_use(self) -> DefineUseAnalysis:
+        """the def-use analysis it was computed from"""
+        return self.partial_eval.def_use
 
 
 def trip_count(iterable: Expr, sizes: ArraySizeAnalysis) -> ArraySize:
@@ -218,33 +230,8 @@ def static_trip_count(iterable: Expr, sizes: ArraySizeAnalysis) -> int | None:
 #####################################################################
 # Internal analysis visitor
 
-type _CalleeSignature = tuple[FuncDef, tuple[ArraySizeBound, ...]]
-
 type _Affine = tuple[Expr | None, int, int]
 """``(base, scale, offset)``, standing for ``base * scale + offset``."""
-
-
-class _CalleeCache:
-    """Shared by an analysis and every callee analysis under it.
-
-    Both keys are run-independent -- the structural pre-analyses are a property
-    of the callee, and a signature holds only concrete sizes -- so sharing keeps
-    a diamond-shaped call graph from re-analyzing a callee on every path to it.
-    """
-
-    pre: dict[FuncDef, tuple[PartialEvalAnalysis, TypeAnalysis]]
-    ret: dict[_CalleeSignature, ArraySizeBound]
-
-    def __init__(self) -> None:
-        self.pre = {}
-        self.ret = {}
-
-    def analyses(self, func: FuncDef) -> tuple[PartialEvalAnalysis, TypeAnalysis]:
-        if func not in self.pre:
-            partial_eval = PartialEval.apply(func)
-            type_info = TypeInfer.check(func, def_use=partial_eval.def_use)
-            self.pre[func] = (partial_eval, type_info)
-        return self.pre[func]
 
 
 class _ArraySizeInferInstance(DefaultVisitor):
@@ -264,21 +251,16 @@ class _ArraySizeInferInstance(DefaultVisitor):
     _cond_depth: int
     _seed_from_asserts: bool
     _arg_sizes: tuple[ArraySizeBound, ...] | None
-    _cache: _CalleeCache
-    _ctx_use_cache: ContextUseAnalysis | None
 
     def __init__(
         self,
         func: FuncDef,
-        partial_eval: PartialEvalAnalysis,
-        type_info: TypeAnalysis,
-        arg_sizes: tuple[ArraySizeBound, ...] | None = None,
-        cache: _CalleeCache | None = None,
-        seed_from_asserts: bool = True,
+        arg_sizes: tuple[ArraySizeBound, ...] | None,
+        seed_from_asserts: bool,
     ) -> None:
         self.func = func
-        self.partial_eval = partial_eval
-        self.type_info = type_info
+        self.partial_eval = PartialEval.apply(func)
+        self.type_info = TypeInfer.check(func)
         self._seed_from_asserts = seed_from_asserts
         self._arg_sizes = arg_sizes
         self.by_expr = {}
@@ -293,8 +275,6 @@ class _ArraySizeInferInstance(DefaultVisitor):
         # Nesting depth in conditionally-executed regions (if / loop
         # bodies); only depth-0 asserts hold on every execution.
         self._cond_depth = 0
-        self._cache = _CalleeCache() if cache is None else cache
-        self._ctx_use_cache = None
 
     @contextmanager
     def _branch(self) -> Iterator[None]:
@@ -339,12 +319,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
 
     @property
     def _ctx_use(self) -> ContextUseAnalysis:
-        # Lazy: only symbolic-offset slices need it.  Reuses partial_eval.
-        if self._ctx_use_cache is None:
-            self._ctx_use_cache = ContextUse.analyze(
-                self.func, partial_eval=self.partial_eval
-            )
-        return self._ctx_use_cache
+        # lazy: only symbolic-offset slices need it
+        return ContextUse.analyze(self.func)
 
     def analyze(self) -> ArraySizeAnalysis:
         self._visit_function(self.func, None)
@@ -354,7 +330,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
         by_def = {d: self._resolve(b) for d, b in self.by_def.items()}
         ret_size = self._resolve(self.ret_size)
         return ArraySizeAnalysis(
-            by_expr, by_def, ret_size, self.partial_eval.def_use, self.alignment
+            by_expr, by_def, ret_size, self.alignment, self.func,
+            self.partial_eval, self.type_info, self._arg_sizes, self._seed_from_asserts,
         )
 
     def _resolve(self, bound: ArraySizeBound) -> ArraySizeBound:
@@ -906,15 +883,7 @@ class _ArraySizeInferInstance(DefaultVisitor):
         arg_sizes = tuple(
             _concrete_sizes(self._resolve(self.by_expr.get(arg))) for arg in e.args
         )
-        key = (callee, arg_sizes)
-        if key not in self._cache.ret:
-            # The call graph is acyclic (enforced by ``TypeInfer.check``,
-            # which has already run), so this recursion terminates.
-            partial_eval, type_info = self._cache.analyses(callee)
-            self._cache.ret[key] = _ArraySizeInferInstance(
-                callee, partial_eval, type_info, arg_sizes, self._cache,
-            ).analyze().ret_size
-        return self._cache.ret[key]
+        return ArraySizeInfer.analyze(callee, arg_sizes=arg_sizes).ret_size
 
     def _refine_sizes(self, shape: ArraySizeBound, src: ArraySizeBound) -> ArraySizeBound:
         """Overlay concrete sizes from *src* onto the structural *shape*.
@@ -1127,8 +1096,6 @@ class ArraySizeInfer:
     def analyze(
         func: FuncDef,
         *,
-        partial_eval: PartialEvalAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
         arg_sizes: tuple[ArraySizeBound, ...] | None = None,
         seed_from_asserts: bool = True,
     ) -> ArraySizeAnalysis:
@@ -1136,8 +1103,6 @@ class ArraySizeInfer:
 
         Args:
             func: Function definition to analyze.
-            partial_eval: Optional pre-computed partial-evaluation info.
-            type_info: Optional pre-computed type analysis.
             arg_sizes: Optional per-parameter bounds from a call site; their
                 concrete lengths seed the parameters.
             seed_from_asserts: Whether an unconditional ``assert len(a) ==
@@ -1148,12 +1113,7 @@ class ArraySizeInfer:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
 
-        if partial_eval is None:
-            partial_eval = PartialEval.apply(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=partial_eval.def_use)
+        def compute() -> ArraySizeAnalysis:
+            return _ArraySizeInferInstance(func, arg_sizes, seed_from_asserts).analyze()
 
-        return _ArraySizeInferInstance(
-            func, partial_eval, type_info, arg_sizes,
-            seed_from_asserts=seed_from_asserts,
-        ).analyze()
+        return memoized(func, ArraySizeAnalysis, (arg_sizes, seed_from_asserts), compute)

@@ -7,7 +7,7 @@ unified by equality constraints, so only places in the same region may alias.
 """
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -56,6 +56,7 @@ from .array_size import (
     concrete_size,
 )
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 from .reaching_defs import AssignDef, Definition, DefSite, same_object_defs
 from .type_infer import TypeAnalysis, TypeInfer, TypeInferError
 
@@ -385,6 +386,15 @@ class AliasAnalysis:
     slot_replaced: set[Region] = field(default_factory=set)
     returned_levels: list[set[Region]] = field(default_factory=list)
     consumed_defs: dict[Region, set[Definition]] = field(default_factory=dict)
+    _: KW_ONLY
+    func: FuncDef
+    """the function analyzed"""
+    def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
+    type_info: TypeAnalysis
+    """the type analysis it was computed from"""
+    linked: frozenset[tuple[int, int]]
+    """the parameter pairs it treated as possibly the same list"""
 
     def region_of(self, d: Definition, depth: int = 0) -> Region | None:
         """What may be the same list as *d*, *depth* levels in.
@@ -576,12 +586,12 @@ class AliasAnalysis:
             for r in self.within(region)
         )
 
-    def param_regions(self, func: FuncDef, def_use: DefineUseAnalysis) -> dict[int, Region]:
-        """The region of each of *func*'s list parameters, by position."""
+    def param_regions(self) -> dict[int, Region]:
+        """The region of each list parameter, by position."""
         out: dict[int, Region] = {}
-        for i, arg in enumerate(func.args):
+        for i, arg in enumerate(self.func.args):
             if isinstance(arg.name, NamedId):
-                r = self.region_of(def_use.find_def_from_site(arg.name, arg))
+                r = self.region_of(self.def_use.find_def_from_site(arg.name, arg))
                 if r is not None:
                     out[i] = r
         return out
@@ -627,7 +637,6 @@ class _Builder(DefaultVisitor):
     func: FuncDef
     def_use: DefineUseAnalysis
     types: TypeAnalysis
-    summaries: 'dict[FuncDef, EscapeAnalysis]'
     linked: frozenset[tuple[int, int]]
     regions: _Regions
     sites: list[AllocSite]
@@ -637,12 +646,10 @@ class _Builder(DefaultVisitor):
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis,
                  type_info: TypeAnalysis,
-                 summaries: 'dict[FuncDef, EscapeAnalysis]',
                  linked: frozenset[tuple[int, int]]) -> None:
         self.func = func
         self.def_use = def_use
         self.types = type_info
-        self.summaries = summaries
         self.linked = linked
         self.regions = _Regions()
         self.sites = []
@@ -656,7 +663,8 @@ class _Builder(DefaultVisitor):
         self._visit_function(self.func, None)
         alias = AliasAnalysis(
             self.sites, self.regions, self.by_def, self._by_expr,
-            self.site_region,
+            self.site_region, func=self.func, def_use=self.def_use,
+            type_info=self.types, linked=self.linked,
         )
         # A second walk, because every fact asks `region_of` for where a place
         # ends up and that is settled only once every merge has run.  Inside
@@ -903,19 +911,15 @@ class _Builder(DefaultVisitor):
                 raise RuntimeError(f'unreachable: {target}')
 
     def _summary(self, e: Call) -> 'EscapeAnalysis | None':
-        """The callee's summary, computed when not given; ``None`` for a foreign
-        function or one that does not type on its own, which means the
-        conservative answer."""
+        """The callee's summary; ``None`` for a foreign callee or one that does
+        not type on its own."""
         if not isinstance(e.fn, Function):
             return None
-        fd = e.fn.ast
-        if fd not in self.summaries:
-            from .escape import Escape
-            try:
-                self.summaries[fd] = Escape.analyze(fd, self.summaries)
-            except TypeInferError:
-                return None
-        return self.summaries[fd]
+        from .escape import Escape
+        try:
+            return Escape.analyze(e.fn.ast)
+        except TypeInferError:
+            return None
 
     def _lists_in(self, region: Region, ty: Type | None) -> Iterator[tuple[Region, Type]]:
         """Every list *region* holds, itself included, with its type."""
@@ -1242,30 +1246,19 @@ class Alias:
     @staticmethod
     def analyze(
         func: FuncDef,
-        def_use: DefineUseAnalysis | None = None,
-        type_info: TypeAnalysis | None = None,
-        summaries: 'dict[FuncDef, EscapeAnalysis] | None' = None,
+        *,
         linked: frozenset[tuple[int, int]] = frozenset(),
     ) -> AliasAnalysis:
         """Compute what may refer to each list in *func*.
 
         Args:
             func: the function to analyze.
-            def_use: reuse an existing def-use analysis.
-            type_info: reuse an existing type analysis (needed to tell which
-                expressions carry lists).
-            summaries: escape summaries for the callees, so an argument a callee
-                does not retain is not treated as shared.  A memo: one absent
-                from it is computed and added.  A foreign callee, or one that
-                does not type on its own, is assumed to retain everything.
             linked: pairs of parameters a caller may pass one list to, at any
                 depth; their same-shaped lists share regions.
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=def_use)
-        summaries = {} if summaries is None else summaries
-        return _Builder(func, def_use, type_info, summaries, linked).run()
+        def compute() -> AliasAnalysis:
+            return _Builder(func, DefineUse.analyze(func), TypeInfer.check(func), linked).run()
+
+        return memoized(func, AliasAnalysis, linked, compute)

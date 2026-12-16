@@ -303,7 +303,7 @@ class _DeadCodeEliminate:
         if not enclosing:
             return set()      # no `with`, so skip the analysis entirely
 
-        ctx_use = ContextUse.analyze(self.func, def_use=self.def_use)
+        ctx_use = ContextUse.analyze(self.func)
         by_site = {s.site: s for s in ctx_use.scopes}
         found: list[ContextStmt] = []
         for scope in ctx_use.scopes:

@@ -684,13 +684,10 @@ class _Emitter(Visitor):
         self.func = func
         self.def_use = DefineUse.analyze(func)
         self.types = TypeInfer.check(func)
-        self.ctx_use = ContextUse.analyze(func, def_use=self.def_use)
-        self.classes = ValueClassInfer.analyze(
-            func, def_use=self.def_use, type_info=self.types, ctx_use=self.ctx_use)
-        # not `ctx_use`: format inference resolves scopes after partial evaluation
+        self.ctx_use = ContextUse.analyze(func)
+        self.classes = ValueClassInfer.analyze(func)
         self.format_info = FormatInfer.analyze(
-            func, def_use=self.def_use, type_info=self.types,
-            use_digit_bounds=True, value_classes=self.classes)
+            func, use_digit_bounds=True, value_classes=self.classes)
         self.sizes = ArraySizeInfer.analyze(func)
         self.op_table = make_op_table()
         self.drop_asserts = drop_asserts

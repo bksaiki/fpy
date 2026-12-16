@@ -10,6 +10,7 @@ from ..ast.visitor import DefaultVisitor
 from ..utils import Unionfind, default_repr
 from .defs import Defs
 from .live_vars import LiveVars
+from .memo import memoized
 from .reachability import Reachability, ReachabilityAnalysis
 
 __all__ = [
@@ -152,6 +153,9 @@ class ReachingDefsAnalysis:
     successors: dict[Definition, set[Definition]]
     """mapping from definition to its successor definitions"""
 
+    ast: FuncDef | StmtBlock
+    """the program analyzed"""
+
     def __init__(
         self,
         defs: list[Definition],
@@ -159,8 +163,10 @@ class ReachingDefsAnalysis:
         in_defs: dict[StmtBlock, DefCtx],
         out_defs: dict[StmtBlock, DefCtx],
         reach: dict[Stmt, DefCtx],
-        phis: dict[Stmt, set[PhiDef]]
+        phis: dict[Stmt, set[PhiDef]],
+        ast: FuncDef | StmtBlock,
     ) -> None:
+        self.ast = ast
         self.defs = defs
         self.name_to_defs = name_to_defs
         self.in_defs = in_defs
@@ -537,7 +543,7 @@ class _ReachingDefs(DefaultVisitor):
                 new_phis.add(d)
             phis[stmt] = new_phis
 
-        return ReachingDefsAnalysis(defs, name_to_defs, in_defs, out_defs, reach, phis)
+        return ReachingDefsAnalysis(defs, name_to_defs, in_defs, out_defs, reach, phis, self.ast)
 
     def analyze(self) -> ReachingDefsAnalysis:
         match self.ast:
@@ -568,5 +574,7 @@ class ReachingDefs:
     def analyze(ast: FuncDef | StmtBlock) -> ReachingDefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'unexpected AST node {ast}')
-        def_ids = Defs.analyze(ast).blocks
-        return _ReachingDefs(ast, def_ids).analyze()
+        return memoized(
+            ast, ReachingDefsAnalysis, (),
+            lambda: _ReachingDefs(ast, Defs.analyze(ast).blocks).analyze(),
+        )

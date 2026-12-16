@@ -5,7 +5,7 @@ plus dropping the fixed-point bounds a kernel could never check.
 
 from fractions import Fraction
 
-from ...analysis import ContextUse, DefineUse, FormatAnalysis, FormatInfer
+from ...analysis import ContextUse, FormatAnalysis, FormatInfer
 from ...analysis.format_infer import to_abstract
 from ...ast import DefaultTransformVisitor
 from ...ast.fpyast import Cast, ContextStmt, Expr, ForeignVal, FuncDef, Round
@@ -66,7 +66,7 @@ def _drop_proven_bounds(func: FuncDef) -> FuncDef:
     assertion cannot fire, the unbounded context is the same one.  Infinities
     and NaN round the same way under both.
     """
-    ctx_use = ContextUse.analyze(func, def_use=DefineUse.analyze(func))
+    ctx_use = ContextUse.analyze(func)
     todo = [
         s for s in ctx_use.scopes
         if isinstance(s.site, ContextStmt)

@@ -428,7 +428,7 @@ class SimplifyIf:
         func: FuncDef, strict: bool, where: int | Cursor | None,
     ) -> _SimplifyIfInstance:
         def_use = DefineUse.analyze(func)
-        ctx_use = ContextUse.analyze(func, def_use=def_use)
+        ctx_use = ContextUse.analyze(func)
         return _SimplifyIfInstance(func, def_use, ctx_use, strict, where)
 
     @staticmethod

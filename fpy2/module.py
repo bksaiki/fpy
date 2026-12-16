@@ -11,30 +11,40 @@ from .ast import Call, FuncDef
 from .ast.visitor import DefaultTransformVisitor
 from .function import Function
 from .number import Context
+from .transform.cursor import EditLog
 from .types import Type
 
 
 class _RebindCalls(DefaultTransformVisitor):
     """Rewrites a function body's ``Call.fn`` references according to an
-    ``old Function -> new Function`` map.  Used by :meth:`Module.map` to point
-    callers at their transformed callees; non-``Function`` call targets
-    (primitives, builtins, ...) are left unchanged."""
+    ``old Function -> new Function`` map; non-``Function`` call targets
+    (primitives, builtins, ...) are left unchanged.  Returns its input when no
+    target changes."""
 
     _mapping: dict[Function, Function]
+    _changed: bool
 
     def __init__(self, mapping: dict[Function, Function]) -> None:
         self._mapping = mapping
+        self._changed = False
 
     def _visit_call(self, e: Call, ctx: Any) -> Call:
         args = [self._visit_expr(arg, ctx) for arg in e.args]
         kwargs = [(k, self._visit_expr(v, ctx)) for k, v in e.kwargs]
         fn = e.fn
-        if isinstance(fn, Function) and fn in self._mapping:
+        if isinstance(fn, Function) and self._mapping.get(fn, fn) is not fn:
             fn = self._mapping[fn]
+            self._changed = True
         return Call(e.func, fn, args, kwargs, e.loc)
 
     def apply(self, func: FuncDef) -> FuncDef:
-        return self._visit_function(func, None)
+        out = self._visit_function(func, None)
+        return out if self._changed else func
+
+
+def _same(a: FuncDef, b: FuncDef) -> bool:
+    """Whether two programs are structurally equal, metadata included."""
+    return a.is_equiv(b) and a.meta == b.meta
 
 
 def _wrappers(root: Function, cg: CallGraphAnalysis) -> dict[FuncDef, Function]:
@@ -197,14 +207,11 @@ class Module:
       call walks the new public's call graph and appends every reachable
       private :class:`Function`.
 
-    Structural views (callees, callers, leaves-first order) are still
-    derived from the publics' ASTs on demand (:meth:`_derive`, memoized
-    and invalidated whenever ``add`` mutates the module).
+    A module never changes a function it holds.
 
-    Callers who edit Function ASTs outside the module API should call
-    :meth:`_rescan` to reconcile the private set with the new AST
-    shape.  ``map`` doesn't need it — it builds a fresh module via
-    ``add``."""
+    Structural views (callees, callers, leaves-first order) are
+    derived from the publics' ASTs on demand (:meth:`_derive`, memoized
+    and invalidated whenever ``add`` mutates the module)."""
 
     name: str | None
     _entries: list[ModuleEntry]
@@ -214,6 +221,10 @@ class Module:
     _privates: list[Function]
     _privates_set: set[Function]
     _derived: _Derived | None  # memoized structural view; invalidated on `add`
+    _prev: 'Module | None'
+    """the module ``map`` or ``update`` built this one from"""
+    _repair: dict[Function, Function]
+    """each surviving function of ``_prev`` to its version here"""
 
     def __init__(self, name: str | None = None) -> None:
         self.name = name
@@ -224,6 +235,8 @@ class Module:
         self._privates = []
         self._privates_set = set()
         self._derived = None
+        self._prev = None
+        self._repair = {}
 
     # ------------------------------------------------------------------
     # Registration
@@ -404,60 +417,70 @@ class Module:
         )
 
     # ------------------------------------------------------------------
-    # External-mutation reconciliation
-
-    def _rescan(self) -> None:
-        """Reconcile the private set with the publics' ASTs.
-
-        Discovers callees reached from publics that aren't currently
-        stored, and drops privates that are no longer reachable.
-
-        After this returns, ``private()`` is in leaves-first order
-        (matching the per-public CallGraph walk order)."""
-        new_privates: list[Function] = []
-        seen: set[Function] = set(self._publics_set)
-        for f in self._publics:
-            cg = CallGraph.analyze(f.ast)
-            fdef_to_func = _wrappers(f, cg)
-            for fdef in cg.order:
-                if fdef is f.ast:
-                    continue
-                fn = fdef_to_func[fdef]
-                if fn in seen:
-                    continue
-                seen.add(fn)
-                new_privates.append(fn)
-        self._privates = new_privates
-        self._privates_set = set(new_privates)
-        self._derived = None
-
-    # ------------------------------------------------------------------
     # Per-function passes
 
-    def map(self, transform: Callable[['Module', FuncDef], FuncDef]) -> 'Module':
-        """Apply *transform* to every function in the module, returning a
-        **new** module.
-
-        *transform* takes ``(module, func)`` — this module (so a pass can
-        consult the surrounding program, e.g. its call graph or other
-        functions) and the ``FuncDef`` to rewrite — and returns the rewritten
-        ``FuncDef``.
+    def map(self, fn: Callable[[Function], Function]) -> 'Module':
+        """Apply *fn* to every function in the module, returning a **new**
+        module.
 
         Functions are transformed in leaves-first order, and each caller's
         ``Call.fn`` references are rebound to the already-transformed callees
-        before the caller is transformed — so cross-function calls keep
-        resolving correctly (and a transform like ``FuncInline`` inlines the
-        transformed callee bodies).  The new module re-registers the
-        transformed public entries with their original names and
-        monomorphization specs; the private functions get re-discovered by
-        each ``add`` from the transformed call graph.
+        before *fn* sees it, so cross-function calls keep resolving.
+
+        A ``FuncDef`` transform lifts as ``lambda f: f.with_ast(T.apply(f.ast))``.
+        A function *fn* leaves structurally unchanged is kept as the same
+        object, so its analyses stay valid.
         """
-        derived = self._derive()
+        return self._rebuild(fn, None)
+
+    def update(self, func: Function, fn: Callable[[Function], Function]) -> 'Module':
+        """Apply *fn* to *func* alone, returning a **new** module.
+
+        *func* may be a version of a function from before earlier ``map`` and
+        ``update`` calls; it resolves through them.  Callers are rebuilt to call
+        the new version, keeping their cursors; every other function keeps its
+        identity.  A callee *fn* inlines away drops out of the privates.
+
+        Raises ``ValueError`` if *func* resolves to no function of the module.
+        """
+        return self._rebuild(fn, self._resolve(func))
+
+    def _has(self, func: Function) -> bool:
+        return func in self._publics_set or func in self._privates_set
+
+    def _resolve(self, func: Function) -> Function:
+        """*func*'s version in this module, through each recorded repair."""
+        chain: list[Module] = []
+        m: Module | None = self
+        while m is not None and not m._has(func):
+            chain.append(m)
+            m = m._prev
+        if m is None:
+            raise ValueError(f'{func.name!r} is not a function of this module')
+        for later in reversed(chain):
+            if func not in later._repair:
+                raise ValueError(f'{func.name!r} was removed from this module')
+            func = later._repair[func]
+        return func
+
+    def _rebuild(self, fn: Callable[[Function], Function], only: Function | None) -> 'Module':
+        """Apply *fn* to *only*, or to every function if ``None``."""
         old_to_new: dict[Function, Function] = {}
-        for old in derived.order:  # leaves-first: callees before callers
-            rebound = _RebindCalls(old_to_new).apply(old.ast)
-            new_ast = transform(self, rebound)
-            old_to_new[old] = old.with_ast(new_ast)
+        for old in self._derive().order:  # leaves-first: callees before callers
+            ast = _RebindCalls(old_to_new).apply(old.ast)
+            if ast is old.ast:
+                arg = old
+            else:
+                # rebinding `Call.fn` moves nothing, so cursors forward
+                arg = old.with_edits(EditLog(old.ast, ast, exprs_preserved=True))
+            if only is not None and old is not only:
+                old_to_new[old] = arg
+                continue
+            new = fn(arg)
+            if not isinstance(new, Function):
+                raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
+            keep = _same(new.ast, arg.ast) and new.runtime is arg.runtime
+            old_to_new[old] = arg if keep else new
 
         result = Module(self.name)
         for entry in self._entries:
@@ -467,4 +490,6 @@ class Module:
                 ctx=entry.ctx,
                 arg_types=entry.arg_types,
             )
+        result._prev = self
+        result._repair = {o: n for o, n in old_to_new.items() if result._has(n)}
         return result

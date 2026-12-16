@@ -12,6 +12,7 @@ from collections.abc import Iterator
 
 from ..ast import *
 from ..function import Function
+from .memo import memoized
 
 
 class CallGraphError(Exception):
@@ -45,8 +46,6 @@ class CallGraphAnalysis:
     All maps are keyed by ``FuncDef`` identity and have an entry for
     every node in :attr:`nodes` (including the root and leaves)."""
 
-    root: FuncDef
-    """the function the graph was built from"""
     nodes: set[FuncDef]
     """every function reachable from the root, including the root"""
     callees: dict[FuncDef, list[FuncDef]]
@@ -57,6 +56,8 @@ class CallGraphAnalysis:
     """every ``Call`` to a user-defined function in each body (not deduped)"""
     order: list[FuncDef]
     """leaves-first order: a function appears after all of its callees"""
+    root: FuncDef
+    """the function the graph was built from"""
 
     def callees_of(self, func: FuncDef) -> list[FuncDef]:
         """Direct callees of *func*."""
@@ -235,4 +236,4 @@ class CallGraph:
         """Build the call graph rooted at *func*."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        return _CallGraphInstance(func).analyze()
+        return memoized(func, CallGraphAnalysis, (), lambda: _CallGraphInstance(func).analyze())

@@ -697,7 +697,7 @@ class TestSpecialize:
         outer = self._polymorphic_funcs()
         m = Module()
         m.add(outer, ctx=fp.FP32, arg_types=[RealType(fp.FP32)])
-        s = m.specialized().map(lambda mod, fd: fd)
+        s = m.specialized().map(lambda f: f)
         assert 'outer' in s
 
     def test_rejects_non_module(self):

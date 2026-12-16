@@ -22,6 +22,7 @@ from ..interpret.interpreter import expr_to_func
 from ..interpret.value import to_value, unwrap_foreign
 from ..number import REAL
 from .define_use import DefineUse, DefineUseAnalysis, Definition, DefSite
+from .memo import memoized
 
 
 class _TopType:
@@ -78,8 +79,13 @@ _FUNCS: dict[_Shape, Function] = {}
 @dataclass
 class PartialEvalAnalysis:
     by_def: dict[Definition, Value]
+    """the value of each definition that evaluates statically"""
     by_expr: dict[Expr, Value]
+    """the value of each expression that evaluates statically"""
+    func: FuncDef
+    """the function analyzed"""
     def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
 
 
 class _PartialEvalInstance(DefaultVisitor):
@@ -112,7 +118,7 @@ class _PartialEvalInstance(DefaultVisitor):
         public_by_def: dict[Definition, Value] = {
             d: v for d, v in self.by_def.items() if not isinstance(v, _TopType)
         }
-        return PartialEvalAnalysis(public_by_def, self.by_expr, self.def_use)
+        return PartialEvalAnalysis(public_by_def, self.by_expr, self.func, self.def_use)
 
     def _is_value(self, e: Expr) -> bool:
         return e in self.by_expr
@@ -452,7 +458,7 @@ class PartialEval:
     Coverage: literals, free-variable lookups, all operator kinds
     (nullary through n-ary, plus :class:`Compare`), context-constructor
     :class:`Call` s, :class:`Attribute` access, tuple / list literals,
-    list indexing / slicing, and SSA definitions via ``Assign``.
+    list indexing / slicing, and definitions via ``Assign``.
     Operators that raise inside the interpreter (e.g. inexact
     :class:`Cast`, division by zero) are silently dropped: PE is
     best-effort and never crashes the analysis for a single edge case.
@@ -463,14 +469,11 @@ class PartialEval:
     """
 
     @staticmethod
-    def apply(func: FuncDef, *, def_use: DefineUseAnalysis | None = None) -> PartialEvalAnalysis:
-        """Run partial evaluation on *func* and return the
-        :class:`PartialEvalAnalysis`.  Pass an existing ``def_use=`` to
-        avoid recomputing the def-use analysis."""
+    def apply(func: FuncDef) -> PartialEvalAnalysis:
+        """Run partial evaluation on *func*."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-
-        inst = _PartialEvalInstance(func, def_use)
-        return inst.apply()
+        return memoized(
+            func, PartialEvalAnalysis, (),
+            lambda: _PartialEvalInstance(func, DefineUse.analyze(func)).apply(),
+        )

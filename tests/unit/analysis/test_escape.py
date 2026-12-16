@@ -10,15 +10,13 @@ import fpy2 as fp
 from fpy2.analysis import Escape
 
 
-def _retained(f: fp.Function, callees=None) -> set[int]:
+def _retained(f: fp.Function) -> set[int]:
     """Indices of *f*'s parameters that outlive a call to it."""
-    summaries = {g.ast: s for g, s in (callees or {}).items()}
-    return set(Escape.analyze(f.ast, summaries).retained)
+    return set(Escape.analyze(f.ast).retained)
 
 
-def _summary(f: fp.Function, callees=None):
-    summaries = {g.ast: s for g, s in (callees or {}).items()}
-    return Escape.analyze(f.ast, summaries)
+def _summary(f: fp.Function):
+    return Escape.analyze(f.ast)
 
 
 class TestLocal:
@@ -118,7 +116,7 @@ class TestThroughCalls:
                 return g(xs)
 
         assert _retained(g) == set()
-        assert _retained(f, {g: _summary(g)}) == set()
+        assert _retained(f) == set()
 
     def test_argument_to_a_retaining_callee(self):
         g = self._leaf_retains()
@@ -130,17 +128,7 @@ class TestThroughCalls:
                 return ys[0]
 
         assert _retained(g) == {0}
-        assert _retained(f, {g: _summary(g)}) == {0}
-
-    def test_a_callee_with_no_summary_given_is_summarized(self):
-        g = self._leaf_reads()
-
-        @fp.fpy
-        def f(xs: list[fp.Real]) -> fp.Real:
-            with fp.FP64:
-                return g(xs)
-
-        assert _retained(f, callees=None) == set()
+        assert _retained(f) == {0}
 
     def test_a_list_held_in_a_tuple_is_retained_and_written(self):
         @fp.fpy
@@ -188,4 +176,4 @@ class TestThroughCalls:
                 return r[0]
 
         assert _retained(g) == {1}
-        assert _retained(f, {g: _summary(g)}) == {1}
+        assert _retained(f) == {1}

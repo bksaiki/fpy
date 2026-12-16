@@ -10,7 +10,8 @@ from dataclasses import dataclass
 
 from ..ast import Argument, FuncDef
 from .alias import Alias, AliasAnalysis, Region
-from .define_use import DefineUse, DefineUseAnalysis
+from .define_use import DefineUseAnalysis
+from .memo import memoized
 
 
 @dataclass(frozen=True)
@@ -19,7 +20,18 @@ class EscapeAnalysis:
     store into, by index."""
 
     retained: frozenset[int]
+    """the parameters that outlive a call"""
     written: frozenset[int]
+    """the parameters it may store into"""
+    func: FuncDef
+    """the function summarized"""
+    alias: AliasAnalysis
+    """the alias analysis it was computed from"""
+
+    @property
+    def def_use(self) -> DefineUseAnalysis:
+        """the def-use analysis it was computed from"""
+        return self.alias.def_use
 
     def retains(self, index: int) -> bool:
         return index in self.retained
@@ -32,38 +44,24 @@ class Escape:
     """Escape summaries for FPy programs."""
 
     @staticmethod
-    def analyze(
-        func: FuncDef,
-        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
-        def_use: DefineUseAnalysis | None = None,
-        alias: AliasAnalysis | None = None,
-    ) -> EscapeAnalysis:
-        """*func*'s :class:`EscapeAnalysis`.
-
-        Args:
-            func: the function to summarize.
-            summaries: summaries of its callees, a memo; see
-                :meth:`Alias.analyze`.
-            def_use: reuse an existing def-use analysis.
-            alias: reuse an existing alias analysis.
-        """
+    def analyze(func: FuncDef) -> EscapeAnalysis:
+        """*func*'s :class:`EscapeAnalysis`.  A foreign callee, or one that does
+        not type on its own, is assumed to retain everything."""
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        if alias is None:
-            alias = Alias.analyze(
-                func, def_use=def_use, summaries=summaries,
+        def compute() -> EscapeAnalysis:
+            aa = Alias.analyze(func)
+            params = aa.param_regions()
+            return EscapeAnalysis(
+                frozenset(
+                    i for i, region in params.items()
+                    if any(_retains(aa, r, func.args[i]) for r in aa.within(region))
+                ),
+                frozenset(i for i, region in params.items() if aa.may_write(region)),
+                func, aa,
             )
 
-        params = alias.param_regions(func, def_use)
-        return EscapeAnalysis(
-            frozenset(
-                i for i, region in params.items()
-                if any(_retains(alias, r, func.args[i]) for r in alias.within(region))
-            ),
-            frozenset(i for i, region in params.items() if alias.may_write(region)),
-        )
+        return memoized(func, EscapeAnalysis, (), compute)
 
 
 def _retains(alias: AliasAnalysis, region: Region, arg: Argument) -> bool:

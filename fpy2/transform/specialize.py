@@ -22,7 +22,6 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
-from ..analysis.alias import Alias
 from ..analysis.array_size import (
     ArraySizeBound,
     ListSize,
@@ -33,7 +32,6 @@ from ..analysis.call_graph import CallGraph
 from ..analysis.define_use import AssignDef, DefineUse
 from ..analysis.digit_bound import DigitBoundParams, DigitBoundStore, Terms
 from ..analysis.digit_bound.spaces import Key
-from ..analysis.escape import EscapeAnalysis
 from ..analysis.format_infer import (
     FormatAnalysis,
     FormatBound,
@@ -537,12 +535,12 @@ def _drop_dead_args(
     public = {f.ast.name for f in module.call_graph().publics}
     dropped: dict[FuncDef, tuple[int, ...]] = {}
 
-    def step(_m: Module, func: FuncDef) -> FuncDef:
+    def step(f: Function) -> Function:
         # callees first, so what each one shed is already known
-        func = _DropCallArgs(dropped).apply(func)
+        func = _DropCallArgs(dropped).apply(f.ast)
         gone = () if func.name in public else _dead_args(func)
         if not gone:
-            return func
+            return f.with_ast(func)
         gone_set = set(gone)
         kept = [a for i, a in enumerate(func.args) if i not in gone_set]
         out = FuncDef(func.name, kept, func.body, func.meta, loc=func.loc)
@@ -552,7 +550,7 @@ def _drop_dead_args(
             bound_params[func.name] = replace(  # type: ignore[index]
                 params, args=tuple(a for i, a in enumerate(params.args) if i not in gone_set),
                 elements=tuple(k for i, k in enumerate(params.elements) if i not in gone_set))
-        return out
+        return f.with_ast(out)
 
     return module.map(step)
 
@@ -709,7 +707,6 @@ class Specialize:
         params_for: dict[_SpecKey, DigitBoundParams] = {}
         # How many specs each relational call's key has split into.
         sites: Counter[_SpecKey] = Counter()
-        escapes: dict[FuncDef, EscapeAnalysis] = {}
 
         public_keys: list[tuple[str, _SpecKey]] = []   # (entry_name, key) per public
 
@@ -746,8 +743,7 @@ class Specialize:
             # callers whose context differs must not share a spec -- and the
             # params this captures are what carry that context into the emit.
             # Both are read only at calls, so a spec with none goes without.
-            classes = ValueClassInfer.analyze(
-                mono, alias=Alias.analyze(mono, summaries=escapes))
+            classes = ValueClassInfer.analyze(mono)
             calls = CallGraph.analyze(mono).call_sites[mono]
             # under the binding its caller recorded, so what this spec records
             # for its own calls carries the caller's relations one level on
@@ -809,7 +805,7 @@ class Specialize:
                 analyzed = first if callee_key in monos else None
                 if callee_key in seen and _terms(first) != _terms(params):
                     if plain is None:
-                        plain = FormatInfer.analyze(mono, value_classes=classes)
+                        plain = FormatInfer.analyze(mono)
                     if analyzed is None and _bounds_key(plain.by_call[call]) == callee_key.inst.bounds:
                         # the relations derive nothing a format does not, so
                         # the spec does without them

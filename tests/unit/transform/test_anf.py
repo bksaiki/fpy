@@ -25,7 +25,7 @@ import pytest
 
 import fpy2 as fp
 from fpy2 import Function
-from fpy2.analysis import DefineUse, TypeInfer
+from fpy2.analysis import TypeInfer
 from fpy2.ast.accessors import subexprs
 from fpy2.ast.fpyast import (
     And,
@@ -78,8 +78,7 @@ def _unnamed(func: FuncDef) -> list[Expr]:
     naming one would create a place — but its children are still visited, so a
     scalar inside an inline spine still counts.
     """
-    du = DefineUse.analyze(func)
-    types = TypeInfer.check(func, def_use=du)
+    types = TypeInfer.check(func)
     bad: list[Expr] = []
 
     def descend(e: Expr) -> None:

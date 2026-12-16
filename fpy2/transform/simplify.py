@@ -78,25 +78,31 @@ class Simplify:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected \'FuncDef\' for {func}, got {type(func)}')
 
+        # a sub-pass reporting no change keeps its input, so the next one
+        # analyzes the same object
         ever = False
         while True:
             changed = False
             if enable_const_fold:
-                func, c = ConstFold.apply_with_status(
+                out, c = ConstFold.apply_with_status(
                     func,
                     enable_context=enable_const_fold_context,
                     enable_op=enable_const_fold_op,
                 )
-                changed |= c
+                if c:
+                    func, changed = out, True
             if enable_copy_prop:
-                func, c = CopyPropagate.apply_with_status(func)
-                changed |= c
+                out, c = CopyPropagate.apply_with_status(func)
+                if c:
+                    func, changed = out, True
             if enable_dead_code_elim:
-                func, c = DeadCodeEliminate.apply_with_status(func)
-                changed |= c
+                out, c = DeadCodeEliminate.apply_with_status(func)
+                if c:
+                    func, changed = out, True
             if enable_unnest_context:
-                func, c = UnnestContext.apply_with_status(func)
-                changed |= c
+                out, c = UnnestContext.apply_with_status(func)
+                if c:
+                    func, changed = out, True
             if not changed:
                 return func, ever
             ever = True

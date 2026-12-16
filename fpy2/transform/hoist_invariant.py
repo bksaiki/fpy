@@ -66,14 +66,14 @@ class _Context(NamedTuple):
     @staticmethod
     def of(func: FuncDef, def_use: DefineUseAnalysis) -> '_Context':
         try:
-            types: TypeAnalysis | None = TypeInfer.check(func, def_use=def_use)
+            types: TypeAnalysis | None = TypeInfer.check(func)
         except (TypeInferError, NotImplementedError):  # the latter: a foreign call
             types = None
         mutating = _mutating(_Nodes.of(func.body), def_use)
         # without types nothing is hoisted, so there is nothing to consult
         alias = None if types is None or not mutating else \
-            Alias.analyze(func, def_use=def_use, type_info=types)
-        ctx_use = ContextUse.analyze(func, def_use=def_use)
+            Alias.analyze(func)
+        ctx_use = ContextUse.analyze(func)
         return _Context(def_use, ctx_use, types, alias, mutating)
 
 

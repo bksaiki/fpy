@@ -21,7 +21,6 @@ from ...analysis import (
     Escape,
     FormatInfer,
     Hoistability,
-    TypeInfer,
     ValueClassAnalysis,
     ValueClassInfer,
 )
@@ -29,7 +28,6 @@ from ...analysis.alias import AliasAnalysis
 from ...analysis.context_use import ContextUseAnalysis
 from ...analysis.define_use import DefineUseAnalysis
 from ...analysis.digit_bound import DigitBoundParams
-from ...analysis.escape import EscapeAnalysis
 from ...analysis.format_infer import FormatAnalysis
 from ...analysis.storage_infer import StorageInfer
 from ...analysis.value_class import ClassBound, TupleClass, join_class
@@ -121,7 +119,6 @@ class SpecAnalyses:
     storage: CppStorage
     variables: VariableAnalysis
     alias: AliasAnalysis
-    summary: EscapeAnalysis
     unbox: UnboxAnalysis | None
     ret_ty: CppType
 
@@ -156,7 +153,7 @@ def _returned_class(e: Expr, class_info: ValueClassAnalysis) -> ClassBound:
             return class_info.classify(e)
 
 
-def _return_bound(ast: FuncDef, class_info: ValueClassAnalysis) -> ClassBound:
+def _return_bound(class_info: ValueClassAnalysis) -> ClassBound:
     """The class of the return value, joined over every ``ReturnStmt``.
 
     The return is the one storage choice :class:`StorageInfer` does not make,
@@ -167,7 +164,7 @@ def _return_bound(ast: FuncDef, class_info: ValueClassAnalysis) -> ClassBound:
     """
     out: ClassBound | None = None
     first = True
-    for _, stmt in walk_stmts(ast):
+    for _, stmt in walk_stmts(class_info.func):
         if isinstance(stmt, ReturnStmt):
             cls = _returned_class(stmt.expr, class_info)
             out, first = (cls if first else join_class(out, cls)), False
@@ -492,17 +489,15 @@ class CppCompiler(Backend):
         while an entry that other functions call keeps its boundary ABI.
         """
         called = {id(c.ast) for f in specs for c in _function_calls(f.ast).values()}
-        summaries: dict[FuncDef, EscapeAnalysis] = {}
         for f in specs:
             if only is not None and id(f.ast) not in only:
                 continue
             a = self.analyze(
-                f, is_called=id(f.ast) in called, summaries=summaries,
+                f, is_called=id(f.ast) in called,
                 callee_abis=params,
                 digit_bound_params=None if bound_params is None else bound_params.get(f.name),
             )
             yield f, a
-            summaries[f.ast] = a.summary
             params[f.ast] = _callee_abi(a)
 
     def specialize(
@@ -513,13 +508,13 @@ class CppCompiler(Backend):
             raise TypeError(f'Expected `Module`, got {type(module)} for {module}')
 
         # required: codegen has no closure environment
-        module = module.map(lambda _m, fd: FreeVarElim.apply(fd))
+        module = module.map(lambda f: f.with_ast(FreeVarElim.apply(f.ast)))
 
         if self._optimize:
             # before ZipElim: `enumerate(zip(...))` must be matched while the
             # `zip` is still in an iterable position
-            module = module.map(lambda _m, fd: EnumerateElim.apply(fd))
-            module = module.map(lambda _m, fd: ZipElim.apply(fd))
+            module = module.map(lambda f: f.with_ast(EnumerateElim.apply(f.ast)))
+            module = module.map(lambda f: f.with_ast(ZipElim.apply(f.ast)))
 
         # `size_key`: a spec per distinct argument-length vector, so a proven
         # length crosses the call edge as the callee's annotation and both ends
@@ -539,14 +534,14 @@ class CppCompiler(Backend):
             # `Hoistable`, so every reduction has a slot to fuse into
             sized = not self._arrays
             specialized = specialized.map(
-                lambda _m, fd: ReduceFusion.apply(Hoistable.apply(fd), sized=sized))
+                lambda f: f.with_ast(ReduceFusion.apply(Hoistable.apply(f.ast), sized=sized)))
 
         # Before `RoundElim`, whose hoist is suppressed in two of the positions
         # this gives a slot.
-        specialized = specialized.map(lambda _m, fd: StatementForm.apply(fd))
+        specialized = specialized.map(lambda f: f.with_ast(StatementForm.apply(f.ast)))
 
         if self._optimize:
-            specialized = specialized.map(lambda _m, fd: RoundElim.apply(fd))
+            specialized = specialized.map(lambda f: f.with_ast(RoundElim.apply(f.ast)))
 
         if self._unfold is not UnfoldMode.NONE:
             # after `RoundElim`, which removes roundings this would otherwise
@@ -555,16 +550,16 @@ class CppCompiler(Backend):
             mode = self._unfold
             fenv = self._enable_fenv
             specialized = specialized.map(
-                lambda _m, fd: unfold_round(fd, mode, enable_fenv=fenv))
-            specialized = specialized.map(lambda _m, fd: StatementForm.apply(fd))
+                lambda f: f.with_ast(unfold_round(f.ast, mode, enable_fenv=fenv)))
+            specialized = specialized.map(lambda f: f.with_ast(StatementForm.apply(f.ast)))
 
         if self._optimize:
             # Last, and after everything that names: the lowerings above leave
             # debris only a later pass can see -- a length read into a name
             # nothing goes on to use, a copy of an accumulator.
-            specialized = specialized.map(lambda _m, fd: Simplify.apply(fd))
+            specialized = specialized.map(lambda f: f.with_ast(Simplify.apply(f.ast)))
             # after unfolding, which puts per-element scale factors in loop bodies
-            specialized = specialized.map(lambda _m, fd: hoist(fd))
+            specialized = specialized.map(lambda f: f.with_ast(hoist(f.ast)))
 
         return list(specialized.call_graph().order)
 
@@ -573,7 +568,6 @@ class CppCompiler(Backend):
         func: Function,
         *,
         is_called: bool = False,
-        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
         callee_abis: dict[FuncDef, CalleeAbi] | None = None,
         digit_bound_params: DigitBoundParams | None = None,
     ) -> SpecAnalyses:
@@ -588,33 +582,23 @@ class CppCompiler(Backend):
         _check_comparison_tails(ast)
 
         def_use = DefineUse.analyze(ast)
-        ctx_use = ContextUse.analyze(ast, def_use=def_use)
+        ctx_use = ContextUse.analyze(ast)
         array_size = ArraySizeInfer.analyze(ast)
-        type_info = TypeInfer.check(ast, def_use=def_use)
-        alias = Alias.analyze(ast, def_use=def_use, type_info=type_info, summaries=summaries)
-        class_info = ValueClassInfer.analyze(
-            ast, def_use=def_use, type_info=type_info, ctx_use=ctx_use, alias=alias,
-        )
+        alias = Alias.analyze(ast)
+        class_info = ValueClassInfer.analyze(ast)
         # `use_digit_bounds`: storage selection is the one consumer of the
         # relational bounds, which are what put a rescaled rounding in an
         # `int16_t`.  They assume what the value classes prove.
         format_info = FormatInfer.analyze(
-            ast,
-            def_use=def_use,
-            type_info=type_info,
-            ctx_use=ctx_use,
-            array_size=array_size,
-            digit_bound_params=digit_bound_params,
-            use_digit_bounds=True,
+            ast, digit_bound_params=digit_bound_params, use_digit_bounds=True,
             value_classes=class_info,
         )
 
         try:
-            du = format_info.type_info.def_use
             chosen = StorageInfer.infer(
-                du, format_info.by_def, format_info.by_expr,
+                def_use, format_info.by_def, format_info.by_expr,
                 DOMAIN,
-                {d: class_info.bound_of(d) for d in du.defs},
+                {d: class_info.bound_of(d) for d in def_use.defs},
             )
         except StorageSelectionError as e:
             raise CppCompileError(
@@ -631,15 +615,9 @@ class CppCompiler(Backend):
 
         # the analysis answers in formats; this is the target's spelling
         storage = CppStorage(chosen)
-        variables = VariableAlloc.assign(func.ast, du, storage)
+        variables = VariableAlloc.assign(ast, def_use, storage)
 
-        # This function's own summary, from the alias analysis it already has.
-        # Its callers read it to decide whether they can stop treating an
-        # argument as shared; it reads its own to decide the same about its
-        # parameters, so both ends reach the same answer.
-        summary = Escape.analyze(
-            ast, summaries, def_use=def_use, alias=alias,
-        )
+        summary = Escape.analyze(ast)
         unbox = None
         if self._unbox is not UnboxMode.NEVER:
             unbox = Unbox.decide(
@@ -661,7 +639,7 @@ class CppCompiler(Backend):
         try:
             ret_ty = return_storage(
                 format_info.fn_fmt.ret_fmt, unbox,
-                _return_bound(ast, class_info),
+                _return_bound(class_info),
             )
         except StorageSelectionError as e:
             raise CppCompileError(
@@ -685,7 +663,6 @@ class CppCompiler(Backend):
             storage=storage,
             variables=variables,
             alias=alias,
-            summary=summary,
             unbox=unbox,
             ret_ty=ret_ty,
         )

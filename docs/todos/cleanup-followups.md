@@ -53,6 +53,19 @@ Open items left by the 2026-11 code review and cleanup (#369, #370).
   one list, as `refused` is. `_claim` then needs no `isinstance` split, and
   `list_sites`/`list_refusals` share one dispatch.
 
+## Analysis memo
+
+- **Passes that rebuild without reporting a change defeat the memo.**
+  `StatementForm`'s sub-passes, among others, return a new `FuncDef` equal to
+  their input, which misses every memoized result.  Returning the input
+  when nothing changed, as `Simplify`'s loop does, lets the memo reach them.
+- **Unhashable settings run unmemoized.** `SyntaxCheck` given `free_vars` (a
+  set) and `FormatInfer` given `fn_fmt` could memoize with frozen keys; neither
+  repeated on the same `FuncDef` over the corpus, so not yet worth it.
+- **Two `Function`s sharing one `FuncDef` collapse in a `Module`.**
+  `_compute_derived` keys functions by `FuncDef`, so one wrapper is dropped;
+  `update` on it fails, and on a public one `_rebuild` raises `KeyError`.
+
 ## In code
 
 - `analysis/format_infer/analysis.py` `_bound_if_fits`, the `SetFormat` case:

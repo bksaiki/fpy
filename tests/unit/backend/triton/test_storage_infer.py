@@ -10,10 +10,6 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import (
-    Alias,
-    ArraySizeInfer,
-    ContextUse,
-    DefineUse,
     FormatInfer,
     ValueClassInfer,
 )
@@ -48,21 +44,12 @@ def _storage(
     """
     m = Module()
     m.add(func, ctx=ctx, arg_types=arg_types)
-    m = m.map(lambda _m, fd: FreeVarElim.apply(fd))
+    m = m.map(lambda f: f.with_ast(FreeVarElim.apply(f.ast)))
     spec = Specialize.apply(m, size_key=True)
     ast = list(spec.call_graph().order)[-1].ast
 
-    def_use = DefineUse.analyze(ast)
-    ctx_use = ContextUse.analyze(ast, def_use=def_use)
-    array_size = ArraySizeInfer.analyze(ast)
-    fmt = FormatInfer.analyze(
-        ast, def_use=def_use, ctx_use=ctx_use, array_size=array_size,
-    )
-    alias = Alias.analyze(ast, def_use=def_use)
-    cls = ValueClassInfer.analyze(
-        ast, def_use=def_use, type_info=fmt.type_info,
-        ctx_use=ctx_use, alias=alias,
-    )
+    fmt = FormatInfer.analyze(ast)
+    cls = ValueClassInfer.analyze(ast)
     du = fmt.type_info.def_use
     chosen = StorageInfer.infer(
         du, fmt.by_def, fmt.by_expr, TritonStorageDomain(),

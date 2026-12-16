@@ -11,6 +11,7 @@ from ..primitive import Primitive
 from .alias import Alias, AliasAnalysis
 from .call_graph import CallGraph
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 from .type_infer import TypeInferError
 
 
@@ -20,6 +21,10 @@ class PurityAnalysis:
 
     pure: bool
     """Is it free of side effects?"""
+    ast: FuncDef | Expr
+    """The function or expression analyzed."""
+    def_use: DefineUseAnalysis
+    """The def-use analysis it was computed from."""
 
 
 class _ImpureError(Exception):
@@ -85,7 +90,7 @@ class _Purity(DefaultVisitor):
         assert isinstance(self.ast, FuncDef), 'a statement outside a function'
         if self.alias is None:
             try:
-                self.alias = Alias.analyze(self.ast, def_use=self.def_use)
+                self.alias = Alias.analyze(self.ast)
             except TypeInferError as exc:
                 raise _ImpureError(f'Impure: untyped list write {stmt}') from exc
         region = self.alias.region_of(self.def_use.find_def_from_use(stmt))
@@ -104,21 +109,22 @@ class Purity:
     """
 
     @staticmethod
-    def analyze(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> PurityAnalysis:
+    def analyze(func: FuncDef) -> PurityAnalysis:
         """Analyze whether the given function is pure."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        # Guard against recursion: `_visit_call` recurses into callees,
-        # which would loop forever on a cyclic call graph.  `CallGraph`
-        # raises `CallGraphError` on any cycle reachable from `func`.
+        # `_visit_call` recurses into callees; reject a cyclic call graph first
         CallGraph.analyze(func)
-        if def_use is None:
+
+        def compute() -> PurityAnalysis:
             def_use = DefineUse.analyze(func)
-        return PurityAnalysis(_Purity(func, def_use).apply())
+            return PurityAnalysis(_Purity(func, def_use).apply(), func, def_use)
+
+        return memoized(func, PurityAnalysis, (), compute)
 
     @staticmethod
     def analyze_expr(expr: Expr, def_use: DefineUseAnalysis) -> PurityAnalysis:
         """Analyze whether the given expression is pure."""
         if not isinstance(expr, Expr):
             raise TypeError(f'Expected `Expr`, got {type(expr)} for {expr}')
-        return PurityAnalysis(_Purity(expr, def_use).apply())
+        return PurityAnalysis(_Purity(expr, def_use).apply(), expr, def_use)

@@ -35,7 +35,6 @@ from ..analysis import (
     DefineUse,
     DefineUseAnalysis,
     SyntaxCheck,
-    TypeInfer,
     TypeInferError,
 )
 from ..ast.accessors import subblocks, subexprs
@@ -317,11 +316,10 @@ class IterElimInstance(DefaultTransformVisitor):
             return True
         if self._alias is None:
             try:
-                types = TypeInfer.check(self.func, def_use=self.def_use)
+                self._alias = Alias.analyze(self.func)
             except TypeInferError:
                 self._ill_typed = True
                 return True
-            self._alias = Alias.analyze(self.func, def_use=self.def_use, type_info=types)
         alias = self._alias
         sources = [alias.region_of_expr(arg) for arg in plan.args]
         if any(r is None or alias.callee_writes_at(r) for r in sources):

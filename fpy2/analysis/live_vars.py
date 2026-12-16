@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from ..ast import *
+from .memo import memoized
 
 _LiveSet = set[NamedId]
 
@@ -16,6 +17,8 @@ class LiveVarsAnalysis:
 
     live_at_join: dict[Stmt, frozenset[NamedId]]
     """The variables live at each join: after an `if`, and at a loop's head."""
+    ast: FuncDef | StmtBlock | Expr
+    """The program analyzed."""
 
 class LiveVarsInstance(Visitor):
     """Single-use live variable analyzer"""
@@ -245,6 +248,9 @@ class LiveVars:
         """Live variables of *ast*."""
         if not isinstance(ast, FuncDef | StmtBlock | Expr):
             raise TypeError(f'expected a \'Function\', \'StmtBlock\' or \'Expr\', got {ast}')
-        inst = LiveVarsInstance(ast)
-        live = inst.analyze()
-        return LiveVarsAnalysis(live, inst.live_at_join)
+        def compute() -> LiveVarsAnalysis:
+            inst = LiveVarsInstance(ast)
+            live = inst.analyze()
+            return LiveVarsAnalysis(live, inst.live_at_join, ast)
+
+        return memoized(ast, LiveVarsAnalysis, (), compute)

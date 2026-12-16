@@ -127,3 +127,16 @@ class TestFlags:
             return b
 
         assert _nested_pairs(Simplify.apply(f.ast)) == 0
+
+
+def test_a_simplified_function_is_returned_as_is():
+    """An already-simplified function comes back as the same object."""
+
+    @fp.fpy(ctx=fp.FP64)
+    def f(x: fp.Real) -> fp.Real:
+        t = x
+        return t + 1
+
+    once = Simplify.apply(f.ast)
+    assert once is not f.ast
+    assert Simplify.apply(once) is once

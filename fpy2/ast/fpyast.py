@@ -3,7 +3,7 @@ This module contains the AST for FPy programs.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Hashable, Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Self
@@ -1745,12 +1745,14 @@ class FuncMeta:
 
 class FuncDef(Ast):
     """FPy AST: function definition"""
-    __slots__ = ('_meta', 'args', 'body', 'name')
+    __slots__ = ('_memo', '_meta', 'args', 'body', 'name')
 
     name: str
     args: tuple[Argument, ...]
     body: StmtBlock
     _meta: FuncMeta
+    _memo: dict[tuple[type, Hashable], object]
+    """analysis results for this function; see :mod:`fpy2.analysis.memo`"""
 
     def __init__(
         self,
@@ -1766,6 +1768,7 @@ class FuncDef(Ast):
         self.args = tuple(args)
         self.body = body
         self._meta = meta
+        self._memo = {}
 
     @property
     def ctx(self) -> Context | FPCoreContext | None:

@@ -1,0 +1,97 @@
+"""Memoized analyses: a result is reused for the same `FuncDef` and
+parameters, and only then."""
+
+import gc
+import weakref
+
+import fpy2 as fp
+
+from fpy2 import Module
+from fpy2.analysis import (
+    Alias,
+    ArraySizeInfer,
+    DefineUse,
+    FormatInfer,
+    SyntaxCheck,
+    TypeInfer,
+)
+from fpy2.analysis.memo import disabled
+from fpy2.ast.visitor import DefaultTransformVisitor
+
+
+def _f():
+    @fp.fpy
+    def f(xs: list[fp.Real]) -> fp.Real:
+        s = 0
+        for x in xs:
+            s += x
+        return s
+
+    return f
+
+
+def _copy(ast):
+    return DefaultTransformVisitor()._visit_function(ast, None)
+
+
+def test_a_repeat_returns_the_same_result():
+    ast = _f().ast
+    assert DefineUse.analyze(ast) is DefineUse.analyze(ast)
+    assert TypeInfer.check(ast) is TypeInfer.check(ast)
+
+
+def test_an_equal_function_misses():
+    ast = _f().ast
+    assert DefineUse.analyze(_copy(ast)) is not DefineUse.analyze(ast)
+
+
+def test_a_different_parameter_misses():
+    ast = _f().ast
+    a = Alias.analyze(ast)
+    assert Alias.analyze(ast, linked=frozenset({(0, 0)})) is not a
+    assert Alias.analyze(ast, linked=frozenset()) is a
+
+
+def test_an_explicit_free_variable_set_runs_unmemoized():
+    ast = _f().ast
+    free: set = set()
+    assert SyntaxCheck.check(ast, free_vars=free) is not SyntaxCheck.check(ast, free_vars=free)
+
+
+def test_digit_bounds_run_unmemoized():
+    # the result holds a constraint store a caller extends
+    ast = _f().ast
+    assert FormatInfer.analyze(ast, use_digit_bounds=True) \
+        is not FormatInfer.analyze(ast, use_digit_bounds=True)
+
+
+def test_settings_are_part_of_the_key():
+    ast = _f().ast
+    sizes = ArraySizeInfer.analyze(ast)
+    assert ArraySizeInfer.analyze(ast, seed_from_asserts=False) is not sizes
+    assert FormatInfer.analyze(ast, loop_iter_limit=3) is not FormatInfer.analyze(ast)
+
+
+def test_disabled_runs_afresh():
+    ast = _f().ast
+    first = DefineUse.analyze(ast)
+    with disabled():
+        assert DefineUse.analyze(ast) is not first
+    assert DefineUse.analyze(ast) is first
+
+
+def test_results_are_freed_with_the_function():
+    ast = _copy(_f().ast)
+    result = weakref.ref(TypeInfer.check(ast))
+    del ast
+    gc.collect()
+    assert result() is None
+
+
+def test_an_unchanged_function_keeps_its_results_across_map():
+    f = _f()
+    m = Module()
+    m.add(f)
+    types = TypeInfer.check(f.ast)
+    m2 = m.map(lambda g: g.with_ast(fp.transform.ConstFold.apply(g.ast)))
+    assert TypeInfer.check(m2.get('f').func.ast) is types

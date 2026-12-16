@@ -115,9 +115,9 @@ class TestCheckedOnce:
         calls: list[str] = []
         orig = _TI.check  # staticmethod resolves to the plain function
 
-        def counting(func, def_use=None):
+        def counting(func):
             calls.append(func.name)
-            return orig(func, def_use)
+            return orig(func)
 
         monkeypatch.setattr(_TI, 'check', staticmethod(counting))
 

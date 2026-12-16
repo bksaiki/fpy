@@ -21,7 +21,7 @@ term.
 import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from enum import Enum, auto
 from fractions import Fraction
 from typing import Any, Protocol
@@ -45,10 +45,11 @@ from ...number.context.context import SizedContext
 from ...number.context.mp_fixed import MPFixedContext
 from ...number.context.real import RealContext
 from ...types import ListType, RealType
-from ..alias import Alias, Region
+from ..alias import Region
 from ..array_size import ArraySizeAnalysis, ArraySizeBound, ListSize, concrete_size
 from ..context_use import ContextScope, ContextUseAnalysis, PartialContext
-from ..define_use import DefineUse, DefineUseAnalysis
+from ..define_use import DefineUseAnalysis
+from ..escape import Escape
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis
 from ..value_class import ValueClass, ValueClassAnalysis, ValueClassInfer
@@ -306,15 +307,16 @@ class DigitBoundParams:
 class DigitBoundAnalysis:
     """Result of digit-bound inference: the constraint system, and what names it."""
 
-    params: DigitBoundParams
-    """The binding this function was walked under, so the same one can be
-    replayed on a specialized copy of it."""
     by_expr: dict[Expr, Terms] = field(default_factory=dict)
+    """The terms naming each expression."""
     by_def: dict[Definition, Terms] = field(default_factory=dict)
+    """The terms naming each definition."""
     by_call: dict[Call, 'DigitBoundAnalysis'] = field(default_factory=dict)
+    """The callee's analysis at each call site."""
     ret_elements: tuple[Key, ...] = ()
     """The element spaces of a list it returns."""
     ret: Terms = field(default_factory=Terms)
+    """The terms naming the return value."""
     ret_fields: tuple[Terms | None, ...] | None = None
     """The result's fields, where it is a tuple."""
     assume_at: Callable[[Expr], frozenset[int]] = lambda _e: frozenset()
@@ -322,6 +324,15 @@ class DigitBoundAnalysis:
     refine: Callable[['FormatView'], bool] = lambda _v: False
     """Restate every format bound and fact, callees' included, from a later
     view of the same function; whether any tightened."""
+    _: KW_ONLY
+    func: FuncDef
+    """The function analyzed."""
+    view: 'FormatView'
+    """The formats the walk started from; :attr:`refine` restates from later ones."""
+    params: DigitBoundParams
+    """The binding it was walked under, replayed on a specialized copy."""
+    classes: ValueClassAnalysis | None
+    """The value classes it was given; `None` for none."""
 
     @property
     def store(self) -> DigitBoundStore:
@@ -454,13 +465,6 @@ def _exprs(node: Stmt | Expr) -> Iterator[Expr]:
     for _, _, e in subexprs(node):
         yield e
         yield from _exprs(e)
-
-
-def _written_params(fn: FuncDef) -> frozenset[int]:
-    """The parameters whose lists *fn* may store into."""
-    def_use = DefineUse.analyze(fn)
-    alias = Alias.analyze(fn, def_use=def_use)
-    return frozenset(i for i, r in alias.param_regions(fn, def_use).items() if alias.may_write(r))
 
 
 def _is_empty_alloc(d: Definition) -> bool:
@@ -662,7 +666,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self.ctx_use = view.ctx_use
         self.array_size = view.array_size
         self.scopes = view.scopes
-        self.out = DigitBoundAnalysis(params)
+        self.out = DigitBoundAnalysis(func=func, view=view, params=params, classes=classes)
         self._loop_index = {}
         self._trip = None
         self._builders = {}
@@ -679,8 +683,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._enumerators = {}
         self._gather = None
         self._returns = []
-        self._classes = classes if classes is not None else ValueClassInfer.analyze(
-            func, def_use=self.def_use, type_info=self.type_info, ctx_use=self.ctx_use)
+        self._classes = classes if classes is not None else ValueClassInfer.analyze(func)
         self._unvalued_regions = set()
         self._written_args = []
         self._read_phis = set()
@@ -2350,12 +2353,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
                     pass
         out |= self._not_index_functions(placed)
         calls = (e for stmt in placed for e in _exprs(stmt) if isinstance(e, Call))
-        writes: dict[FuncDef, frozenset[int]] = {}
         for e in calls:
             if isinstance(e.fn, Function):
-                if e.fn.ast not in writes:
-                    writes[e.fn.ast] = _written_params(e.fn.ast)
-                for i in writes[e.fn.ast]:
+                for i in Escape.analyze(e.fn.ast).written:
                     self._written_args.append(e.args[i])
                     r = alias.region_of_expr(e.args[i])
                     while r is not None:

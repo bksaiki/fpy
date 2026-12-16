@@ -41,6 +41,7 @@ from ..ast.fpyast import (
     WhileStmt,
 )
 from ..ast.visitor import DefaultVisitor
+from .memo import memoized
 
 ATOMIC = (Var, ValueExpr, NullaryOp)
 """Expressions that are already a place, or need none."""
@@ -158,6 +159,9 @@ class HoistabilityAnalysis:
     """Every expression reached from its statement through strict operands
     only."""
 
+    func: FuncDef
+    """The function analyzed."""
+
 
 def _strict_exprs(block: StmtBlock, out: set[Expr]) -> None:
     for stmt in block.stmts:
@@ -221,8 +225,11 @@ class Hoistability:
     def analyze(func: FuncDef) -> HoistabilityAnalysis:
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a \'FuncDef\', got `{func}`')
-        v = _Sealed()
-        v._visit_function(func, None)
-        strict: set[Expr] = set()
-        _strict_exprs(func.body, strict)
-        return HoistabilityAnalysis(v.found, strict)
+        def compute() -> HoistabilityAnalysis:
+            v = _Sealed()
+            v._visit_function(func, None)
+            strict: set[Expr] = set()
+            _strict_exprs(func.body, strict)
+            return HoistabilityAnalysis(v.found, strict, func)
+
+        return memoized(func, HoistabilityAnalysis, (), compute)

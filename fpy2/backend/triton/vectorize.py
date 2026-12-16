@@ -252,7 +252,7 @@ def why_not_tileable(
     unread = carried - body.indexed
     if unread:
         return f'`{min(unread)}` is carried by something this backend cannot read'
-    return _why_writes_refuse(stmt, def_use, Alias.analyze(func, def_use=def_use))
+    return _why_writes_refuse(stmt, def_use, Alias.analyze(func))
 
 
 class _ForLoops(DefaultVisitor):

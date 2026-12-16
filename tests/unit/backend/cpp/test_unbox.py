@@ -33,7 +33,7 @@ def _decide(f: fp.Function, arg_types):
     m = Module()
     m.add(f, ctx=fp.FP64, arg_types=list(arg_types))
     a = cc.analyze(cc.specialize(m)[-1])
-    alias = Alias.analyze(a.ast, def_use=a.def_use)
+    alias = Alias.analyze(a.ast)
     ub = Unbox.decide(a.ast, a.storage, a.variables, alias, a.def_use)
     by_name = {
         a.variables.def_to_name[cls]: ty for cls, ty in ub.storage.items()

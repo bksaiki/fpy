@@ -274,7 +274,7 @@ def test_a_gathered_sum_keeps_its_bound_past_a_guard():
     fp16 = RealType(fp.IEEEContext(5, 16))
     m = Module()
     m.add(_evens, arg_types=[ListType(fp16, 8), ListType(fp16, 8)])
-    m = m.map(lambda _m, fd: ZipElim.apply(FreeVarElim.apply(fd)))
+    m = m.map(lambda f: f.with_ast(ZipElim.apply(FreeVarElim.apply(f.ast))))
     ast = normalize_module(Specialize.apply(m, size_key=True)).get(
         '_evens').func.ast
     fmt = FormatInfer.analyze(ast, use_digit_bounds=True)

@@ -15,6 +15,7 @@ from ..types import *
 from ..utils import Gensym, NamedId, Unionfind
 from .call_graph import CallGraph, CallGraphError
 from .define_use import DefineUse, DefineUseAnalysis, Definition, DefSite
+from .memo import memoized
 
 #####################################################################
 # Type Inference
@@ -169,10 +170,17 @@ class TypeInferError(Exception):
 @dataclass(frozen=True)
 class TypeAnalysis:
     fn_type: FunctionType
+    """the function's generalized signature"""
     by_def: dict[Definition, Type]
+    """the type of each definition"""
     by_expr: dict[Expr, Type]
+    """the type of each expression"""
     tvars: Unionfind[Type]
+    """the type variables, unified"""
+    func: FuncDef
+    """the function analyzed"""
     def_use: DefineUseAnalysis
+    """the def-use analysis it was computed from"""
 
     @property
     def arg_types(self) -> tuple[Type, ...]:
@@ -811,7 +819,7 @@ class _TypeInferInstance(Visitor):
             e: self._resolve_type(ty).subst_type(subst)
             for e, ty in self.by_expr.items()
         }
-        return TypeAnalysis(fn_ty, by_defs, by_expr, self.tvars, self.def_use)
+        return TypeAnalysis(fn_ty, by_defs, by_expr, self.tvars, self.func, self.def_use)
 
 ###########################################################
 # Type checker
@@ -835,7 +843,7 @@ class TypeInfer:
     #
 
     @staticmethod
-    def check(func: FuncDef, def_use: DefineUseAnalysis | None = None) -> TypeAnalysis:
+    def check(func: FuncDef) -> TypeAnalysis:
         """
         Analyzes the function for type errors.
 
@@ -844,25 +852,21 @@ class TypeInfer:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a \'FuncDef\', got {func}')
+        return memoized(func, TypeAnalysis, (), lambda: TypeInfer._check(func))
 
-        # Build the call graph: this guards against recursion (FPy
-        # forbids it; `CallGraph` raises on any reachable cycle) and
-        # gives the leaves-first order to check callees before callers.
+    @staticmethod
+    def _check(func: FuncDef) -> TypeAnalysis:
+        # rejects recursion and orders callees before callers
         try:
             cg = CallGraph.analyze(func)
         except CallGraphError as e:
             raise TypeInferError(str(e)) from e
 
-        # Walk callees-before-callers, caching each generalized
-        # signature so `_visit_call` reuses it instead of re-checking
-        # the callee at every call site.  The root is last in the
-        # order, so its full analysis is what we return.
+        # callees first, so `_visit_call` reads each signature from `sigs`
         sigs: dict[FuncDef, FunctionType] = {}
         result: TypeAnalysis | None = None
         for fdef in cg.order:
-            fdef_du = def_use if fdef is func and def_use is not None \
-                else DefineUse.analyze(fdef)
-            analysis = _TypeInferInstance(fdef, fdef_du, sigs).analyze()
+            analysis = _TypeInferInstance(fdef, DefineUse.analyze(fdef), sigs).analyze()
             sigs[fdef] = analysis.fn_type
             if fdef is func:
                 result = analysis

@@ -131,9 +131,9 @@ class TritonCompiler(Backend):
         """`AssertElim` where asked, then steps 1 and 2 of the pipeline."""
         if self.drop_asserts:
             # module-wide: the assert is often in a callee
-            module = module.map(lambda _m, fd: AssertElim.apply(fd))
+            module = module.map(lambda f: f.with_ast(AssertElim.apply(f.ast)))
         module = module.map(
-            lambda _m, fd: IterElim.apply(ZipElim.apply(FreeVarElim.apply(fd)))
+            lambda f: f.with_ast(IterElim.apply(ZipElim.apply(FreeVarElim.apply(f.ast))))
         )
         # no digit bounds: every call is inlined, and the emitter's own
         # analysis states the relations they would carry across it
@@ -143,7 +143,7 @@ class TritonCompiler(Backend):
         """One specialized entry, steps 3 to 6 of the pipeline."""
         if self.optimize:
             # over the callees too, before inlining copies them
-            spec = spec.map(lambda _m, fd: Simplify.apply(fd))
+            spec = spec.map(lambda f: f.with_ast(Simplify.apply(f.ast)))
         folded = spec.get(name).func
 
         normalized = Module()
