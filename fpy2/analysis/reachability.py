@@ -62,7 +62,9 @@ class _ReachabilityInstance(DefaultVisitor):
                 has_fallthrough = self._visit_block(self.func, True)
             case _:
                 raise RuntimeError(f'unexpected AST node {self.func}')
-        return ReachabilityAnalysis(self.has_entry, self.has_exit, self.ret_stmts, has_fallthrough, self.func)
+        return ReachabilityAnalysis(
+            self.has_entry, self.has_exit, self.ret_stmts, has_fallthrough, self.func,
+        )
 
     def _visit_assign(self, stmt: Assign, reachable: bool) -> bool:
         return reachable
@@ -157,7 +159,9 @@ class Reachability:
         the three optional assertions documented on the class."""
         if not isinstance(func, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(func)} for {func}')
-        analysis = memoized(func, ReachabilityAnalysis, (), lambda: _ReachabilityInstance(func).analyze())
+        analysis = memoized(
+            func, ReachabilityAnalysis, (), lambda: _ReachabilityInstance(func).analyze(),
+        )
 
         if check_all_reachable:
             unreachable: list[Stmt] = []

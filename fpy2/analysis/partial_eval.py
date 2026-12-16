@@ -458,7 +458,7 @@ class PartialEval:
     Coverage: literals, free-variable lookups, all operator kinds
     (nullary through n-ary, plus :class:`Compare`), context-constructor
     :class:`Call` s, :class:`Attribute` access, tuple / list literals,
-    list indexing / slicing, and SSA definitions via ``Assign``.
+    list indexing / slicing, and definitions via ``Assign``.
     Operators that raise inside the interpreter (e.g. inexact
     :class:`Cast`, division by zero) are silently dropped: PE is
     best-effort and never crashes the analysis for a single edge case.
@@ -474,5 +474,6 @@ class PartialEval:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
         return memoized(
-            func, PartialEvalAnalysis, (), lambda: _PartialEvalInstance(func, DefineUse.analyze(func)).apply()
+            func, PartialEvalAnalysis, (),
+            lambda: _PartialEvalInstance(func, DefineUse.analyze(func)).apply(),
         )

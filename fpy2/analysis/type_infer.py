@@ -856,18 +856,13 @@ class TypeInfer:
 
     @staticmethod
     def _check(func: FuncDef) -> TypeAnalysis:
-        # Build the call graph: this guards against recursion (FPy
-        # forbids it; `CallGraph` raises on any reachable cycle) and
-        # gives the leaves-first order to check callees before callers.
+        # rejects recursion and orders callees before callers
         try:
             cg = CallGraph.analyze(func)
         except CallGraphError as e:
             raise TypeInferError(str(e)) from e
 
-        # Walk callees-before-callers, caching each generalized
-        # signature so `_visit_call` reuses it instead of re-checking
-        # the callee at every call site.  The root is last in the
-        # order, so its full analysis is what we return.
+        # callees first, so `_visit_call` reads each signature from `sigs`
         sigs: dict[FuncDef, FunctionType] = {}
         result: TypeAnalysis | None = None
         for fdef in cg.order:

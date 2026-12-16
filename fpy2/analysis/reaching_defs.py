@@ -575,5 +575,6 @@ class ReachingDefs:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'unexpected AST node {ast}')
         return memoized(
-            ast, ReachingDefsAnalysis, (), lambda: _ReachingDefs(ast, Defs.analyze(ast).blocks).analyze()
+            ast, ReachingDefsAnalysis, (),
+            lambda: _ReachingDefs(ast, Defs.analyze(ast).blocks).analyze(),
         )

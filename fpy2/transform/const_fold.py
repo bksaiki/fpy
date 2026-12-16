@@ -321,16 +321,14 @@ class ConstFold:
     a literal AST node — operators, ``Var`` and ``Attribute`` lookups,
     ``Compare`` chains, context-constructor :class:`Call` s, list
     indexing and slicing.  Static values come from
-    :class:`PartialEval`; pass an existing analysis via
-    ``partial_eval=`` to avoid re-running it.
+    :class:`PartialEval`.
 
     A shape query -- ``len(xs)``, ``dim(xs)``, ``size(xs, n)`` -- also folds
     when :class:`ArraySizeInfer` proves the shape and the operands are pure,
     even where the list's *value* is unknown.  ``dim`` and ``size`` answer
     only where the runtime's descent through ``x[0]`` is known to reach that
     far, since it stops at the first empty level.  An assertion is never
-    discharged by a size the analysis learned from that same assertion.  Pass
-    ``array_size=`` / ``type_info=`` to reuse the analyses.
+    discharged by a size the analysis learned from that same assertion.
 
     A list or tuple *literal* is never substituted, however statically
     known: it allocates, so putting one at a use site is not the shrink
@@ -352,10 +350,8 @@ class ConstFold:
         enable_context: bool = True,
         enable_op: bool = True,
     ) -> FuncDef:
-        """Apply constant folding to *func*.  Pass cached ``def_use`` /
-        ``partial_eval`` / ``array_size`` / ``type_info`` to share with other
-        passes.  Set ``enable_context=False`` to skip ``Context`` folds or
-        ``enable_op=False`` to skip everything else."""
+        """Apply constant folding to *func*.  Set ``enable_context=False`` to
+        skip ``Context`` folds or ``enable_op=False`` to skip everything else."""
         func, _ = ConstFold.apply_with_status(
             func,
             def_use=def_use,
@@ -390,13 +386,10 @@ class ConstFold:
         if enable_op:
             scan = _ShapeScan.scan(func)
             if scan.found:
-                # shared with `ArraySizeInfer`, which would otherwise run it itself
                 if type_info is None:
                     type_info = TypeInfer.check(func)
                 if array_size is None:
-                    array_size = ArraySizeInfer.analyze(
-                        func
-                    )
+                    array_size = ArraySizeInfer.analyze(func)
                 no_assert = ArraySizeInfer.analyze(
                     func, seed_from_asserts=False,
                 ) if scan.in_assert else None

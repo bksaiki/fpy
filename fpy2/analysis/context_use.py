@@ -298,5 +298,6 @@ class ContextUse:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
         return memoized(
-            func, ContextUseAnalysis, (), lambda: _ContextUseInstance(func, PartialEval.apply(func)).analyze()
+            func, ContextUseAnalysis, (),
+            lambda: _ContextUseInstance(func, PartialEval.apply(func)).analyze(),
         )

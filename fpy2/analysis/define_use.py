@@ -215,5 +215,6 @@ class DefineUse:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
         return memoized(
-            ast, DefineUseAnalysis, (), lambda: _DefineUseInstance(ast, ReachingDefs.analyze(ast)).analyze()
+            ast, DefineUseAnalysis, (),
+            lambda: _DefineUseInstance(ast, ReachingDefs.analyze(ast)).analyze(),
         )

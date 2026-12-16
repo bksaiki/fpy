@@ -308,15 +308,15 @@ class DigitBoundAnalysis:
     """Result of digit-bound inference: the constraint system, and what names it."""
 
     by_expr: dict[Expr, Terms] = field(default_factory=dict)
-    """the terms naming each expression"""
+    """The terms naming each expression."""
     by_def: dict[Definition, Terms] = field(default_factory=dict)
-    """the terms naming each definition"""
+    """The terms naming each definition."""
     by_call: dict[Call, 'DigitBoundAnalysis'] = field(default_factory=dict)
-    """the callee's analysis at each call site"""
+    """The callee's analysis at each call site."""
     ret_elements: tuple[Key, ...] = ()
     """The element spaces of a list it returns."""
     ret: Terms = field(default_factory=Terms)
-    """the terms naming the return value"""
+    """The terms naming the return value."""
     ret_fields: tuple[Terms | None, ...] | None = None
     """The result's fields, where it is a tuple."""
     assume_at: Callable[[Expr], frozenset[int]] = lambda _e: frozenset()
@@ -326,14 +326,13 @@ class DigitBoundAnalysis:
     view of the same function; whether any tightened."""
     _: KW_ONLY
     func: FuncDef
-    """the function analyzed"""
+    """The function analyzed."""
     view: 'FormatView'
-    """the formats the walk started from; :attr:`refine` restates from later ones"""
+    """The formats the walk started from; :attr:`refine` restates from later ones."""
     params: DigitBoundParams
-    """The binding this function was walked under, so the same one can be
-    replayed on a specialized copy of it."""
+    """The binding it was walked under, replayed on a specialized copy."""
     classes: ValueClassAnalysis | None
-    """the value classes it was given; `None` for none"""
+    """The value classes it was given; `None` for none."""
 
     @property
     def store(self) -> DigitBoundStore:
@@ -684,8 +683,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         self._enumerators = {}
         self._gather = None
         self._returns = []
-        self._classes = classes if classes is not None else ValueClassInfer.analyze(
-            func)
+        self._classes = classes if classes is not None else ValueClassInfer.analyze(func)
         self._unvalued_regions = set()
         self._written_args = []
         self._read_phis = set()

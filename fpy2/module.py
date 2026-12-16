@@ -17,8 +17,7 @@ from .types import Type
 
 class _RebindCalls(DefaultTransformVisitor):
     """Rewrites a function body's ``Call.fn`` references according to an
-    ``old Function -> new Function`` map.  Used by :meth:`Module.map` to point
-    callers at their transformed callees; non-``Function`` call targets
+    ``old Function -> new Function`` map; non-``Function`` call targets
     (primitives, builtins, ...) are left unchanged.  Returns its input when no
     target changes."""
 
@@ -207,15 +206,10 @@ class Module:
       function membership.  Both are populated eagerly by ``add``: each
       call walks the new public's call graph and appends every reachable
       private :class:`Function`.
-    - ``_prev`` / ``_repair``: the module :meth:`map` or :meth:`update` built
-      this one from, and each of its functions' version here, so a handle
-      from an earlier module resolves to its function (:meth:`_resolve`).
 
-    A module never changes a function it holds.  ``map`` and ``update`` keep
-    every function they leave unchanged as the same object, so its memoized
-    analyses carry over.
+    A module never changes a function it holds.
 
-    Structural views (callees, callers, leaves-first order) are still
+    Structural views (callees, callers, leaves-first order) are
     derived from the publics' ASTs on demand (:meth:`_derive`, memoized
     and invalidated whenever ``add`` mutates the module)."""
 
@@ -230,7 +224,7 @@ class Module:
     _prev: 'Module | None'
     """the module ``map`` or ``update`` built this one from"""
     _repair: dict[Function, Function]
-    """each function of ``_prev`` still here to its version here"""
+    """each surviving function of ``_prev`` to its version here"""
 
     def __init__(self, name: str | None = None) -> None:
         self.name = name
@@ -431,10 +425,7 @@ class Module:
 
         Functions are transformed in leaves-first order, and each caller's
         ``Call.fn`` references are rebound to the already-transformed callees
-        before *fn* sees it -- so cross-function calls keep resolving (and a
-        transform like ``FuncInline`` inlines the transformed callee bodies).
-        The new module re-registers the public entries under their names and
-        monomorphization specs; the privates are re-discovered by each ``add``.
+        before *fn* sees it, so cross-function calls keep resolving.
 
         A ``FuncDef`` transform lifts as ``lambda f: f.with_ast(T.apply(f.ast))``.
         A function *fn* leaves structurally unchanged is kept as the same

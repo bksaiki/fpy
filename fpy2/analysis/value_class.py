@@ -437,11 +437,8 @@ class ValueClassAnalysis:
     """Underlying context-use analysis, which supplies each operation's context."""
 
     alias: AliasAnalysis
-    """Underlying alias analysis: which lists may be the same location.  A class
-    for a list's *elements* is a property of that location rather than of a
-    name, so a `Region` -- the set of locations a place may hold -- is the key,
-    or the naming definition where a region holds several lists
-    (:data:`_ElementKey`).  See :meth:`element_region`."""
+    """Underlying alias analysis, which keys element classes by location; see
+    :meth:`element_region`."""
 
     def class_at(self, d: Definition, e: Expr) -> ValueClass:
         """*d*'s class wherever *e* is evaluated."""
@@ -571,8 +568,8 @@ class _ValueClassInstance(DefaultVisitor):
     """Each argument's class at a call site; `None` for an entry."""
 
     _callee_ret: dict[tuple[FuncDef, tuple[ValueClass | None, ...]], ValueClass]
-    """What each callee returns under some argument classes; shared with every
-    callee analysis under this one."""
+    """Each callee's return class per argument classes; shared with callee
+    analyses."""
 
     def __init__(
         self,
@@ -1559,7 +1556,6 @@ class _ValueClassInstance(DefaultVisitor):
         arg_classes = tuple(self.by_expr.get(arg) for arg in e.args)
         key = (callee, arg_classes)
         if key not in self._callee_ret:
-            # the call graph is acyclic (`TypeInfer.check`), so this terminates
             reach = Reachability.analyze(callee)
             info = _ValueClassInstance(callee, arg_classes, self._callee_ret).analyze()
             ret = _BOT

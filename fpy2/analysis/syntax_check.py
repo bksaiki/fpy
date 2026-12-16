@@ -77,7 +77,7 @@ class SyntaxCheckAnalysis:
     free_vars: set[NamedId]
     """The free variables given that the function references."""
     func: FuncDef
-    """the function checked"""
+    """The function checked."""
 
 
 @dataclass
@@ -449,10 +449,8 @@ class SyntaxCheck:
             # the decorator establishes the set before `env` is attached
             return compute(free_vars)
 
-        # Validating an assembled function (how transforms call `check`): its
-        # `free_vars` and `env` must agree.  Catches a transform that desynced
-        # the two (e.g. renamed a free var without updating `env`) here rather
-        # than as an opaque failure downstream.
+        # an assembled function's `free_vars` and `env` must agree; catches a
+        # transform that desynced them
         names = set(func.free_vars)
         missing = sorted(str(v) for v in names if str(v) not in func.env)
         if missing:

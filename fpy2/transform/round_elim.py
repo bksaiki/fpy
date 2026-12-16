@@ -237,9 +237,7 @@ class RoundElim:
         # No `use_digit_bounds`: eliminability asks whether the operand's
         # format survives the rounding, which the non-relational pass
         # settles on its own.
-        format_info = FormatInfer.analyze(
-            func,
-        )
+        format_info = FormatInfer.analyze(func)
         out = _RoundElimInstance(
             func, def_use, ctx_use, format_info,
         ).apply()

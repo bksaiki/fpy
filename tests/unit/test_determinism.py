@@ -1,10 +1,6 @@
-"""Passes are deterministic: equal inputs give structurally equal outputs.
-
-Identity preservation compares a pass's output with its input, and memoized
-analyses are checked by compiling with the memo on and off, so both rest on
-this.  A sample of the C++ corpus stands in for the whole, which was checked
-once: every pass and strategy below, applied twice to all 237 functions.
-"""
+"""Passes are deterministic: equal inputs give structurally equal outputs,
+which identity preservation (`Module.map`, `Simplify`) relies on.  Runs on a
+sample of the C++ corpus."""
 
 import os
 import subprocess
@@ -23,6 +19,7 @@ from fpy2.backend.cpp.unfold_round import unfold as unfold_round
 from fpy2.backend.fpc import _apply_fpc_passes
 from fpy2.backend.triton.normalize import normalize
 from fpy2.function import Function
+from fpy2.module import _same
 from fpy2.transform import (
     AssertElim,
     EnumerateElim,
@@ -38,7 +35,6 @@ from fpy2.transform.simplify import Simplify
 from tests.infra.backend.cpp import _CORPUS_COMPILER, _inst_type, corpus
 
 _SAMPLE_EVERY = 8
-"""Every eighth corpus function: about thirty, across every corpus source."""
 
 _PASSES: dict[str, Callable[[FuncDef], FuncDef]] = {
     'FreeVarElim': FreeVarElim.apply,
@@ -69,7 +65,7 @@ _STRATEGIES = sorted(
 _EXTRA_ARGS = {'insert_round': (fp.FP64,), 'split_round': (fp.FP64,), 'split': (2,)}
 
 
-def _arg_types(func: Function) -> list:
+def _arg_types(func: Function) -> list[fp.types.Type]:
     return [_inst_type(t) for t in fp.analysis.TypeInfer.check(func.ast).arg_types]
 
 
@@ -87,10 +83,6 @@ def _sample() -> list[Function]:
 
 
 _FUNCS = _sample()
-
-
-def _same(a: FuncDef, b: FuncDef) -> bool:
-    return a.is_equiv(b) and a.meta == b.meta
 
 
 def _outcome(

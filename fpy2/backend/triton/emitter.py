@@ -685,9 +685,7 @@ class _Emitter(Visitor):
         self.def_use = DefineUse.analyze(func)
         self.types = TypeInfer.check(func)
         self.ctx_use = ContextUse.analyze(func)
-        self.classes = ValueClassInfer.analyze(
-            func)
-        # not `ctx_use`: format inference resolves scopes after partial evaluation
+        self.classes = ValueClassInfer.analyze(func)
         self.format_info = FormatInfer.analyze(
             func, use_digit_bounds=True, value_classes=self.classes)
         self.sizes = ArraySizeInfer.analyze(func)

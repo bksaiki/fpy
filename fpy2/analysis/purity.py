@@ -22,9 +22,9 @@ class PurityAnalysis:
     pure: bool
     """Is it free of side effects?"""
     ast: FuncDef | Expr
-    """the function or expression analyzed"""
+    """The function or expression analyzed."""
     def_use: DefineUseAnalysis
-    """the def-use analysis it was computed from"""
+    """The def-use analysis it was computed from."""
 
 
 class _ImpureError(Exception):
@@ -113,9 +113,7 @@ class Purity:
         """Analyze whether the given function is pure."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        # Guard against recursion: `_visit_call` recurses into callees,
-        # which would loop forever on a cyclic call graph.  `CallGraph`
-        # raises `CallGraphError` on any cycle reachable from `func`.
+        # `_visit_call` recurses into callees; reject a cyclic call graph first
         CallGraph.analyze(func)
 
         def compute() -> PurityAnalysis:

@@ -617,8 +617,6 @@ class CppCompiler(Backend):
         storage = CppStorage(chosen)
         variables = VariableAlloc.assign(ast, def_use, storage)
 
-        # Callers read this summary to decide whether an argument is shared;
-        # this function reads its own for its parameters, so both ends agree.
         summary = Escape.analyze(ast)
         unbox = None
         if self._unbox is not UnboxMode.NEVER:

@@ -1,11 +1,11 @@
 """
 Memoized analyses.
 
-An AST is immutable once built, so an analysis result computed for a
-:class:`FuncDef` stays valid for that object's lifetime.  Each ``FuncDef``
-holds its results, keyed by analysis and parameters, and they are freed with
-it.  The table lives on the ``FuncDef`` rather than in a weak map because
-every result refers to its function, which would keep a weak key alive.
+An AST is immutable once built, so each :class:`FuncDef` holds its analysis
+results, keyed by analysis and parameters, and frees them with it (a weak map
+would not: every result refers to its function).  A function's free variables
+are treated as frozen once it is analyzed; after rebinding one, rebuild the
+function or use :func:`disabled`.
 """
 
 from collections.abc import Callable, Generator, Hashable
@@ -31,17 +31,13 @@ def disabled() -> Generator[None]:
 
 
 def memoized[T](ast: Ast, kind: type[T], params: Hashable, compute: Callable[[], T]) -> T:
-    """*compute*'s result for *ast*, reused for the same *params*.
-
-    *kind*, the result class, names the analysis; *params* are the settings
-    its result depends on.  Only a ``FuncDef`` holds results; anything else is
-    computed afresh.
-    """
+    """*compute*'s result for *ast*, reused for the same *kind* (the result
+    class) and *params* (its settings).  Only a ``FuncDef`` holds results."""
     if not isinstance(ast, FuncDef) or not _enabled.get():
         return compute()
     table = ast._memo
     key = (kind, params)
     if key not in table:
         table[key] = compute()
-    # only this function writes the table, and it stores a `kind` under `kind`
+    # every entry under `kind` is a `kind`
     return cast(T, table[key])

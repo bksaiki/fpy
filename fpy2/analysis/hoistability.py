@@ -160,7 +160,7 @@ class HoistabilityAnalysis:
     only."""
 
     func: FuncDef
-    """the function analyzed"""
+    """The function analyzed."""
 
 
 def _strict_exprs(block: StmtBlock, out: set[Expr]) -> None:

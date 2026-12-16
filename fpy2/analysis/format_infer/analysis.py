@@ -1758,15 +1758,11 @@ class FormatAnalysis:
     For each :class:`Call` whose ``fn`` is a known :class:`Function`,
     :class:`FormatInfer` recurses into the callee with the call site's
     active rounding context threaded through as the callee's
-    ``outer_ctx``.  Structural analyses (def-use, types, context
-    scopes, array sizes) are memoized per function; only
-    :class:`FormatInfer` itself re-runs per call site.
+    ``outer_ctx``.
 
     Calls into foreign / unknown functions are absent from this map —
     in those cases the call's format falls back to a type-based bound.
-    Recursive call graphs (direct or mutual) are out of scope for this
-    analysis; the caller is expected to rule them out with a separate
-    pre-check.
+    Recursive call graphs are rejected by :meth:`FormatInfer.analyze`.
     """
 
     func: FuncDef
@@ -1779,22 +1775,14 @@ class FormatAnalysis:
     """Underlying context-use analysis (maps operations to rounding scopes)."""
 
     array_size: ArraySizeAnalysis
-    """The structural array-size pre-analysis this instantiation used.
-
-    Exposed so a consumer already holding a :class:`FormatAnalysis` -- notably
-    :class:`~fpy2.transform.specialize.Specialize`, which keys specs on argument
-    sizes -- reads it instead of recomputing.
-    """
+    """The array-size analysis it was computed from."""
 
     partial_eval: PartialEvalAnalysis
-    """The partial evaluation this instantiation used, exposed for the same
-    reason as :attr:`array_size`: ``Specialize`` reads the values a call site
-    pins from it."""
+    """The partial evaluation it was computed from."""
 
     digit_bound: DigitBoundAnalysis | None
-    """The digit-bound inference this instantiation used, exposed so
-    ``Specialize`` can replay a call site's constraints onto the callee's
-    specialized copy; see :class:`DigitBoundParams`."""
+    """The digit-bound inference it was computed from; ``None`` without
+    ``use_digit_bounds``."""
 
     loop_iter_limit: int
     """The ``loop_iter_limit`` given to :meth:`FormatInfer.analyze`."""
@@ -2991,20 +2979,11 @@ class _FormatInferInstance(Visitor):
         )
 
     def _analyze_callee(self, e: Call) -> FormatAnalysis | None:
-        """Recursive sub-analysis on the callee at this site.
-
-        The callee's structural pre-analyses (def-use, types, context
-        scopes, array sizes) are memoized per :class:`FuncDef`.  Only
-        :class:`FormatInfer` re-runs per instantiation, with the call site's active
-        rounding context threaded through as ``outer_ctx`` so symbolic
-        scopes inside the callee resolve correctly and parameter
-        formats get pinned.
-
-        Recursion assumes no cycles in the call graph — enforced by
-        the :class:`CallGraph` acyclicity check at the public
-        :meth:`FormatInfer.analyze` entry.  Returns ``None`` when the
-        callee isn't a concrete :class:`Function` — the caller falls
-        back to a static type bound.
+        """Recursive sub-analysis on the callee at this site, with the call
+        site's active rounding context threaded through as ``outer_ctx`` so
+        symbolic scopes inside the callee resolve and parameter formats get
+        pinned.  ``None`` when the callee isn't a concrete :class:`Function`:
+        the caller falls back to a static type bound.
         """
         fn = e.fn
         if not isinstance(fn, Function):
@@ -3532,10 +3511,9 @@ class FormatInfer:
         Walks into every :class:`Call` whose ``fn`` is a known
         :class:`Function` and recurses to produce a graph of
         :class:`FormatAnalysis` mirroring the call graph
-        (:attr:`FormatAnalysis.by_call`).  Structural pre-analyses
-        (def-use, types, context scopes, array sizes) are memoized per
-        :class:`FuncDef`.  :class:`FormatInfer` itself re-runs per instantiation so each
-        callee sees the caller's active rounding context.
+        (:attr:`FormatAnalysis.by_call`), re-run per call site so each
+        callee sees the caller's active rounding context.  Memoized per
+        :class:`FuncDef` unless given *fn_fmt* or *use_digit_bounds*.
 
         The call graph must be acyclic; recursion (direct or mutual)
         is not handled by the per-call-site sub-analysis.  A
@@ -3596,12 +3574,7 @@ class FormatInfer:
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {type(func)}")
 
-        # Guard against recursion: the per-call-site sub-analysis in
-        # `_analyze_callee` would otherwise diverge on a cyclic call
-        # graph.  `CallGraph` raises on any cycle reachable from `func`.
-        # The recursive descents go through `_FormatInferInstance`
-        # directly, not this public entry, so the check runs exactly
-        # once per top-level analysis — before any instance is built.
+        # FPy forbids recursion; `_analyze_callee` would diverge on a cycle
         CallGraph.analyze(func)
 
         def compute() -> FormatAnalysis:

@@ -130,8 +130,7 @@ class TestFlags:
 
 
 def test_a_simplified_function_is_returned_as_is():
-    """No sub-pass changes anything, so each keeps its input and the result is
-    the same object -- whose analyses stay valid."""
+    """An already-simplified function comes back as the same object."""
 
     @fp.fpy(ctx=fp.FP64)
     def f(x: fp.Real) -> fp.Real:

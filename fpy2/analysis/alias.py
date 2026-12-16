@@ -911,8 +911,8 @@ class _Builder(DefaultVisitor):
                 raise RuntimeError(f'unreachable: {target}')
 
     def _summary(self, e: Call) -> 'EscapeAnalysis | None':
-        """The callee's summary; ``None`` for a foreign function or one that
-        does not type on its own, which means the conservative answer."""
+        """The callee's summary; ``None`` for a foreign callee or one that does
+        not type on its own."""
         if not isinstance(e.fn, Function):
             return None
         from .escape import Escape

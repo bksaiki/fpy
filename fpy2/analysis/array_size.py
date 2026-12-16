@@ -173,13 +173,7 @@ def is_size_eq(b1: ArraySizeBound, b2: ArraySizeBound) -> bool:
 
 @dataclass
 class ArraySizeAnalysis:
-    """
-    Result of array-size analysis for an FPy function.
-
-    Maps each variable definition site and expression to its inferred
-    :data:`ArraySizeBound`.  ``ret_size`` is the inferred bound of the
-    function's return value (if list-shaped).
-    """
+    """Result of array-size analysis for an FPy function."""
     by_expr: dict[Expr, ArraySizeBound]
     """the bound of each expression"""
     by_def: dict[Definition, ArraySizeBound]
@@ -889,7 +883,6 @@ class _ArraySizeInferInstance(DefaultVisitor):
         arg_sizes = tuple(
             _concrete_sizes(self._resolve(self.by_expr.get(arg))) for arg in e.args
         )
-        # the call graph is acyclic (`TypeInfer.check`), so this terminates
         return ArraySizeInfer.analyze(callee, arg_sizes=arg_sizes).ret_size
 
     def _refine_sizes(self, shape: ArraySizeBound, src: ArraySizeBound) -> ArraySizeBound:
