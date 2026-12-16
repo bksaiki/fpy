@@ -247,6 +247,98 @@ class TestMap:
             assert top(xv) == new_top(xv)
 
 
+def _pin(f):
+    return fp.strategies.monomorphize(f, fp.FP32)
+
+
+def _by_name(m):
+    return {f.name: f for f in m.functions()}
+
+
+class TestUpdate:
+    def test_a_leaf_rebuilds_its_callers_and_nothing_else(self):
+        leaf, mid, top = _funcs()
+
+        @fp.fpy
+        def other(x: fp.Real) -> fp.Real:
+            return x - 1
+
+        m = Module()
+        m.add(top)
+        m.add(other)
+        m2 = m.update(leaf, _pin)
+        old, new = _by_name(m), _by_name(m2)
+        assert new['other'] is old['other']
+        for name in ('leaf', 'mid', 'top'):
+            assert new[name] is not old[name], name
+        for caller in m2.functions():
+            for callee in _fpy_callees(caller):
+                assert callee is new[callee.name]
+
+    def test_only_the_target_is_transformed(self):
+        leaf, mid, top = _funcs()
+        m = Module()
+        m.add(top)
+        m2 = m.update(mid, _pin)
+        old, new = _by_name(m), _by_name(m2)
+        assert new['leaf'] is old['leaf']
+        assert new['mid'].ast.meta != old['mid'].ast.meta
+        assert new['top'].ast.meta == old['top'].ast.meta
+
+    def test_a_public_under_two_names_updates_both(self):
+        leaf, _, _ = _funcs()
+        m = Module()
+        m.add(leaf, name='a')
+        m.add(leaf, name='b')
+        m2 = m.update(leaf, _pin)
+        assert m2.get('a').func is m2.get('b').func is not leaf
+
+    def test_a_stale_handle_resolves_through_each_update(self):
+        leaf, mid, top = _funcs()
+        m = Module()
+        m.add(top)
+        m2 = m.update(leaf, _pin)
+        m3 = m2.update(top, _pin)
+        # `mid` was rebuilt once, then untouched
+        m4 = m3.update(mid, lambda f: f.with_ast(fp.transform.ConstFold.apply(f.ast)))
+        assert _by_name(m4)['mid'] is _by_name(m3)['mid']
+        m5 = m4.update(leaf, lambda f: f)
+        assert _by_name(m5)['leaf'] is _by_name(m2)['leaf']
+
+    def test_an_unknown_function_raises(self):
+        leaf, _, top = _funcs()
+        m = Module()
+        m.add(leaf)
+        with pytest.raises(ValueError):
+            m.update(top, _pin)
+
+    def test_inlining_drops_the_callee(self):
+        leaf, mid, top = _funcs()
+        m = Module()
+        m.add(mid)
+        m2 = m.update(mid, fp.strategies.inline)
+        assert m2.private() == []
+        with pytest.raises(ValueError):
+            m2.update(leaf, _pin)
+
+    def test_a_handle_from_before_specialization_raises(self):
+        leaf, mid, top = _funcs()
+        m = Module()
+        m.add(top, ctx=fp.FP64)
+        with pytest.raises(ValueError):
+            m.specialized().update(top, _pin)
+
+    def test_a_cursor_into_a_caller_still_forwards(self):
+        from fpy2.strategies import ExprCursor, FuncBody
+
+        leaf, mid, _ = _funcs()
+        m = Module()
+        m.add(mid)
+        site = ExprCursor(mid.ast, FuncBody().stmt(0).expr('expr').expr('args', 0))
+        m2 = m.update(leaf, _pin)
+        assert m2.get('mid').func.forward(site).resolve().fn is _by_name(m2)['leaf']
+
+
 def _fpc_funcs():
     """Constant-free functions (FPCore rejects bare unrounded constants)."""
     @fp.fpy

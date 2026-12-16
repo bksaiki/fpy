@@ -11,6 +11,7 @@ from .ast import Call, FuncDef
 from .ast.visitor import DefaultTransformVisitor
 from .function import Function
 from .number import Context
+from .transform.cursor import EditLog
 from .types import Type
 
 
@@ -219,6 +220,10 @@ class Module:
     _privates: list[Function]
     _privates_set: set[Function]
     _derived: _Derived | None  # memoized structural view; invalidated on `add`
+    _prev: 'Module | None'
+    """the module ``map`` or ``update`` built this one from"""
+    _repair: dict[Function, Function]
+    """each function of ``_prev`` to its version here"""
 
     def __init__(self, name: str | None = None) -> None:
         self.name = name
@@ -229,6 +234,8 @@ class Module:
         self._privates = []
         self._privates_set = set()
         self._derived = None
+        self._prev = None
+        self._repair = {}
 
     # ------------------------------------------------------------------
     # Registration
@@ -426,11 +433,53 @@ class Module:
         A function *fn* leaves structurally unchanged is kept as the same
         object, so its analyses stay valid.
         """
-        derived = self._derive()
+        return self._rebuild(fn, None)
+
+    def update(self, func: Function, fn: Callable[[Function], Function]) -> 'Module':
+        """Apply *fn* to *func* alone, returning a **new** module.
+
+        *func* may be a version of a function from before earlier ``map`` and
+        ``update`` calls; it resolves through them.  Callers are rebuilt to call
+        the new version, keeping their cursors; every other function keeps its
+        identity.  A callee *fn* inlines away drops out of the privates.
+
+        Raises ``ValueError`` if *func* resolves to no function of the module.
+        """
+        return self._rebuild(fn, self._resolve(func))
+
+    def _has(self, func: Function) -> bool:
+        return func in self._publics_set or func in self._privates_set
+
+    def _resolve(self, func: Function) -> Function:
+        """*func*'s version in this module, through each recorded repair."""
+        chain: list[Module] = []
+        m: Module | None = self
+        while m is not None and not m._has(func):
+            chain.append(m)
+            m = m._prev
+        if m is None:
+            raise ValueError(f'{func.name!r} is not a function of this module')
+        for later in reversed(chain):
+            if func not in later._repair:
+                raise ValueError(f'{func.name!r} was removed from this module')
+            func = later._repair[func]
+        if not self._has(func):
+            raise ValueError(f'{func.name!r} was removed from this module')
+        return func
+
+    def _rebuild(self, fn: Callable[[Function], Function], only: Function | None) -> 'Module':
+        """Apply *fn* to *only*, or to every function if ``None``."""
         old_to_new: dict[Function, Function] = {}
-        for old in derived.order:  # leaves-first: callees before callers
+        for old in self._derive().order:  # leaves-first: callees before callers
             ast = _RebindCalls(old_to_new).apply(old.ast)
-            arg = old if ast is old.ast else old.with_ast(ast)
+            if ast is old.ast:
+                arg = old
+            else:
+                # rebinding `Call.fn` moves nothing, so cursors forward
+                arg = old.with_edits(EditLog(old.ast, ast, exprs_preserved=True))
+            if only is not None and old is not only:
+                old_to_new[old] = arg
+                continue
             new = fn(arg)
             if not isinstance(new, Function):
                 raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
@@ -444,4 +493,6 @@ class Module:
                 ctx=entry.ctx,
                 arg_types=entry.arg_types,
             )
+        result._prev = self
+        result._repair = old_to_new
         return result

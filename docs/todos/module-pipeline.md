@@ -324,6 +324,15 @@ still forwards after its callee is updated.
 .venv/bin/python -m pytest -n 8 -q tests/unit/test_module.py
 ```
 
+**Done.**  `map` and `update` share `Module._rebuild`; the module it returns
+keeps `_prev` and `_repair`.  `_resolve` walks back to the nearest module
+holding the handle, then forward through each repair; a handle no module in
+the chain holds, or one whose function drops out on the way, raises
+`ValueError`.  `Specialize` needed no change: it builds its result from a
+fresh `Module`, so the chain ends there.  `map` also rebuilds callers with
+`with_edits` now, so its cursors forward too.  The corpus compiles
+byte-identically (237 functions).
+
 ### Phase 5 - Results record their inputs
 
 Every analysis result stores its `func`, its parameters, and the child results
