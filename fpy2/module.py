@@ -18,23 +18,33 @@ class _RebindCalls(DefaultTransformVisitor):
     """Rewrites a function body's ``Call.fn`` references according to an
     ``old Function -> new Function`` map.  Used by :meth:`Module.map` to point
     callers at their transformed callees; non-``Function`` call targets
-    (primitives, builtins, ...) are left unchanged."""
+    (primitives, builtins, ...) are left unchanged.  Returns its input when no
+    target changes."""
 
     _mapping: dict[Function, Function]
+    _changed: bool
 
     def __init__(self, mapping: dict[Function, Function]) -> None:
         self._mapping = mapping
+        self._changed = False
 
     def _visit_call(self, e: Call, ctx: Any) -> Call:
         args = [self._visit_expr(arg, ctx) for arg in e.args]
         kwargs = [(k, self._visit_expr(v, ctx)) for k, v in e.kwargs]
         fn = e.fn
-        if isinstance(fn, Function) and fn in self._mapping:
+        if isinstance(fn, Function) and self._mapping.get(fn, fn) is not fn:
             fn = self._mapping[fn]
+            self._changed = True
         return Call(e.func, fn, args, kwargs, e.loc)
 
     def apply(self, func: FuncDef) -> FuncDef:
-        return self._visit_function(func, None)
+        out = self._visit_function(func, None)
+        return out if self._changed else func
+
+
+def _same(a: FuncDef, b: FuncDef) -> bool:
+    """Whether two programs are structurally equal, metadata included."""
+    return a.is_equiv(b) and a.meta == b.meta
 
 
 def _wrappers(root: Function, cg: CallGraphAnalysis) -> dict[FuncDef, Function]:
@@ -413,14 +423,18 @@ class Module:
         monomorphization specs; the privates are re-discovered by each ``add``.
 
         A ``FuncDef`` transform lifts as ``lambda f: f.with_ast(T.apply(f.ast))``.
+        A function *fn* leaves structurally unchanged is kept as the same
+        object, so its analyses stay valid.
         """
         derived = self._derive()
         old_to_new: dict[Function, Function] = {}
         for old in derived.order:  # leaves-first: callees before callers
-            new = fn(old.with_ast(_RebindCalls(old_to_new).apply(old.ast)))
+            ast = _RebindCalls(old_to_new).apply(old.ast)
+            arg = old if ast is old.ast else old.with_ast(ast)
+            new = fn(arg)
             if not isinstance(new, Function):
                 raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
-            old_to_new[old] = new
+            old_to_new[old] = arg if _same(new.ast, arg.ast) else new
 
         result = Module(self.name)
         for entry in self._entries:

@@ -285,6 +285,24 @@ function returns the same object.
 .venv/bin/python -m pytest -n 8 -q tests/unit/test_module.py tests/unit/strategies/test_simplify.py tests/unit/transform
 ```
 
+**Done.**  `map` keeps a function `fn` leaves equal as the same object, and
+`_RebindCalls` returns its input when no call target changes.  The identity
+test caught one bug: a kept callee maps to itself in the repair mapping, and
+counting that as a retarget rebuilt every caller; a retarget now means a
+different target.  `test_returns_new_module_original_unchanged` now maps with
+a real change, and `test_rewires_calls_to_transformed_callees` became
+`test_a_changed_leaf_rebuilds_exactly_its_callers`, with an unrelated public
+that keeps its identity.
+
+The C++ corpus compiles byte-identically before and after (237 functions).
+Repeats on the same `FuncDef` rose from 10% to 14% of compile time; repeats on
+an equal one stayed at 27%.  So about 13 points of repeated analysis still run
+on new-but-equal `FuncDef`s, rebuilt inside passes that report no status
+(`StatementForm`'s sub-passes among them); Phase 6's memo reaches only the
+same-object share.  No compile-time cost: best of three over the corpus,
+14.9 s before, 15.0 s after.  (Absolute times differ from the Context table's
+8.7 s, measured on an earlier tree; compare shares.)
+
 ### Phase 4 - `update`
 
 `Module.update` as designed, callers rebuilt under an edit log; `map` and

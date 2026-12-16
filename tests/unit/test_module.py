@@ -170,11 +170,18 @@ class TestMap:
         m = Module()
         m.add(top)
         before = m.public() + m.private()
-        m2 = m.map(lambda f: f)
+        m2 = m.map(lambda f: fp.strategies.monomorphize(f, fp.FP32))
         assert m2 is not m
         # original module's functions are untouched (same objects)
         assert m.public() + m.private() == before
         assert all(a is not b for a, b in zip(before, m2.functions()))
+
+    def test_an_identity_map_keeps_every_function(self):
+        leaf, mid, top = _funcs()
+        m = Module()
+        m.add(top)
+        m2 = m.map(lambda f: f.with_ast(fp.transform.ConstFold.apply(f.ast)))
+        assert all(a is b for a, b in zip(m.functions(), m2.functions()))
 
     def test_preserves_public_entries(self):
         leaf, mid, top = _funcs()
@@ -196,17 +203,27 @@ class TestMap:
         through = m.map(T).get('leaf').func.ast
         assert through.is_equiv(direct)
 
-    def test_rewires_calls_to_transformed_callees(self):
+    def test_a_changed_leaf_rebuilds_exactly_its_callers(self):
         leaf, mid, top = _funcs()
+
+        @fp.fpy
+        def other(x: fp.Real) -> fp.Real:
+            return x - 1
+
         m = Module()
         m.add(top)
-        m2 = m.map(lambda f: f)
-        new_ids = {id(f) for f in m2.functions()}
-        old_ids = {id(f) for f in m.functions()}
+        m.add(other)
+        pin = lambda f: fp.strategies.monomorphize(f, fp.FP32) if f.name == 'leaf' else f
+        m2 = m.map(pin)
+        old = {f.name: f for f in m.functions()}
+        new = {f.name: f for f in m2.functions()}
+        assert new['other'] is old['other']
+        for name in ('leaf', 'mid', 'top'):
+            assert new[name] is not old[name], name
+        # every caller points at the rebuilt callee, not the stale original
         for caller in m2.functions():
             for callee in _fpy_callees(caller):
-                assert id(callee) in new_ids        # points at a transformed func
-                assert id(callee) not in old_ids    # not the stale original
+                assert callee is new[callee.name]
 
     def test_preserves_semantics(self):
         leaf, mid, top = _funcs()
