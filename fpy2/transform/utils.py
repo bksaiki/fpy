@@ -291,23 +291,17 @@ class RoundingScopes:
     func: FuncDef
     def_use: DefineUseAnalysis
     ctx_use: ContextUseAnalysis
-    _format_info: FormatAnalysis | None
 
     def __init__(self, func: FuncDef) -> None:
         self.func = func
         self.def_use = DefineUse.analyze(func)
         self.ctx_use = ContextUse.analyze(func)
-        self._format_info = None
 
     @property
     def format_info(self) -> FormatAnalysis:
         """Format inference, run on first use: the rounding rewrites need the
         context scopes alone and must not pay for this."""
-        if self._format_info is None:
-            self._format_info = FormatInfer.analyze(
-                self.func,
-            )
-        return self._format_info
+        return FormatInfer.analyze(self.func)
 
     def scope_ctx_expr(self, e: Expr) -> Expr | None:
         """The context expression of the `with` introducing *e*'s scope.

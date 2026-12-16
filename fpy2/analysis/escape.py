@@ -25,12 +25,13 @@ class EscapeAnalysis:
     """the parameters it may store into"""
     func: FuncDef
     """the function summarized"""
-    summaries: dict[FuncDef, 'EscapeAnalysis']
-    """the callees' summaries it read, a memo it filled"""
-    def_use: DefineUseAnalysis
-    """the def-use analysis it was computed from"""
     alias: AliasAnalysis
     """the alias analysis it was computed from"""
+
+    @property
+    def def_use(self) -> DefineUseAnalysis:
+        """the def-use analysis it was computed from"""
+        return self.alias.def_use
 
     def retains(self, index: int) -> bool:
         return index in self.retained
@@ -43,25 +44,13 @@ class Escape:
     """Escape summaries for FPy programs."""
 
     @staticmethod
-    def analyze(
-        func: FuncDef,
-        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
-        *,
-        alias: AliasAnalysis | None = None,
-    ) -> EscapeAnalysis:
-        """*func*'s :class:`EscapeAnalysis`.
-
-        Args:
-            func: the function to summarize.
-            summaries: summaries of its callees, a memo; see
-                :meth:`Alias.analyze`.
-            alias: reuse an existing alias analysis.
-        """
+    def analyze(func: FuncDef) -> EscapeAnalysis:
+        """*func*'s :class:`EscapeAnalysis`.  A foreign callee, or one that does
+        not type on its own, is assumed to retain everything."""
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
         def compute() -> EscapeAnalysis:
-            memo = {} if summaries is None else summaries
-            aa = Alias.analyze(func, summaries=memo) if alias is None else alias
+            aa = Alias.analyze(func)
             params = aa.param_regions()
             return EscapeAnalysis(
                 frozenset(
@@ -69,11 +58,10 @@ class Escape:
                     if any(_retains(aa, r, func.args[i]) for r in aa.within(region))
                 ),
                 frozenset(i for i, region in params.items() if aa.may_write(region)),
-                func, memo, aa.def_use, aa,
+                func, aa,
             )
 
-        linked = frozenset() if alias is None else alias.linked
-        return memoized(func, EscapeAnalysis, linked, compute)
+        return memoized(func, EscapeAnalysis, (), compute)
 
 
 def _retains(alias: AliasAnalysis, region: Region, arg: Argument) -> bool:

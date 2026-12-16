@@ -229,9 +229,9 @@ def compiler_view(
     out = Specialize.apply(
         mod, size_key=True, bound_params=params, use_digit_bounds=digit_bounds)
     # a design parameter can make a branch dead, e.g. `if P == 4` at P = 2
-    out = out.map(lambda _m, fd: DeadCodeEliminate.apply(ConstFold.apply(fd)))
+    out = out.map(lambda f: f.with_ast(DeadCodeEliminate.apply(ConstFold.apply(f.ast))))
     if anf:
-        out = out.map(lambda _m, fd: ANF.apply(Hoistable.apply(fd)))
+        out = out.map(lambda f: f.with_ast(ANF.apply(Hoistable.apply(f.ast))))
     analyses = {
         f.ast: FormatInfer.analyze(
             f.ast, use_digit_bounds=digit_bounds, digit_bound_params=params.get(f.name),

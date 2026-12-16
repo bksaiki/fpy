@@ -71,13 +71,11 @@ def test_child_analyses_are_recorded():
     assert alias.func is ast
     assert (alias.def_use, alias.type_info) == (def_use, types)
 
-    summaries: dict = {}
-    escape = Escape.analyze(ast, summaries, alias=alias)
+    escape = Escape.analyze(ast)
     assert escape.func is ast
-    assert escape.summaries is summaries
     assert (escape.def_use, escape.alias) == (def_use, alias)
 
-    classes = ValueClassInfer.analyze(ast, alias=alias)
+    classes = ValueClassInfer.analyze(ast)
     assert classes.func is ast
     assert (classes.type_info, classes.ctx_use, classes.alias) == (types, ctx_use, alias)
 
@@ -85,7 +83,7 @@ def test_child_analyses_are_recorded():
     assert sizes.func is ast
     assert (sizes.partial_eval, sizes.type_info, sizes.def_use) == (pe, types, def_use)
 
-    fmt = FormatInfer.analyze(ast, array_size=sizes)
+    fmt = FormatInfer.analyze(ast)
     assert fmt.func is ast
     assert (fmt.type_info, fmt.ctx_use, fmt.array_size) == (types, ctx_use, sizes)
 
@@ -97,9 +95,7 @@ def test_child_analyses_are_recorded():
 def test_settings_are_recorded():
     ast = _fresh()
     linked = frozenset({(0, 0)})
-    summaries: dict = {}
-    alias = Alias.analyze(ast, summaries=summaries, linked=linked)
-    assert alias.summaries is summaries
+    alias = Alias.analyze(ast, linked=linked)
     assert alias.linked == linked
 
     arg_sizes = (ListSize(None, 4),)

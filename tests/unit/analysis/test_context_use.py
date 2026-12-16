@@ -329,20 +329,6 @@ class TestContextUse:
         assert all(s.ctx is not fp.REAL for s in result.scopes)
 
     # ------------------------------------------------------------------
-    # Accepting a pre-computed def_use
-
-    def test_precomputed_def_use(self):
-        """Passing an explicit DefineUseAnalysis should give the same result."""
-        @fp.fpy
-        def f(x):
-            return x + 1.0
-
-        result = fp.analysis.ContextUse.analyze(f.ast)
-
-        assert len(result.scopes) == 1
-        assert isinstance(result.scopes[0].ctx, fp.utils.NamedId)
-
-    # ------------------------------------------------------------------
     # Error handling
 
     def test_invalid_input(self):

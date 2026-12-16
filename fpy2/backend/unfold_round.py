@@ -18,8 +18,6 @@ from enum import Enum, auto
 from ..analysis import (
     ContextUse,
     ContextUseAnalysis,
-    DefineUse,
-    DefineUseAnalysis,
     FormatInfer,
     PartialContext,
 )
@@ -144,24 +142,18 @@ class _Scopes:
     them, so a format may be missing, and its operation is then no site."""
 
     func: FuncDef
-    def_use: DefineUseAnalysis
     ctx_use: ContextUseAnalysis
     wide: bool
-    _formats: dict[Expr, FormatBound] | None
 
     def __init__(self, func: FuncDef, wide: bool) -> None:
         self.func = func
-        self.def_use = DefineUse.analyze(func)
         self.ctx_use = ContextUse.analyze(func)
         self.wide = wide
-        self._formats = None
 
     def formats(self, e: Expr) -> list[FormatBound]:
         """The inferred formats of *e*'s operands."""
-        if self._formats is None:
-            self._formats = FormatInfer.analyze(
-                self.func).by_expr
-        return [self._formats.get(a) for a in operands(e)]
+        formats = FormatInfer.analyze(self.func).by_expr
+        return [formats.get(a) for a in operands(e)]
 
     def __call__(self, e: Expr) -> Context | None:
         """*e*'s active context, or `None` where the scope stays symbolic."""

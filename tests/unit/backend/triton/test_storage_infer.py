@@ -10,8 +10,6 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import (
-    Alias,
-    ArraySizeInfer,
     FormatInfer,
     ValueClassInfer,
 )
@@ -50,14 +48,8 @@ def _storage(
     spec = Specialize.apply(m, size_key=True)
     ast = list(spec.call_graph().order)[-1].ast
 
-    array_size = ArraySizeInfer.analyze(ast)
-    fmt = FormatInfer.analyze(
-        ast, array_size=array_size,
-    )
-    alias = Alias.analyze(ast)
-    cls = ValueClassInfer.analyze(
-        ast, alias=alias,
-    )
+    fmt = FormatInfer.analyze(ast)
+    cls = ValueClassInfer.analyze(ast)
     du = fmt.type_info.def_use
     chosen = StorageInfer.infer(
         du, fmt.by_def, fmt.by_expr, TritonStorageDomain(),

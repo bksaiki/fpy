@@ -45,10 +45,11 @@ from ...number.context.context import SizedContext
 from ...number.context.mp_fixed import MPFixedContext
 from ...number.context.real import RealContext
 from ...types import ListType, RealType
-from ..alias import Alias, Region
+from ..alias import Region
 from ..array_size import ArraySizeAnalysis, ArraySizeBound, ListSize, concrete_size
 from ..context_use import ContextScope, ContextUseAnalysis, PartialContext
-from ..define_use import DefineUse, DefineUseAnalysis
+from ..define_use import DefineUseAnalysis
+from ..escape import Escape
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis
 from ..value_class import ValueClass, ValueClassAnalysis, ValueClassInfer
@@ -465,12 +466,6 @@ def _exprs(node: Stmt | Expr) -> Iterator[Expr]:
     for _, _, e in subexprs(node):
         yield e
         yield from _exprs(e)
-
-
-def _written_params(fn: FuncDef) -> frozenset[int]:
-    """The parameters whose lists *fn* may store into."""
-    alias = Alias.analyze(fn)
-    return frozenset(i for i, r in alias.param_regions().items() if alias.may_write(r))
 
 
 def _is_empty_alloc(d: Definition) -> bool:
@@ -2360,12 +2355,9 @@ class _DigitBoundInferInstance(DefaultVisitor):
                     pass
         out |= self._not_index_functions(placed)
         calls = (e for stmt in placed for e in _exprs(stmt) if isinstance(e, Call))
-        writes: dict[FuncDef, frozenset[int]] = {}
         for e in calls:
             if isinstance(e.fn, Function):
-                if e.fn.ast not in writes:
-                    writes[e.fn.ast] = _written_params(e.fn.ast)
-                for i in writes[e.fn.ast]:
+                for i in Escape.analyze(e.fn.ast).written:
                     self._written_args.append(e.args[i])
                     r = alias.region_of_expr(e.args[i])
                     while r is not None:

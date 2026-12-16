@@ -36,7 +36,7 @@ from .define_use import (
     PhiDef,
 )
 from .memo import memoized
-from .reachability import Reachability, ReachabilityAnalysis
+from .reachability import Reachability
 from .type_infer import TypeAnalysis, TypeInfer
 
 __all__ = [
@@ -493,16 +493,6 @@ class ValueClassAnalysis:
 #####################################################################
 # Analysis
 
-class _CalleeCache:
-    """Shared by an analysis and every callee analysis under it, so a callee
-    reached on several paths with the same argument classes is analyzed once."""
-
-    ret: dict[tuple[FuncDef, tuple[ValueClass | None, ...]], ValueClass]
-
-    def __init__(self) -> None:
-        self.ret = {}
-
-
 class _ValueClassInstance(DefaultVisitor):
     """Single-use instance of value-class analysis."""
 
@@ -547,8 +537,6 @@ class _ValueClassInstance(DefaultVisitor):
     :attr:`_touched` stamp at the exit.  Absent means the loop's accumulator
     says nothing; see :meth:`_implied_universal`."""
 
-    _sizes_cache: ArraySizeAnalysis | None
-    _reach_cache: ReachabilityAnalysis | None
     _fills_cache: dict[Region, list[tuple[IndexedAssign, ForStmt | None]]] | None
 
     _scan_clocks: dict[ForStmt, tuple[int, int]]
@@ -582,24 +570,22 @@ class _ValueClassInstance(DefaultVisitor):
     _arg_classes: Sequence[ValueClass | None] | None
     """Each argument's class at a call site; `None` for an entry."""
 
-    _cache: _CalleeCache
+    _callee_ret: dict[tuple[FuncDef, tuple[ValueClass | None, ...]], ValueClass]
+    """What each callee returns under some argument classes; shared with every
+    callee analysis under this one."""
 
     def __init__(
         self,
         func: FuncDef,
-        type_info: TypeAnalysis,
-        ctx_use: ContextUseAnalysis,
-        alias: AliasAnalysis,
         arg_classes: Sequence[ValueClass | None] | None = None,
-        cache: _CalleeCache | None = None,
-        reach: ReachabilityAnalysis | None = None,
+        callee_ret: dict[tuple[FuncDef, tuple[ValueClass | None, ...]], ValueClass] | None = None,
     ) -> None:
         self.func = func
-        self.type_info = type_info
-        self.ctx_use = ctx_use
-        self.alias = alias
+        self.type_info = TypeInfer.check(func)
+        self.ctx_use = ContextUse.analyze(func)
+        self.alias = Alias.analyze(func)
         self._arg_classes = arg_classes
-        self._cache = _CalleeCache() if cache is None else cache
+        self._callee_ret = {} if callee_ret is None else callee_ret
         self._elt = {}
         self._stored = {}
         self._clock = 0
@@ -607,8 +593,6 @@ class _ValueClassInstance(DefaultVisitor):
         self._stored_at = {}
         self._scanned = {}
         self._scan_clocks = {}
-        self._sizes_cache = None
-        self._reach_cache = reach
         self._fills_cache = None
         self.by_def = {}
         self.by_expr = {}
@@ -627,9 +611,7 @@ class _ValueClassInstance(DefaultVisitor):
     def sizes(self) -> ArraySizeAnalysis:
         """Array sizes, computed on first use.  Only :meth:`_implied_mask` wants
         them, and only a program that guards on a mask reaches it."""
-        if self._sizes_cache is None:
-            self._sizes_cache = ArraySizeInfer.analyze(self.func)
-        return self._sizes_cache
+        return ArraySizeInfer.analyze(self.func)
 
     def _by_elt(self) -> dict[Definition, ValueClass]:
         """:attr:`ValueClassAnalysis.by_elt`, per definition rather than per
@@ -1576,19 +1558,16 @@ class _ValueClassInstance(DefaultVisitor):
         callee = e.fn.ast
         arg_classes = tuple(self.by_expr.get(arg) for arg in e.args)
         key = (callee, arg_classes)
-        if key not in self._cache.ret:
+        if key not in self._callee_ret:
             # the call graph is acyclic (`TypeInfer.check`), so this terminates
             reach = Reachability.analyze(callee)
-            info = _ValueClassInstance(
-                callee, TypeInfer.check(callee), ContextUse.analyze(callee),
-                Alias.analyze(callee), arg_classes, self._cache, reach,
-            ).analyze()
+            info = _ValueClassInstance(callee, arg_classes, self._callee_ret).analyze()
             ret = _BOT
             for stmt in reach.ret_stmts:
                 if reach.has_entry.get(stmt, True):
                     ret |= info.classify(stmt.expr)
-            self._cache.ret[key] = ret
-        return self._cache.ret[key]
+            self._callee_ret[key] = ret
+        return self._callee_ret[key]
 
     def _may_share_a_list(self, args: Sequence[Expr]) -> bool:
         """Whether two of *args* may hold the same list.  The callee's analysis
@@ -1735,9 +1714,7 @@ class _ValueClassInstance(DefaultVisitor):
         return None
 
     def _falls_through(self, block: StmtBlock) -> bool:
-        if self._reach_cache is None:
-            self._reach_cache = Reachability.analyze(self.func)
-        return self._reach_cache.falls_through(block)
+        return Reachability.analyze(self.func).falls_through(block)
 
     def _visit_if1(self, stmt: If1Stmt, ctx: None) -> None:
         self._visit_expr(stmt.cond, ctx)
@@ -1893,22 +1870,8 @@ class ValueClassInfer:
     """
 
     @staticmethod
-    def analyze(
-        func: FuncDef,
-        *,
-        alias: AliasAnalysis | None = None,
-    ) -> ValueClassAnalysis:
-        """
-        Runs value-class analysis on a function.
-
-        *alias* is computed here when absent: without it a list fact would
-        have to be dropped silently.
-        """
+    def analyze(func: FuncDef) -> ValueClassAnalysis:
+        """Runs value-class analysis on a function."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected \'FuncDef\', got {type(func)} for {func}')
-        def compute() -> ValueClassAnalysis:
-            aa = Alias.analyze(func) if alias is None else alias
-            return _ValueClassInstance(func, TypeInfer.check(func), ContextUse.analyze(func), aa).analyze()
-
-        linked = frozenset() if alias is None else alias.linked
-        return memoized(func, ValueClassAnalysis, linked, compute)
+        return memoized(func, ValueClassAnalysis, (), lambda: _ValueClassInstance(func).analyze())

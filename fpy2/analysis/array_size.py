@@ -236,24 +236,8 @@ def static_trip_count(iterable: Expr, sizes: ArraySizeAnalysis) -> int | None:
 #####################################################################
 # Internal analysis visitor
 
-type _CalleeSignature = tuple[FuncDef, tuple[ArraySizeBound, ...]]
-
 type _Affine = tuple[Expr | None, int, int]
 """``(base, scale, offset)``, standing for ``base * scale + offset``."""
-
-
-class _CalleeCache:
-    """Shared by an analysis and every callee analysis under it.
-
-    The key is run-independent -- a signature holds only concrete sizes -- so
-    sharing keeps a diamond-shaped call graph from re-analyzing a callee on
-    every path to it.
-    """
-
-    ret: dict[_CalleeSignature, ArraySizeBound]
-
-    def __init__(self) -> None:
-        self.ret = {}
 
 
 class _ArraySizeInferInstance(DefaultVisitor):
@@ -273,21 +257,16 @@ class _ArraySizeInferInstance(DefaultVisitor):
     _cond_depth: int
     _seed_from_asserts: bool
     _arg_sizes: tuple[ArraySizeBound, ...] | None
-    _cache: _CalleeCache
-    _ctx_use_cache: ContextUseAnalysis | None
 
     def __init__(
         self,
         func: FuncDef,
-        partial_eval: PartialEvalAnalysis,
-        type_info: TypeAnalysis,
-        arg_sizes: tuple[ArraySizeBound, ...] | None = None,
-        cache: _CalleeCache | None = None,
-        seed_from_asserts: bool = True,
+        arg_sizes: tuple[ArraySizeBound, ...] | None,
+        seed_from_asserts: bool,
     ) -> None:
         self.func = func
-        self.partial_eval = partial_eval
-        self.type_info = type_info
+        self.partial_eval = PartialEval.apply(func)
+        self.type_info = TypeInfer.check(func)
         self._seed_from_asserts = seed_from_asserts
         self._arg_sizes = arg_sizes
         self.by_expr = {}
@@ -302,8 +281,6 @@ class _ArraySizeInferInstance(DefaultVisitor):
         # Nesting depth in conditionally-executed regions (if / loop
         # bodies); only depth-0 asserts hold on every execution.
         self._cond_depth = 0
-        self._cache = _CalleeCache() if cache is None else cache
-        self._ctx_use_cache = None
 
     @contextmanager
     def _branch(self) -> Iterator[None]:
@@ -348,12 +325,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
 
     @property
     def _ctx_use(self) -> ContextUseAnalysis:
-        # Lazy: only symbolic-offset slices need it.  Reuses partial_eval.
-        if self._ctx_use_cache is None:
-            self._ctx_use_cache = ContextUse.analyze(
-                self.func
-            )
-        return self._ctx_use_cache
+        # lazy: only symbolic-offset slices need it
+        return ContextUse.analyze(self.func)
 
     def analyze(self) -> ArraySizeAnalysis:
         self._visit_function(self.func, None)
@@ -916,14 +889,8 @@ class _ArraySizeInferInstance(DefaultVisitor):
         arg_sizes = tuple(
             _concrete_sizes(self._resolve(self.by_expr.get(arg))) for arg in e.args
         )
-        key = (callee, arg_sizes)
-        if key not in self._cache.ret:
-            # The call graph is acyclic (enforced by ``TypeInfer.check``,
-            # which has already run), so this recursion terminates.
-            self._cache.ret[key] = _ArraySizeInferInstance(
-                callee, PartialEval.apply(callee), TypeInfer.check(callee), arg_sizes, self._cache,
-            ).analyze().ret_size
-        return self._cache.ret[key]
+        # the call graph is acyclic (`TypeInfer.check`), so this terminates
+        return ArraySizeInfer.analyze(callee, arg_sizes=arg_sizes).ret_size
 
     def _refine_sizes(self, shape: ArraySizeBound, src: ArraySizeBound) -> ArraySizeBound:
         """Overlay concrete sizes from *src* onto the structural *shape*.
@@ -1154,9 +1121,6 @@ class ArraySizeInfer:
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
 
         def compute() -> ArraySizeAnalysis:
-            return _ArraySizeInferInstance(
-                func, PartialEval.apply(func), TypeInfer.check(func), arg_sizes,
-                seed_from_asserts=seed_from_asserts,
-            ).analyze()
+            return _ArraySizeInferInstance(func, arg_sizes, seed_from_asserts).analyze()
 
         return memoized(func, ArraySizeAnalysis, (arg_sizes, seed_from_asserts), compute)

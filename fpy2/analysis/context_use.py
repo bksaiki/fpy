@@ -8,7 +8,6 @@ from ..fpc_context import FPCoreContext
 from ..number import REAL, Context
 from ..types import ContextParam
 from ..utils import Gensym, NamedId, default_repr
-from .define_use import DefineUseAnalysis
 from .memo import memoized
 from .partial_eval import PartialEval, PartialEvalAnalysis
 

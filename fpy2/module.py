@@ -230,7 +230,7 @@ class Module:
     _prev: 'Module | None'
     """the module ``map`` or ``update`` built this one from"""
     _repair: dict[Function, Function]
-    """each function of ``_prev`` to its version here"""
+    """each function of ``_prev`` still here to its version here"""
 
     def __init__(self, name: str | None = None) -> None:
         self.name = name
@@ -470,8 +470,6 @@ class Module:
             if func not in later._repair:
                 raise ValueError(f'{func.name!r} was removed from this module')
             func = later._repair[func]
-        if not self._has(func):
-            raise ValueError(f'{func.name!r} was removed from this module')
         return func
 
     def _rebuild(self, fn: Callable[[Function], Function], only: Function | None) -> 'Module':
@@ -490,7 +488,8 @@ class Module:
             new = fn(arg)
             if not isinstance(new, Function):
                 raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
-            old_to_new[old] = arg if _same(new.ast, arg.ast) else new
+            keep = _same(new.ast, arg.ast) and new.runtime is arg.runtime
+            old_to_new[old] = arg if keep else new
 
         result = Module(self.name)
         for entry in self._entries:
@@ -501,5 +500,5 @@ class Module:
                 arg_types=entry.arg_types,
             )
         result._prev = self
-        result._repair = old_to_new
+        result._repair = {o: n for o, n in old_to_new.items() if result._has(n)}
         return result

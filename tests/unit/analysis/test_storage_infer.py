@@ -10,7 +10,6 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import (
-    ArraySizeInfer,
     DefineUse,
     StorageInfer,
     StorageSelectionError,
@@ -50,8 +49,7 @@ class _NoIntegers:
 
 def _analyze(func, domain):
     ast = func.ast
-    sz = ArraySizeInfer.analyze(ast)
-    fmt = FormatInfer.analyze(ast, array_size=sz)
+    fmt = FormatInfer.analyze(ast)
     return fmt, StorageInfer.infer(
         fmt.type_info.def_use, fmt.by_def, fmt.by_expr, domain,
     )

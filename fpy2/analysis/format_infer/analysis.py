@@ -6,7 +6,7 @@ values) for each expression and variable definition in an FPy program.
 
 Analysis pipeline
 -----------------
-1. **Pre-analyses** (:class:`PreAnalyses`) — structural analyses, among them
+1. **Pre-analyses** — structural analyses, among them
    type checking (:class:`TypeInfer`), which establishes basic types for every
    expression and variable (``bool``, ``real``, ``list``, ``tuple``, …), and
    context-use analysis (:class:`ContextUse`), which maps every
@@ -193,7 +193,7 @@ from ..array_size import (
     concrete_size,
     list_depth,
 )
-from ..call_graph import CallGraph, CallGraphError
+from ..call_graph import CallGraph
 from ..context_use import (
     ContextScope,
     ContextUse,
@@ -201,7 +201,7 @@ from ..context_use import (
     ContextUseSite,
     PartialContext,
 )
-from ..define_use import DefineUse, DefineUseAnalysis
+from ..define_use import DefineUseAnalysis
 from ..digit_bound import (
     DigitBoundAnalysis,
     DigitBoundInfer,
@@ -1698,40 +1698,6 @@ def _format_of_scope(scope: ContextScope) -> Format:
 
 
 #####################################################################
-# Pre-analysis cache: structural analyses, shared across instantiations.
-
-
-@dataclass(frozen=True)
-class PreAnalyses:
-    """Bundle of the structural pre-analyses a :class:`FormatAnalysis`
-    depends on.  Identical for every instantiation of the same
-    :class:`FuncDef`."""
-    def_use: DefineUseAnalysis
-    type_info: TypeAnalysis
-    ctx_use: ContextUseAnalysis
-    array_size: ArraySizeAnalysis
-    alias: AliasAnalysis
-    partial_eval: PartialEvalAnalysis
-
-
-def _pre_analyses(
-    func: FuncDef,
-    *,
-    array_size: ArraySizeAnalysis | None = None,
-    linked: frozenset[tuple[int, int]] = frozenset(),
-) -> PreAnalyses:
-    """*func*'s pre-analyses; *linked* as in :meth:`Alias.analyze`."""
-    return PreAnalyses(
-        DefineUse.analyze(func),
-        TypeInfer.check(func),
-        ContextUse.analyze(func),
-        ArraySizeInfer.analyze(func) if array_size is None else array_size,
-        Alias.analyze(func, linked=linked),
-        PartialEval.apply(func),
-    )
-
-
-#####################################################################
 # Analysis result
 
 @dataclass
@@ -1915,7 +1881,6 @@ class _FormatInferInstance(Visitor):
     array_size: ArraySizeAnalysis
     partial_eval: PartialEvalAnalysis
     alias: AliasAnalysis
-    pre: PreAnalyses
 
     by_def: dict[Definition, FormatBound]
     by_expr: dict[Expr, FormatBound]
@@ -1940,7 +1905,7 @@ class _FormatInferInstance(Visitor):
     def __init__(
         self,
         func: FuncDef,
-        pre: PreAnalyses,
+        linked: frozenset[tuple[int, int]],
         fn_fmt: FunctionFormat | None,
         loop_iter_limit: int,
         range_set_threshold: int,
@@ -1949,10 +1914,11 @@ class _FormatInferInstance(Visitor):
         ceiling: FormatAnalysis | None = None,
     ) -> None:
         self.func = func
-        self.type_info = pre.type_info
-        self.ctx_use = pre.ctx_use
-        self.array_size = pre.array_size
-        self.alias = pre.alias
+        self.type_info = TypeInfer.check(func)
+        self.ctx_use = ContextUse.analyze(func)
+        self.array_size = ArraySizeInfer.analyze(func)
+        self.partial_eval = PartialEval.apply(func)
+        self.alias = Alias.analyze(func, linked=linked)
         self.by_def = {}
         # Per-definition description to meet with on every *read*, from the
         # branches enclosing that read.  Saved and restored around each arm.
@@ -1963,7 +1929,6 @@ class _FormatInferInstance(Visitor):
         self._region_inserts = {}
         self.by_expr = {}
         self.by_call = {}
-        self.pre = pre
         # Values the call site pinned for parameters, and a memo for the
         # `PartialContext` resolution they feed -- which replays a call through
         # the interpreter, so it happens once per scope.
@@ -2992,11 +2957,11 @@ class _FormatInferInstance(Visitor):
         definitions in its parameter's region describe that object at every
         point, so their join bounds what it holds after the call."""
         assert isinstance(e.fn, Function)
-        pre = _pre_analyses(e.fn.ast, linked=self._linked_args(e))
-        for i, region in pre.alias.param_regions().items():
-            if not pre.alias.may_write(region):
+        alias = Alias.analyze(e.fn.ast, linked=self._linked_args(e))
+        for i, region in alias.param_regions().items():
+            if not alias.may_write(region):
                 continue
-            fmts = [sub.by_def[d] for d in pre.alias.defs_in(region) if d in sub.by_def]
+            fmts = [sub.by_def[d] for d in alias.defs_in(region) if d in sub.by_def]
             self._record_held(self.alias.region_of_expr(e.args[i]), reduce(self._join, fmts))
 
     def _record_held(self, region: Region | None, fmt: FormatBound) -> None:
@@ -3049,7 +3014,7 @@ class _FormatInferInstance(Visitor):
         arg_fmts = tuple(self.by_expr.get(arg) for arg in e.args)
         # Values, not just formats: a rounding mode has no format, and it is
         # exactly what a `PartialContext` in the callee needs to close.
-        pe = self.pre.partial_eval.by_expr
+        pe = self.partial_eval.by_expr
         arg_vals = tuple(pe.get(arg, NO_VALUE) for arg in e.args)
         callee_signature = FunctionFormat(
             ctx=callee_outer,
@@ -3057,10 +3022,9 @@ class _FormatInferInstance(Visitor):
             ret_fmt=REAL_FORMAT,
             arg_vals=arg_vals,
         )
-        pre = _pre_analyses(fn.ast, linked=self._linked_args(e))
         return _FormatInferInstance(
             fn.ast,
-            pre=pre,
+            linked=self._linked_args(e),
             fn_fmt=callee_signature,
             loop_iter_limit=self._loop_iter_limit,
             range_set_threshold=self._range_set_threshold,
@@ -3490,7 +3454,7 @@ class _FormatInferInstance(Visitor):
             by_def=self.by_def,
             by_expr=self.by_expr,
             array_size=self.array_size,
-            partial_eval=self.pre.partial_eval,
+            partial_eval=self.partial_eval,
             digit_bound=self._digit_bound,
             scopes=self._scope_ctx_cache,
             by_call=self.by_call,
@@ -3554,7 +3518,6 @@ class FormatInfer:
     def analyze(
         func: FuncDef,
         *,
-        array_size: ArraySizeAnalysis | None = None,
         fn_fmt: FunctionFormat | None = None,
         digit_bound_params: DigitBoundParams | None = None,
         use_digit_bounds: bool = False,
@@ -3581,13 +3544,6 @@ class FormatInfer:
 
         Args:
             func:        The :class:`FuncDef` AST node to analyse.
-            array_size:  Optional pre-computed array-size analysis.
-                Used to recognise ``for`` loops whose iterable has a
-                statically-known length, so the phi update can be driven
-                exactly that many times instead of iterating to a
-                fixpoint.  This is strictly more precise — important for
-                the exact-arithmetic lattice (``+``/``-``/``*`` under
-                :data:`REAL`) which has infinite ascending chains.
             fn_fmt:
                 Format-level signature to instantiate the function
                 at.  Supplies the incoming rounding context (used
@@ -3649,14 +3605,12 @@ class FormatInfer:
         CallGraph.analyze(func)
 
         def compute() -> FormatAnalysis:
-            pre = _pre_analyses(func, array_size=array_size)
-
             def pass_(
                 digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
             ) -> FormatAnalysis:
                 return _FormatInferInstance(
                     func,
-                    pre=pre,
+                    linked=frozenset(),
                     fn_fmt=fn_fmt,
                     loop_iter_limit=loop_iter_limit,
                     range_set_threshold=range_set_threshold,
@@ -3678,15 +3632,8 @@ class FormatInfer:
                 cur = pass_(db, cur)
             return cur
 
-        # a caller's signature may hold unhashable values, and its constraint
-        # store is mutable
-        if fn_fmt is not None or digit_bound_params is not None:
+        # `fn_fmt` may be unhashable; digit-bound inference keeps a mutable store
+        if fn_fmt is not None or use_digit_bounds:
             return compute()
-        sizes = (None, True) if array_size is None \
-            else (array_size.arg_sizes, array_size.seed_from_asserts)
-        classes = None if value_classes is None else value_classes.alias.linked
-        params = (
-            sizes, classes, use_digit_bounds,
-            loop_iter_limit, range_set_threshold, set_format_threshold,
-        )
+        params = (loop_iter_limit, range_set_threshold, set_format_threshold)
         return memoized(func, FormatAnalysis, params, compute)

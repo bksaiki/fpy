@@ -28,7 +28,6 @@ from ...analysis.alias import AliasAnalysis
 from ...analysis.context_use import ContextUseAnalysis
 from ...analysis.define_use import DefineUseAnalysis
 from ...analysis.digit_bound import DigitBoundParams
-from ...analysis.escape import EscapeAnalysis
 from ...analysis.format_infer import FormatAnalysis
 from ...analysis.storage_infer import StorageInfer
 from ...analysis.value_class import ClassBound, TupleClass, join_class
@@ -120,7 +119,6 @@ class SpecAnalyses:
     storage: CppStorage
     variables: VariableAnalysis
     alias: AliasAnalysis
-    summary: EscapeAnalysis
     unbox: UnboxAnalysis | None
     ret_ty: CppType
 
@@ -491,17 +489,15 @@ class CppCompiler(Backend):
         while an entry that other functions call keeps its boundary ABI.
         """
         called = {id(c.ast) for f in specs for c in _function_calls(f.ast).values()}
-        summaries: dict[FuncDef, EscapeAnalysis] = {}
         for f in specs:
             if only is not None and id(f.ast) not in only:
                 continue
             a = self.analyze(
-                f, is_called=id(f.ast) in called, summaries=summaries,
+                f, is_called=id(f.ast) in called,
                 callee_abis=params,
                 digit_bound_params=None if bound_params is None else bound_params.get(f.name),
             )
             yield f, a
-            summaries[f.ast] = a.summary
             params[f.ast] = _callee_abi(a)
 
     def specialize(
@@ -572,7 +568,6 @@ class CppCompiler(Backend):
         func: Function,
         *,
         is_called: bool = False,
-        summaries: dict[FuncDef, EscapeAnalysis] | None = None,
         callee_abis: dict[FuncDef, CalleeAbi] | None = None,
         digit_bound_params: DigitBoundParams | None = None,
     ) -> SpecAnalyses:
@@ -589,16 +584,13 @@ class CppCompiler(Backend):
         def_use = DefineUse.analyze(ast)
         ctx_use = ContextUse.analyze(ast)
         array_size = ArraySizeInfer.analyze(ast)
-        alias = Alias.analyze(ast, summaries=summaries)
-        class_info = ValueClassInfer.analyze(ast, alias=alias)
+        alias = Alias.analyze(ast)
+        class_info = ValueClassInfer.analyze(ast)
         # `use_digit_bounds`: storage selection is the one consumer of the
         # relational bounds, which are what put a rescaled rounding in an
         # `int16_t`.  They assume what the value classes prove.
         format_info = FormatInfer.analyze(
-            ast,
-            array_size=array_size,
-            digit_bound_params=digit_bound_params,
-            use_digit_bounds=True,
+            ast, digit_bound_params=digit_bound_params, use_digit_bounds=True,
             value_classes=class_info,
         )
 
@@ -625,13 +617,9 @@ class CppCompiler(Backend):
         storage = CppStorage(chosen)
         variables = VariableAlloc.assign(ast, def_use, storage)
 
-        # This function's own summary, from the alias analysis it already has.
-        # Its callers read it to decide whether they can stop treating an
-        # argument as shared; it reads its own to decide the same about its
-        # parameters, so both ends reach the same answer.
-        summary = Escape.analyze(
-            ast, summaries, alias=alias,
-        )
+        # Callers read this summary to decide whether an argument is shared;
+        # this function reads its own for its parameters, so both ends agree.
+        summary = Escape.analyze(ast)
         unbox = None
         if self._unbox is not UnboxMode.NEVER:
             unbox = Unbox.decide(
@@ -677,7 +665,6 @@ class CppCompiler(Backend):
             storage=storage,
             variables=variables,
             alias=alias,
-            summary=summary,
             unbox=unbox,
             ret_ty=ret_ty,
         )

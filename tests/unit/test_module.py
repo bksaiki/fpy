@@ -183,6 +183,14 @@ class TestMap:
         m2 = m.map(lambda f: f.with_ast(fp.transform.ConstFold.apply(f.ast)))
         assert all(a is b for a, b in zip(m.functions(), m2.functions()))
 
+    def test_a_new_runtime_is_kept(self):
+        _, _, top = _funcs()
+        m = Module()
+        m.add(top)
+        rt = fp.BytecodeInterpreter()
+        m2 = m.map(lambda f: f.with_rt(rt))
+        assert all(f.runtime is rt for f in m2.functions())
+
     def test_preserves_public_entries(self):
         leaf, mid, top = _funcs()
         m = Module()

@@ -156,12 +156,12 @@ TPU_DESIGNS = [
 ]
 
 
-def _declinable(step: Callable[[FuncDef], FuncDef]) -> Callable[[Any, FuncDef], FuncDef]:
+def _declinable(step: Callable[[FuncDef], FuncDef]) -> Callable[[fp.Function], fp.Function]:
     """*step* over a module's functions, where declining (nothing to do) is not
     a failure."""
-    def apply(_module: Any, func: FuncDef) -> FuncDef:
+    def apply(func: fp.Function) -> fp.Function:
         try:
-            return step(func)
+            return func.with_ast(step(func.ast))
         except TransformDeclined:
             return func
     return apply

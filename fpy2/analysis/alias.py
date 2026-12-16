@@ -393,8 +393,6 @@ class AliasAnalysis:
     """the def-use analysis it was computed from"""
     type_info: TypeAnalysis
     """the type analysis it was computed from"""
-    summaries: 'dict[FuncDef, EscapeAnalysis]'
-    """the callees' escape summaries it read, a memo it filled"""
     linked: frozenset[tuple[int, int]]
     """the parameter pairs it treated as possibly the same list"""
 
@@ -639,7 +637,6 @@ class _Builder(DefaultVisitor):
     func: FuncDef
     def_use: DefineUseAnalysis
     types: TypeAnalysis
-    summaries: 'dict[FuncDef, EscapeAnalysis]'
     linked: frozenset[tuple[int, int]]
     regions: _Regions
     sites: list[AllocSite]
@@ -649,12 +646,10 @@ class _Builder(DefaultVisitor):
 
     def __init__(self, func: FuncDef, def_use: DefineUseAnalysis,
                  type_info: TypeAnalysis,
-                 summaries: 'dict[FuncDef, EscapeAnalysis]',
                  linked: frozenset[tuple[int, int]]) -> None:
         self.func = func
         self.def_use = def_use
         self.types = type_info
-        self.summaries = summaries
         self.linked = linked
         self.regions = _Regions()
         self.sites = []
@@ -669,7 +664,7 @@ class _Builder(DefaultVisitor):
         alias = AliasAnalysis(
             self.sites, self.regions, self.by_def, self._by_expr,
             self.site_region, func=self.func, def_use=self.def_use,
-            type_info=self.types, summaries=self.summaries, linked=self.linked,
+            type_info=self.types, linked=self.linked,
         )
         # A second walk, because every fact asks `region_of` for where a place
         # ends up and that is settled only once every merge has run.  Inside
@@ -916,19 +911,15 @@ class _Builder(DefaultVisitor):
                 raise RuntimeError(f'unreachable: {target}')
 
     def _summary(self, e: Call) -> 'EscapeAnalysis | None':
-        """The callee's summary, computed when not given; ``None`` for a foreign
-        function or one that does not type on its own, which means the
-        conservative answer."""
+        """The callee's summary; ``None`` for a foreign function or one that
+        does not type on its own, which means the conservative answer."""
         if not isinstance(e.fn, Function):
             return None
-        fd = e.fn.ast
-        if fd not in self.summaries:
-            from .escape import Escape
-            try:
-                self.summaries[fd] = Escape.analyze(fd, self.summaries)
-            except TypeInferError:
-                return None
-        return self.summaries[fd]
+        from .escape import Escape
+        try:
+            return Escape.analyze(e.fn.ast)
+        except TypeInferError:
+            return None
 
     def _lists_in(self, region: Region, ty: Type | None) -> Iterator[tuple[Region, Type]]:
         """Every list *region* holds, itself included, with its type."""
@@ -1256,25 +1247,18 @@ class Alias:
     def analyze(
         func: FuncDef,
         *,
-        summaries: 'dict[FuncDef, EscapeAnalysis] | None' = None,
         linked: frozenset[tuple[int, int]] = frozenset(),
     ) -> AliasAnalysis:
         """Compute what may refer to each list in *func*.
 
         Args:
             func: the function to analyze.
-            summaries: escape summaries for the callees, so an argument a callee
-                does not retain is not treated as shared.  A memo: one absent
-                from it is computed and added.  A foreign callee, or one that
-                does not type on its own, is assumed to retain everything.
             linked: pairs of parameters a caller may pass one list to, at any
                 depth; their same-shaped lists share regions.
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
         def compute() -> AliasAnalysis:
-            memo = {} if summaries is None else summaries
-            return _Builder(func, DefineUse.analyze(func), TypeInfer.check(func), memo, linked).run()
+            return _Builder(func, DefineUse.analyze(func), TypeInfer.check(func), linked).run()
 
-        # `summaries` is a memo, so not part of the key
         return memoized(func, AliasAnalysis, linked, compute)

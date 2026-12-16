@@ -14,9 +14,7 @@ from fpy2.analysis import (
     FormatInfer,
     SyntaxCheck,
     TypeInfer,
-    ValueClassInfer,
 )
-from fpy2.analysis.digit_bound import DigitBoundParams, DigitBoundStore
 from fpy2.analysis.memo import disabled
 from fpy2.ast.visitor import DefaultTransformVisitor
 
@@ -54,38 +52,24 @@ def test_a_different_parameter_misses():
     assert Alias.analyze(ast, linked=frozenset()) is a
 
 
-def test_a_memo_argument_is_not_part_of_the_key():
-    ast = _f().ast
-    assert Alias.analyze(ast, summaries={}) is Alias.analyze(ast)
-
-
-def test_a_child_is_keyed_by_its_parameters():
-    ast = _f().ast
-    plain = ValueClassInfer.analyze(ast, alias=Alias.analyze(ast))
-    assert ValueClassInfer.analyze(ast, alias=Alias.analyze(ast)) is plain
-    linked = Alias.analyze(ast, linked=frozenset({(0, 0)}))
-    assert ValueClassInfer.analyze(ast, alias=linked) is not plain
-
-
 def test_an_explicit_free_variable_set_runs_unmemoized():
     ast = _f().ast
     free: set = set()
     assert SyntaxCheck.check(ast, free_vars=free) is not SyntaxCheck.check(ast, free_vars=free)
 
 
-def test_a_callers_constraint_store_runs_unmemoized():
+def test_digit_bounds_run_unmemoized():
+    # the result holds a constraint store a caller extends
     ast = _f().ast
-    params = DigitBoundParams(DigitBoundStore(), ())
-    a = FormatInfer.analyze(ast, use_digit_bounds=True, digit_bound_params=params)
-    b = FormatInfer.analyze(ast, use_digit_bounds=True, digit_bound_params=params)
-    assert a is not b
+    assert FormatInfer.analyze(ast, use_digit_bounds=True) \
+        is not FormatInfer.analyze(ast, use_digit_bounds=True)
 
 
 def test_settings_are_part_of_the_key():
     ast = _f().ast
     sizes = ArraySizeInfer.analyze(ast)
     assert ArraySizeInfer.analyze(ast, seed_from_asserts=False) is not sizes
-    assert FormatInfer.analyze(ast, array_size=sizes) is FormatInfer.analyze(ast, array_size=sizes)
+    assert FormatInfer.analyze(ast, loop_iter_limit=3) is not FormatInfer.analyze(ast)
 
 
 def test_disabled_runs_afresh():
