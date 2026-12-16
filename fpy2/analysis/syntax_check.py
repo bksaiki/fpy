@@ -5,6 +5,7 @@ from typing import Self
 
 from ..ast.fpyast import *
 from ..ast.visitor import Visitor
+from .memo import memoized
 
 
 class FPySyntaxError(Exception):
@@ -440,20 +441,25 @@ class SyntaxCheck:
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a Function, got {func}')
 
-        if free_vars is None:
-            # Validating an assembled function (how transforms call `check`):
-            # its `free_vars` and `env` must agree.  Scoped to this branch
-            # because the decorator instead passes an explicit `free_vars` to
-            # establish the set before `env` is attached.  Catches a transform
-            # that desynced the two (e.g. renamed a free var without updating
-            # `env`) here rather than as an opaque failure downstream.
-            free_vars = set(func.free_vars)
-            missing = sorted(str(v) for v in free_vars if str(v) not in func.env)
-            if missing:
-                raise FPySyntaxError(
-                    f'free variables {missing} have no value in the function '
-                    f'environment; `free_vars` and `env` are out of sync'
-                )
+        def compute(names: set[NamedId]) -> SyntaxCheckAnalysis:
+            inst = SyntaxCheckInstance(func, names, ignore_unknown, allow_wildcard)
+            return SyntaxCheckAnalysis(inst.analyze(), func)
 
-        inst = SyntaxCheckInstance(func, free_vars, ignore_unknown, allow_wildcard)
-        return SyntaxCheckAnalysis(inst.analyze(), func)
+        if free_vars is not None:
+            # the decorator establishes the set before `env` is attached
+            return compute(free_vars)
+
+        # Validating an assembled function (how transforms call `check`): its
+        # `free_vars` and `env` must agree.  Catches a transform that desynced
+        # the two (e.g. renamed a free var without updating `env`) here rather
+        # than as an opaque failure downstream.
+        names = set(func.free_vars)
+        missing = sorted(str(v) for v in names if str(v) not in func.env)
+        if missing:
+            raise FPySyntaxError(
+                f'free variables {missing} have no value in the function '
+                f'environment; `free_vars` and `env` are out of sync'
+            )
+        return memoized(
+            func, SyntaxCheckAnalysis, (ignore_unknown, allow_wildcard), lambda: compute(names)
+        )

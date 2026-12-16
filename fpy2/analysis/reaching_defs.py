@@ -10,6 +10,7 @@ from ..ast.visitor import DefaultVisitor
 from ..utils import Unionfind, default_repr
 from .defs import Defs
 from .live_vars import LiveVars
+from .memo import memoized
 from .reachability import Reachability, ReachabilityAnalysis
 
 __all__ = [
@@ -573,5 +574,6 @@ class ReachingDefs:
     def analyze(ast: FuncDef | StmtBlock) -> ReachingDefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'unexpected AST node {ast}')
-        def_ids = Defs.analyze(ast).blocks
-        return _ReachingDefs(ast, def_ids).analyze()
+        return memoized(
+            ast, ReachingDefsAnalysis, (), lambda: _ReachingDefs(ast, Defs.analyze(ast).blocks).analyze()
+        )

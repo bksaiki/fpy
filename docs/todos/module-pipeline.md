@@ -173,21 +173,20 @@ them.  The minimal map:
   `ctx_use` and `array_size`.  A result is then valid for `fd` exactly when
   `result.func is fd`, and code holding one reads its children rather than
   recomputing them.
-- **Analyses memoize on the `FuncDef`.**  A weak map from each `FuncDef` to its
-  results, keyed by entry point and parameters, freed when the AST is; it sits
-  outside the AST, which stays immutable, and needs a `__weakref__` slot on
-  `FuncDef`.  A decorator on each entry point (`analyze`, `check`, `infer`)
-  declares which arguments are derived and which are parameters, and looks the
-  call up before running it.
+- **Analyses memoize on the `FuncDef`.**  Each `FuncDef` holds a table of its
+  results, keyed by result class and parameters, and freed with it.  Not a
+  weak map: every result records its `func`, which would keep a weak key alive.
+  Each entry point calls `memoized(func, ResultClass, params, compute)`, which
+  mypy checks: `compute` must return the result class named.
 - **Nothing goes stale.**  A result hangs off the immutable input it was
   computed from, so there is no invalidation and no carry-over: a function
   `map` or `update` leaves alone is the same object, and its results come
   with it.  Strategies on a bare `Function` -- queries, `repeat` -- hit the
   memo too.
-- **The key is parameters, never analyses.**  Derived arguments are left out;
-  a parameter-carrying child contributes the parameters it records.  A call
-  with an unhashable parameter (`fn_fmt`, `digit_bound_params`, `summaries`)
-  runs unmemoized.
+- **The key is parameters, never analyses.**  Derived arguments and memos
+  (`summaries`, `pre_cache`) are left out; a parameter-carrying child
+  contributes the parameters it records.  A call given an explicit
+  `free_vars`, `fn_fmt` or `digit_bound_params` runs unmemoized.
 - **Results are shared, so consumers must not mutate them.**  The C++ corpus
   compiled with the memo on and off must emit byte-identical code; that is the
   regression net for a consumer that writes into a result.
@@ -375,10 +374,9 @@ compiles byte-identically (237 functions).
 
 ### Phase 6 - Memoized analyses
 
-New `fpy2/analysis/memo.py`: the weak map, and the decorator declaring each
-entry point's derived arguments and parameters, applied to every entry point
-in the minimal map.  `FuncDef` gains a `__weakref__` slot.  A context manager
-turns the memo off, for the byte-identity check.
+New `fpy2/analysis/memo.py`: `memoized`, called by every entry point in the
+minimal map, and the table on each `FuncDef`.  A context manager turns the
+memo off, for the byte-identity check.
 
 Separate because it is the one phase that can change results (through a
 consumer mutating a shared result), so it lands alone behind the
@@ -396,6 +394,52 @@ byte for byte, and the measurement rerun, recorded here.
 .venv/bin/python -m pytest -n 8 -q tests/unit/analysis/test_memo.py tests/unit/test_module.py
 .venv/bin/python -m tests.infra.backend.cpp
 ```
+
+**Done.**  The table is a `_memo` slot that `FuncDef.__init__` sets to an
+empty dict.  A first version used a `WeakKeyDictionary`, which never freed an
+entry: each result refers to its `func`, the key, and Python has no
+ephemerons.  A second used a decorator that named arguments by string
+(`derived=`, `memos=`, `children=`); it was replaced by keys built in code,
+named by the result class so the stored value's type is checked.
+
+Keys: `summaries` turned out to be a memo by its own contract -- every caller
+fills it with `Escape.analyze` of each callee -- so it is left out like
+`pre_cache`, and `Alias` and `Escape` memoize with it.  A child absent from
+the call is keyed as the default it is computed with (`Escape` and
+`ValueClassInfer` key a missing `alias` as `linked=frozenset()`).
+`Reachability` memoizes the analysis and runs its `check_*` assertions every
+call.  `SyntaxCheck` keys `ignore_unknown` and `allow_wildcard`, which decide
+whether it raises.  Not memoized: `SyntaxCheck` given `free_vars` (the
+decorator, while parsing); `FormatInfer` given `fn_fmt` (may hold unhashable
+values) or `digit_bound_params` (a mutable store); `DigitBoundInfer` (its
+view is a `FormatAnalysis`, its params a mutable store); `Purity.analyze_expr`;
+a block or expression.  Nothing checks that a child was computed for the same
+function, as nothing checks a derived argument.
+
+The C++ corpus compiles byte-identically with the memo on, off, and at the
+previous commit (237 functions).  Best of three: 8.85 s before, 7.94 s after.
+Runs over the corpus, memo off then on:
+
+| analysis | off | on |
+|---|---|---|
+| `CallGraph` | 11,479 | 2,050 |
+| `LiveVars` | 10,470 | 3,754 |
+| `Reachability` | 10,117 | 3,268 |
+| `DefineUse`, `ReachingDefs`, `Defs` | 9,970 | 3,254 |
+| `PartialEval` | 5,103 | 1,593 |
+| `TypeInfer.check` | 4,514 | 1,940 |
+| `SyntaxCheck` | 3,156 | 3,156 |
+| `Hoistability` | 2,532 | 1,511 |
+| `ContextUse` | 2,515 | 1,281 |
+| `Alias` | 2,407 | 1,193 |
+| `ArraySizeInfer` | 1,704 | 1,474 |
+| `ValueClassInfer` | 1,059 | 1,048 |
+| `FormatInfer` | 1,010 | 1,010 |
+
+`SyntaxCheck` and `FormatInfer` repeat on new functions or with a caller's
+signature, so the memo does not reach them; the rest are the new-but-equal
+`FuncDef`s Phase 3 left.  (Counts measured with the decorator version; the
+keys are the same.)
 
 ### Phase 7 - Drop derived arguments
 
@@ -430,8 +474,8 @@ Phase 6: before the memo, removing the arguments would recompute.
 
 ### Should unhashable parameters be frozen so their calls memoize?
 
-`free_vars` (a set), `summaries` (a dict) and `fn_fmt` could be frozen into
-hashable keys, so `SyntaxCheck`, `Alias` and the top-level `FormatInfer` calls
-memoize too.  The measurement says those calls are rarely repeated: the
-repeats are the parameterless analyses.  Provisional: run them unmemoized.
-Reopen if Phase 6's rerun shows them among the repeats.
+`free_vars` (a set) and `fn_fmt` could be frozen into hashable keys, so the
+decorator's `SyntaxCheck` and a caller-pinned `FormatInfer` memoize too.
+(`summaries` was settled in Phase 6: it is a memo, not a parameter.)  Phase
+6's counts show neither repeats on the same `FuncDef`.  Provisional: run them
+unmemoized.

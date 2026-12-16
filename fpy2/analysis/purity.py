@@ -11,6 +11,7 @@ from ..primitive import Primitive
 from .alias import Alias, AliasAnalysis
 from .call_graph import CallGraph
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 from .type_infer import TypeInferError
 
 
@@ -116,9 +117,12 @@ class Purity:
         # which would loop forever on a cyclic call graph.  `CallGraph`
         # raises `CallGraphError` on any cycle reachable from `func`.
         CallGraph.analyze(func)
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        return PurityAnalysis(_Purity(func, def_use).apply(), func, def_use)
+
+        def compute() -> PurityAnalysis:
+            du = DefineUse.analyze(func) if def_use is None else def_use
+            return PurityAnalysis(_Purity(func, du).apply(), func, du)
+
+        return memoized(func, PurityAnalysis, (), compute)
 
     @staticmethod
     def analyze_expr(expr: Expr, def_use: DefineUseAnalysis) -> PurityAnalysis:

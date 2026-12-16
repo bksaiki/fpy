@@ -12,6 +12,7 @@ from collections.abc import Iterator
 
 from ..ast import *
 from ..function import Function
+from .memo import memoized
 
 
 class CallGraphError(Exception):
@@ -235,4 +236,4 @@ class CallGraph:
         """Build the call graph rooted at *func*."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        return _CallGraphInstance(func).analyze()
+        return memoized(func, CallGraphAnalysis, (), lambda: _CallGraphInstance(func).analyze())

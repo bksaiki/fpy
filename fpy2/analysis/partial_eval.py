@@ -22,6 +22,7 @@ from ..interpret.interpreter import expr_to_func
 from ..interpret.value import to_value, unwrap_foreign
 from ..number import REAL
 from .define_use import DefineUse, DefineUseAnalysis, Definition, DefSite
+from .memo import memoized
 
 
 class _TopType:
@@ -474,8 +475,8 @@ class PartialEval:
         avoid recomputing the def-use analysis."""
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
+        def compute() -> PartialEvalAnalysis:
+            du = DefineUse.analyze(func) if def_use is None else def_use
+            return _PartialEvalInstance(func, du).apply()
 
-        inst = _PartialEvalInstance(func, def_use)
-        return inst.apply()
+        return memoized(func, PartialEvalAnalysis, (), compute)

@@ -56,6 +56,7 @@ from .array_size import (
     concrete_size,
 )
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 from .reaching_defs import AssignDef, Definition, DefSite, same_object_defs
 from .type_infer import TypeAnalysis, TypeInfer, TypeInferError
 
@@ -1275,9 +1276,11 @@ class Alias:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=def_use)
-        summaries = {} if summaries is None else summaries
-        return _Builder(func, def_use, type_info, summaries, linked).run()
+        def compute() -> AliasAnalysis:
+            du = DefineUse.analyze(func) if def_use is None else def_use
+            types = TypeInfer.check(func, def_use=du) if type_info is None else type_info
+            memo = {} if summaries is None else summaries
+            return _Builder(func, du, types, memo, linked).run()
+
+        # `summaries` is a memo, so not part of the key
+        return memoized(func, AliasAnalysis, linked, compute)

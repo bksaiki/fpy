@@ -36,6 +36,7 @@ from .define_use import (
     DefSite,
     PhiDef,
 )
+from .memo import memoized
 from .reachability import Reachability, ReachabilityAnalysis
 from .type_infer import TypeAnalysis, TypeInfer
 
@@ -1930,12 +1931,12 @@ class ValueClassInfer:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected \'FuncDef\', got {type(func)} for {func}')
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=def_use)
-        if ctx_use is None:
-            ctx_use = ContextUse.analyze(func, def_use=def_use)
-        if alias is None:
-            alias = Alias.analyze(func, def_use=def_use, type_info=type_info)
-        return _ValueClassInstance(func, type_info, ctx_use, alias).analyze()
+        def compute() -> ValueClassAnalysis:
+            du = DefineUse.analyze(func) if def_use is None else def_use
+            types = TypeInfer.check(func, def_use=du) if type_info is None else type_info
+            ctxs = ContextUse.analyze(func, def_use=du) if ctx_use is None else ctx_use
+            aa = Alias.analyze(func, def_use=du, type_info=types) if alias is None else alias
+            return _ValueClassInstance(func, types, ctxs, aa).analyze()
+
+        linked = frozenset() if alias is None else alias.linked
+        return memoized(func, ValueClassAnalysis, linked, compute)

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from ..ast import Argument, FuncDef
 from .alias import Alias, AliasAnalysis, Region
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 
 
 @dataclass(frozen=True)
@@ -59,23 +60,22 @@ class Escape:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got {func}")
-        if def_use is None:
-            def_use = DefineUse.analyze(func)
-        summaries = {} if summaries is None else summaries
-        if alias is None:
-            alias = Alias.analyze(
-                func, def_use=def_use, summaries=summaries,
+        def compute() -> EscapeAnalysis:
+            du = DefineUse.analyze(func) if def_use is None else def_use
+            memo = {} if summaries is None else summaries
+            aa = Alias.analyze(func, def_use=du, summaries=memo) if alias is None else alias
+            params = aa.param_regions()
+            return EscapeAnalysis(
+                frozenset(
+                    i for i, region in params.items()
+                    if any(_retains(aa, r, func.args[i]) for r in aa.within(region))
+                ),
+                frozenset(i for i, region in params.items() if aa.may_write(region)),
+                func, memo, du, aa,
             )
 
-        params = alias.param_regions()
-        return EscapeAnalysis(
-            frozenset(
-                i for i, region in params.items()
-                if any(_retains(alias, r, func.args[i]) for r in alias.within(region))
-            ),
-            frozenset(i for i, region in params.items() if alias.may_write(region)),
-            func, summaries, def_use, alias,
-        )
+        linked = frozenset() if alias is None else alias.linked
+        return memoized(func, EscapeAnalysis, linked, compute)
 
 
 def _retains(alias: AliasAnalysis, region: Region, arg: Argument) -> bool:

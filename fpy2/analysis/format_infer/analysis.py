@@ -207,6 +207,7 @@ from ..digit_bound import (
     DigitBoundInfer,
     DigitBoundParams,
 )
+from ..memo import memoized
 from ..partial_eval import PartialEval, PartialEvalAnalysis, base_env
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis, TypeInfer
@@ -3714,41 +3715,54 @@ class FormatInfer:
         # once per top-level analysis — before any instance is built.
         CallGraph.analyze(func)
 
-        if pre_cache is None:
-            pre_cache = PreAnalysisCache()
-
-        pre = pre_cache.get(
-            func,
-            def_use=def_use,
-            type_info=type_info,
-            ctx_use=ctx_use,
-            array_size=array_size,
-        )
-
-        def pass_(
-            digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
-        ) -> FormatAnalysis:
-            return _FormatInferInstance(
+        def compute() -> FormatAnalysis:
+            cache = PreAnalysisCache() if pre_cache is None else pre_cache
+            pre = cache.get(
                 func,
-                pre=pre,
-                pre_cache=pre_cache,
-                fn_fmt=fn_fmt,
-                loop_iter_limit=loop_iter_limit,
-                range_set_threshold=range_set_threshold,
-                set_format_threshold=set_format_threshold,
-                digit_bound=digit_bound,
-                ceiling=ceiling,
-            ).analyze()
+                def_use=def_use,
+                type_info=type_info,
+                ctx_use=ctx_use,
+                array_size=array_size,
+            )
 
-        # each round meets the last one's formats and the digit bounds, then
-        # hands its own back (`refine`)
-        first = pass_(None)
-        if not use_digit_bounds:
-            return first
-        db = DigitBoundInfer.analyze(func, first, digit_bound_params, value_classes)
-        cur = pass_(db, first)
-        for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
-            if not db.refine(cur):
-                break
-            cur = pass_(db, cur)
-        return cur
+            def pass_(
+                digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
+            ) -> FormatAnalysis:
+                return _FormatInferInstance(
+                    func,
+                    pre=pre,
+                    pre_cache=cache,
+                    fn_fmt=fn_fmt,
+                    loop_iter_limit=loop_iter_limit,
+                    range_set_threshold=range_set_threshold,
+                    set_format_threshold=set_format_threshold,
+                    digit_bound=digit_bound,
+                    ceiling=ceiling,
+                ).analyze()
+
+            # each round meets the last one's formats and the digit bounds, then
+            # hands its own back (`refine`)
+            first = pass_(None)
+            if not use_digit_bounds:
+                return first
+            db = DigitBoundInfer.analyze(func, first, digit_bound_params, value_classes)
+            cur = pass_(db, first)
+            for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
+                if not db.refine(cur):
+                    break
+                cur = pass_(db, cur)
+            return cur
+
+        # a caller's signature may hold unhashable values, and its constraint
+        # store is mutable
+        if fn_fmt is not None or digit_bound_params is not None:
+            return compute()
+        # `pre_cache` is a memo, so not part of the key
+        sizes = (None, True) if array_size is None \
+            else (array_size.arg_sizes, array_size.seed_from_asserts)
+        classes = None if value_classes is None else value_classes.alias.linked
+        params = (
+            sizes, classes, use_digit_bounds,
+            loop_iter_limit, range_set_threshold, set_format_threshold,
+        )
+        return memoized(func, FormatAnalysis, params, compute)

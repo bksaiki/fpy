@@ -30,6 +30,7 @@ from ..types import ListType, TupleType, Type
 from ..utils import Gensym, NamedId, Unionfind
 from .context_use import ContextUse, ContextUseAnalysis, ContextUseSite
 from .define_use import AssignDef, DefineUseAnalysis, Definition, DefSite, PhiDef
+from .memo import memoized
 from .partial_eval import PartialEval, PartialEvalAnalysis, Value
 from .type_infer import TypeAnalysis, TypeInfer
 
@@ -1166,12 +1167,11 @@ class ArraySizeInfer:
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
 
-        if partial_eval is None:
-            partial_eval = PartialEval.apply(func)
-        if type_info is None:
-            type_info = TypeInfer.check(func, def_use=partial_eval.def_use)
+        def compute() -> ArraySizeAnalysis:
+            pe = PartialEval.apply(func) if partial_eval is None else partial_eval
+            types = TypeInfer.check(func, def_use=pe.def_use) if type_info is None else type_info
+            return _ArraySizeInferInstance(
+                func, pe, types, arg_sizes, seed_from_asserts=seed_from_asserts,
+            ).analyze()
 
-        return _ArraySizeInferInstance(
-            func, partial_eval, type_info, arg_sizes,
-            seed_from_asserts=seed_from_asserts,
-        ).analyze()
+        return memoized(func, ArraySizeAnalysis, (arg_sizes, seed_from_asserts), compute)

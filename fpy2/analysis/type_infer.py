@@ -15,6 +15,7 @@ from ..types import *
 from ..utils import Gensym, NamedId, Unionfind
 from .call_graph import CallGraph, CallGraphError
 from .define_use import DefineUse, DefineUseAnalysis, Definition, DefSite
+from .memo import memoized
 
 #####################################################################
 # Type Inference
@@ -851,7 +852,10 @@ class TypeInfer:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a \'FuncDef\', got {func}')
+        return memoized(func, TypeAnalysis, (), lambda: TypeInfer._check(func, def_use))
 
+    @staticmethod
+    def _check(func: FuncDef, def_use: DefineUseAnalysis | None) -> TypeAnalysis:
         # Build the call graph: this guards against recursion (FPy
         # forbids it; `CallGraph` raises on any reachable cycle) and
         # gives the leaves-first order to check callees before callers.

@@ -9,6 +9,7 @@ from ..number import REAL, Context
 from ..types import ContextParam
 from ..utils import Gensym, NamedId, default_repr
 from .define_use import DefineUse, DefineUseAnalysis
+from .memo import memoized
 from .partial_eval import PartialEval, PartialEvalAnalysis
 
 __all__ = [
@@ -317,8 +318,8 @@ class ContextUse:
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
-        if partial_eval is None:
-            if def_use is None:
-                def_use = DefineUse.analyze(func)
-            partial_eval = PartialEval.apply(func, def_use=def_use)
-        return _ContextUseInstance(func, partial_eval).analyze()
+        def compute() -> ContextUseAnalysis:
+            pe = PartialEval.apply(func, def_use=def_use) if partial_eval is None else partial_eval
+            return _ContextUseInstance(func, pe).analyze()
+
+        return memoized(func, ContextUseAnalysis, (), compute)

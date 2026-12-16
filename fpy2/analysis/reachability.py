@@ -5,6 +5,7 @@ This module defines a reachability analysis.
 import dataclasses
 
 from ..ast import *
+from .memo import memoized
 
 
 class ReachabilityError(Exception):
@@ -156,7 +157,7 @@ class Reachability:
         the three optional assertions documented on the class."""
         if not isinstance(func, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(func)} for {func}')
-        analysis = _ReachabilityInstance(func).analyze()
+        analysis = memoized(func, ReachabilityAnalysis, (), lambda: _ReachabilityInstance(func).analyze())
 
         if check_all_reachable:
             unreachable: list[Stmt] = []

@@ -4,6 +4,7 @@
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
 from ..utils import default_repr
+from .memo import memoized
 from .reaching_defs import (
     AssignDef,
     DefCtx,
@@ -213,5 +214,6 @@ class DefineUse:
     def analyze(ast: FuncDef | StmtBlock) -> DefineUseAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
-        reaching_defs = ReachingDefs.analyze(ast)
-        return _DefineUseInstance(ast, reaching_defs).analyze()
+        return memoized(
+            ast, DefineUseAnalysis, (), lambda: _DefineUseInstance(ast, ReachingDefs.analyze(ast)).analyze()
+        )

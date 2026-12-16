@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultVisitor
+from .memo import memoized
 
 type _Defs = set[NamedId]
 type _DefMap = dict[StmtBlock, _Defs]
@@ -120,4 +121,4 @@ class Defs:
     def analyze(ast: FuncDef | StmtBlock) -> DefsAnalysis:
         if not isinstance(ast, FuncDef | StmtBlock):
             raise TypeError(f'Expected \'FuncDef\' or \'StmtBlock\', got {type(ast)} for {ast}')
-        return DefsAnalysis(_DefsInstance(ast).analyze(), ast)
+        return memoized(ast, DefsAnalysis, (), lambda: DefsAnalysis(_DefsInstance(ast).analyze(), ast))
