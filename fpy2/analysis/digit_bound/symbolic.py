@@ -12,15 +12,19 @@ from dataclasses import dataclass, field
 
 from ...ast.fpyast import Call, Expr, FuncDef
 from .infer import Bounds
-from .interpret import Heap, Interpreter, Site, View
+from .interpret import Guard, Heap, Interpreter, Site, View
 from .solver import Fact, Formula, Term
 from .system import IntTerm, Unsupported
 
-__all__ = ['Params', 'SymbolicAnalysis', 'SymbolicDigitBound']
+__all__ = ['DigitBounds', 'Params', 'SymbolicAnalysis', 'SymbolicDigitBound']
 
 _BIG = 1 << 20
 """Past any digit position a format reaches: the top a search without a cap
 closes in from."""
+
+
+type Run = tuple[list[object], Guard, Heap]
+"""One run of a call: its arguments, guard and lists."""
 
 
 @dataclass(frozen=True)
@@ -29,13 +33,15 @@ class Params:
     and each run of the call in it, so a specialised copy of the callee
     continues the caller's system."""
 
-    store: Interpreter | None
-    args: tuple[int, ...]
-    """What tells two calls' bindings apart."""
+    store: Interpreter
+    runs: tuple[Run, ...] = field(compare=False)
     assume: frozenset[int] = frozenset()
-    outer: tuple[()] = ()
-    elements: tuple[()] = ()
-    runs: tuple[tuple[list[object], list[Formula], Heap], ...] = field(default=(), compare=False)
+    """What holds wherever the call runs (:meth:`SymbolicAnalysis.assume_at`)."""
+
+    @property
+    def args(self) -> tuple[int, ...]:
+        """What tells two calls' bindings apart."""
+        return tuple(id(v) for args, _, _ in self.runs for v in args)
 
 
 class _Queries:
@@ -170,7 +176,7 @@ class SymbolicAnalysis:
 
     func: FuncDef
     view: View
-    params: Params
+    params: Params | None
     error: str | None
     """Why there are no bounds: a rule missing where nothing could be said."""
     interpreter: Interpreter
@@ -182,29 +188,33 @@ class SymbolicAnalysis:
     def __init__(self, func: FuncDef, view: View, params: Params | None = None) -> None:
         self.func = func
         self.view = view
-        self.params = params if params is not None else Params(None, ())
+        self.params = params
         self.error = None
         self._answers = {}
-        self.interpreter = self.params.store if self.params.store is not None else Interpreter()
+        self.interpreter = Interpreter() if params is None else params.store
         self.by_call = _Lazy(lambda: {call: _Called(self, sub, call, view) for call, sub in view.by_call.items()})
         try:
-            if self.params.store is not None:
-                self.resume()
+            if params is not None:
+                self.resume(params)
             else:
                 self.interpreter.run(func, func.env, self.interpreter.parameters(func, view), view)
         except Unsupported as why:
             self.error = str(why)
 
-    def resume(self) -> None:
+    def resume(self, params: Params) -> None:
         """The callee once more in the caller's system, as each run of the
         call: what it computes is related to what its caller did."""
-        self.interpreter.resume(self.func, self.func.env, self.view, self.params.runs)
+        self.interpreter.resume(self.func, self.func.env, self.view, params.runs)
+
+    def _ran(self, view: View) -> Interpreter:
+        """The interpreter that ran *view*: this one, or one a callee was
+        analysed apart in."""
+        mine = self.interpreter.root.owner.get(id(view))
+        return self.interpreter if mine is None else mine[0]
 
     def _owner(self, view: View) -> _Queries:
-        """The queries of the interpreter that ran *view*: this one, or a
-        callee's analysed apart."""
-        mine = self.interpreter.root.owner.get(id(view))
-        interpreter = self.interpreter if mine is None else mine[0]
+        """The queries of the interpreter that ran *view*."""
+        interpreter = self._ran(view)
         q = self._answers.get(id(interpreter))
         if q is None:
             q = self._answers[id(interpreter)] = _Queries(interpreter)
@@ -229,9 +239,11 @@ class SymbolicAnalysis:
         """One round: later views of format inference are not read."""
         return False
 
-    def assume_at(self, e: Expr) -> frozenset[int]:
+    def assume_at(self, e: Expr, view: View | None = None) -> frozenset[int]:
         """What holds wherever the call *e* runs, as a set to compare."""
-        runs = self.interpreter.inst.calls.get(self.interpreter.site(e, self.view), ())
+        at = self.view if view is None else view
+        interpreter = self._ran(at)
+        runs = interpreter.inst.calls.get(interpreter.site(e, at), ())
         return frozenset(id(g) for _, guard, _ in runs for g in guard)
 
 
@@ -266,20 +278,32 @@ class _Called:
     res: SymbolicAnalysis
     view: View
     by_call: dict[Call, '_Called']
-    params: Params
+    params: Params | None
+    """What a specialised copy of the callee continues: `None` where some run
+    was analysed apart, as the copy then is."""
 
     def __init__(self, res: SymbolicAnalysis, view: View, call: Call, outer: View) -> None:
         self.res = res
         self.view = view
         self.by_call = _Lazy(lambda: {c: _Called(res, sub, c, view) for c, sub in view.by_call.items()})
-        runs = tuple(res.interpreter.inst.calls.get(res.interpreter.site(call, outer), ()))
-        self.params = Params(res.interpreter, tuple(id(v) for args, _, _ in runs for v in args), runs=runs)
+        caller = res._ran(outer)
+        if res._ran(view) is not caller:
+            self.params = None
+        else:
+            self.params = Params(caller, tuple(caller.inst.calls.get(caller.site(call, outer), ())))
 
     def bounds(self, e: Expr) -> Bounds | None:
         return self.res.bounds(e, self.view)
 
+    def assume_at(self, e: Expr) -> frozenset[int]:
+        return self.res.assume_at(e, self.view)
+
     def refine(self, view: View) -> bool:
         return False
+
+
+type DigitBounds = SymbolicAnalysis | _Called
+"""Digit bounds of a function: on its own, or at a call site."""
 
 
 class SymbolicDigitBound:

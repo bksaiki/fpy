@@ -780,7 +780,7 @@ class TestARelationReachesEveryLevel:
             leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
         db = info.digit_bound
         assert db is not None
-        (b,) = [db.bounds(e) for e in db.by_expr if e.format() == '(a + b)']
+        (b,) = [db.bounds(e) for e in info.by_expr if e.format() == '(a + b)']
         return math.inf if b is None else b.prec
 
     def test_one_level(self) -> None:
@@ -822,7 +822,7 @@ class TestAnAnalyzedSpecKeepsItsRelations:
             info = FormatInfer.analyze(
                 leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
             assert info.digit_bound is not None
-            (b,) = [info.digit_bound.bounds(e) for e in info.digit_bound.by_expr if e.format() == '(a + b)']
+            (b,) = [info.digit_bound.bounds(e) for e in info.by_expr if e.format() == '(a + b)']
             precs.append(math.inf if b is None else b.prec)
         # `2 ** 100 + 2 ** -100` rounded at `2 ** -160` through `_unrelated`
         assert len(precs) == 2 and max(precs) > 201

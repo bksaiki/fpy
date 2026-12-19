@@ -27,7 +27,7 @@ from ...analysis import (
 from ...analysis.alias import AliasAnalysis
 from ...analysis.context_use import ContextUseAnalysis
 from ...analysis.define_use import DefineUseAnalysis
-from ...analysis.digit_bound import DigitBoundParams
+from ...analysis.digit_bound.symbolic import Params
 from ...analysis.format_infer import FormatAnalysis
 from ...analysis.storage_infer import StorageInfer
 from ...analysis.value_class import ClassBound, TupleClass, join_class
@@ -463,7 +463,7 @@ class CppCompiler(Backend):
         return other
 
     def _compile_module(self, module: Module) -> str:
-        bound_params: dict[str, DigitBoundParams] = {}
+        bound_params: dict[str, Params] = {}
         specs = self.specialize(module, bound_params)
         params: dict[FuncDef, CalleeAbi] = {}
         return '\n\n'.join(
@@ -476,7 +476,7 @@ class CppCompiler(Backend):
         specs: list[Function],
         params: dict[FuncDef, CalleeAbi],
         only: set[int] | None = None,
-        bound_params: dict[str, DigitBoundParams] | None = None,
+        bound_params: dict[str, Params] | None = None,
     ) -> Iterator[tuple[Function, SpecAnalyses]]:
         """Analyze every spec leaves-first, filling *params* as it goes.
 
@@ -501,7 +501,7 @@ class CppCompiler(Backend):
             params[f.ast] = _callee_abi(a)
 
     def specialize(
-        self, module: Module, bound_params: dict[str, DigitBoundParams] | None = None,
+        self, module: Module, bound_params: dict[str, Params] | None = None,
     ) -> list[Function]:
         """The fully-specialized functions, in leaves-first emission order."""
         if not isinstance(module, Module):
@@ -569,7 +569,7 @@ class CppCompiler(Backend):
         *,
         is_called: bool = False,
         callee_abis: dict[FuncDef, CalleeAbi] | None = None,
-        digit_bound_params: DigitBoundParams | None = None,
+        digit_bound_params: Params | None = None,
     ) -> SpecAnalyses:
         """The per-spec analyses one fully-specialized function is emitted
         from."""
@@ -685,7 +685,7 @@ class CppCompiler(Backend):
         if module is None:
             module = Module()
             module.add(func, ctx=ctx, arg_types=arg_types)
-        bound_params: dict[str, DigitBoundParams] = {}
+        bound_params: dict[str, Params] = {}
         specs = self.specialize(module, bound_params)
         entry = _find_spec(specs, func)
         emitted: dict[FuncDef, CalleeAbi] = {}
