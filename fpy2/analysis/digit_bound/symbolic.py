@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from ...ast.fpyast import Call, Expr, FuncDef
 from .infer import Bounds
-from .interpret import Interpreter, Site, View
+from .interpret import Heap, Interpreter, Site, View
 from .solver import Fact, Formula, Term
 from .system import IntTerm, Unsupported
 
@@ -31,7 +31,7 @@ class Params:
     assume: frozenset[int] = frozenset()
     outer: tuple[()] = ()
     elements: tuple[()] = ()
-    runs: tuple[tuple[list[object], list[Formula]], ...] = field(default=(), compare=False)
+    runs: tuple[tuple[list[object], list[Formula], Heap], ...] = field(default=(), compare=False)
 
 
 class _Queries:
@@ -73,6 +73,8 @@ class _Queries:
         where *where* cannot hold, `inf` where unbounded."""
         if floor >= ceil or where is False:
             return floor
+        # the facts about every element, at the indices asked about by now
+        self.interpreter.lists.saturate()
         assuming = self._assuming(where)
         if isinstance(obj, int):
             return floor if obj <= floor or not self._satisfiable(assuming) else obj
@@ -144,12 +146,16 @@ class SymbolicAnalysis:
     """Why there are no bounds: a rule missing where nothing could be said."""
     interpreter: Interpreter
     by_call: dict[Call, '_Called']
+    _answers: dict[int, _Queries]
+    """The queries of each interpreter it answers from, by id: this one, and
+    those of calls analysed apart, all held by its root."""
 
     def __init__(self, func: FuncDef, view: View, params: Params | None = None) -> None:
         self.func = func
         self.view = view
         self.params = params if params is not None else Params(None, ())
         self.error = None
+        self._answers = {}
         self.interpreter = self.params.store if self.params.store is not None else Interpreter()
         self.by_call = _Lazy(lambda: {call: _Called(self, sub, call, view) for call, sub in view.by_call.items()})
         try:
@@ -163,13 +169,17 @@ class SymbolicAnalysis:
     def resume(self) -> None:
         """The callee once more in the caller's system, as each run of the
         call: what it computes is related to what its caller did."""
-        for args, guard in self.params.runs:
-            with self.interpreter.sys.guarded(list(guard)):
-                self.interpreter.run(self.func, self.func.env, args, self.view)
+        self.interpreter.resume(self.func, self.func.env, self.view, self.params.runs)
 
     def _owner(self, view: View) -> _Queries:
+        """The queries of the interpreter that ran *view*: this one, or a
+        callee's analysed apart."""
         mine = self.interpreter.root.owner.get(id(view))
-        return _queries(self.interpreter if mine is None else mine[0])
+        interpreter = self.interpreter if mine is None else mine[0]
+        q = self._answers.get(id(interpreter))
+        if q is None:
+            q = self._answers[id(interpreter)] = _Queries(interpreter)
+        return q
 
     def bounds(self, e: Expr, view: View | None = None) -> Bounds | None:
         if self.error is not None:
@@ -193,17 +203,7 @@ class SymbolicAnalysis:
     def assume_at(self, e: Expr) -> frozenset[int]:
         """What holds wherever the call *e* runs, as a set to compare."""
         runs = self.interpreter.inst.calls.get(self.interpreter.site(e, self.view), ())
-        return frozenset(id(g) for _, guard in runs for g in guard)
-
-
-_QUERIES: dict[int, tuple[Interpreter, _Queries]] = {}
-
-
-def _queries(interpreter: Interpreter) -> _Queries:
-    hit = _QUERIES.get(id(interpreter))
-    if hit is None or hit[0] is not interpreter:
-        hit = _QUERIES[id(interpreter)] = (interpreter, _Queries(interpreter))
-    return hit[1]
+        return frozenset(id(g) for _, guard, _ in runs for g in guard)
 
 
 class _Lazy(dict):
@@ -244,7 +244,7 @@ class _Called:
         self.view = view
         self.by_call = _Lazy(lambda: {c: _Called(res, sub, c, view) for c, sub in view.by_call.items()})
         runs = tuple(res.interpreter.inst.calls.get(res.interpreter.site(call, outer), ()))
-        self.params = Params(res.interpreter, tuple(id(v) for args, _ in runs for v in args), runs=runs)
+        self.params = Params(res.interpreter, tuple(id(v) for args, _, _ in runs for v in args), runs=runs)
 
     def bounds(self, e: Expr) -> Bounds | None:
         return self.res.bounds(e, self.view)

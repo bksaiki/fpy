@@ -291,26 +291,59 @@ The adversarial review moves to the end of Phase 4, covering both.
 
 ### Phase 4 - Lists and the heap
 
-`lists`, and the list half of `exec`: objects and conditional stores, reads,
-slices, `zip`, comprehensions, map loops and poisoning, facts about every
-element, reductions, rows.  Bug B fixed.
+**Done.**  `lists.py`: `Lists` -- list objects and their `Contents`, the heap,
+reads (an element named by uninterpreted functions of the index; a boolean
+field as `f(j) = 1`, the solver's functions being integer-valued),
+conditional stores, `Either`, facts about every element and `saturate`,
+`total`, `extreme`, `any_all`, and `merge`, which now holds lists.
+`interpret.py` gains map loops (poisoning, `plan`), comprehensions element by
+element and lazily, rows, strangers and host lists, slices, `zip`,
+`enumerate`, `range` as a list.  `Escape.analyze(...).written` replaces
+`_STORES`: a call stores into its caller's lists only where it may write a
+parameter.  The prototype handles a length as an `int` or a term on the same
+paths, so lists of unknown length came along (Phase 5's design is in).
 
-Separate because this is where most of the reviews' bugs lived; it gets its
-own review.  Ends with one adversarial review, of 3b and this phase.
+Each file alone at `-n 4`, with `--digit-bound=new`: every bounds test of the
+oracle passes, the 13 pending (the 10 rewrites, `sum-inf`, `sum-nan`,
+`exp-scale`) as strict passes and `arm-inf-other` at 9 digits; 252 model
+checks pass; `test_format_infer.py` fails the 4 that assert a precision it
+beats; `test_specialize.py` fails 4, each reading `by_expr`, the old store's.
 
-Same command as Phase 3b.
+Found here: a module-level cache in `symbolic.py` kept every interpreter alive
+(now on the analysis), and the oracle's precision test read `by_expr` (now
+format inference's own).
+
+**Time is the open problem** (Phase 4b): format inference on the fused-sum
+tree takes 5.8 s at 4 leaves and 39 s at 8 (v6: 1.7 s, 2.2 s).  Nearly all of
+it is z3's own checks (595 checks, about 8 ms each, at 4 leaves): the system is
+harder than v6's, not slower to build.  `SimpleSolver` saves about 15%.
+
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/analysis/test_digit_bound_model.py`
+
+### Phase 4b - Time
+
+Find why each check costs more than v6's, and fix what the measurements
+support.  Suspects, each measured alone on the call chains and fused-sum
+trees (`calls_exp.py`'s programs) and the 58 designs:
+
+- a boolean field of an element as `f(j) = 1` over an integer function, where
+  v6 had boolean-valued functions: the solver language may need them;
+- each query's guard named by a literal stated equal to it, where v6 passed
+  the guard to z3 as assumptions;
+- components merged through formula literals;
+- `SimpleSolver` for `Solver`.
+
+Then choose `k` (`CALL_DEPTH`) and check `BUDGET` against the knob rule (Open
+items), and end with one adversarial review, of 3b, 4 and this phase.
+
+Separate because it changes no answer: every bound the same as after Phase 4.
 
 ### Phase 5 - Lists of unknown length
 
-A length is an `int` or a solver term, as v6 (HANDOFF.md section 5): reads assume
-the index in range; a generic index ranges over `[0, n)` as a condition, so
-`n = 0` stays possible; whole-list facts hold where `n > 0`; a `for` over an
-unknown length is a map or the loop rule; rows of such a list are read-only.
+Mostly done in Phase 4: what is left is the Triton kernels' tests with
+`--digit-bound=new`, and any rule they show missing.
 
-Separate because about 35 places read a length, and the Triton kernels are
-its only users in the corpus.
-
-`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/backend/triton --digit-bound=new`
+`python -m pytest -n 4 tests/unit/backend/triton --digit-bound=new`
 
 ### Phase 6 - Switch over
 
@@ -386,7 +419,7 @@ Apart, a callee loses what relates it to its caller: a position the caller
 computed from other values.  In place, the cost grows with the call paths: a
 depth-4 chain took over 60 s with no limit.  Provisional: the smallest `k`
 with which the designs, shapes and unit suite keep v6's bounds and the
-`calls_exp.py` chains stay within v6's times; chosen in Phase 4.
+`calls_exp.py` chains stay within v6's times; chosen in Phase 4b.
 
 ### Is each of the analysis's knobs principled?
 
@@ -402,7 +435,7 @@ a named constant with its reason, not a setting; switches kept only for
 measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
 `BUDGET` counts the loop's own constraints, but how many a body adds depends
 on what is known on entry.  Provisional: port each as such a constant, with
-`BUDGET` checked against the rule in Phase 4.
+`BUDGET` checked against the rule in Phase 4b.
 
 ### Do `evaluation/`'s other solver backends learn the new forms?
 

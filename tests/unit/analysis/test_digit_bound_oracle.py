@@ -1977,7 +1977,8 @@ def test_a_position_is_finite_where_it_rounds() -> None:
     so `y * 1` is the other arm's 8 digits, and at most a carry more."""
     fn, arg_types = SHAPES['arm-inf-other']
     ast = monomorphize(fn, args=arg_types).ast
-    db = FormatInfer.analyze(ast, use_digit_bounds=True).digit_bound
+    info = FormatInfer.analyze(ast, use_digit_bounds=True)
+    db = info.digit_bound
     assert db is not None
-    (b,) = [db.bounds(e) for e in db.by_expr if e.format() == '(y * 1)']
+    (b,) = [db.bounds(e) for e in info.by_expr if e.format() == '(y * 1)']
     assert b is not None and b.prec <= 9
