@@ -106,17 +106,16 @@ type Heap = dict[ListObject, Contents]
 class Frame:
     """A call being evaluated: its function, its host values, format
     inference's view of it, the contexts around the statement being
-    evaluated, how each `with` resolves, and how deep in calls it is."""
+    evaluated, and how each `with` resolves."""
 
     fn: FuncDef
     env: ForeignEnv
     view: View
     ctxs: list[Fmt | None]
     scopes: dict
-    depth: int
 
     def copy(self) -> 'Frame':
-        return Frame(self.fn, self.env, self.view, list(self.ctxs), self.scopes, self.depth)
+        return Frame(self.fn, self.env, self.view, list(self.ctxs), self.scopes)
 
 
 @dataclass
@@ -159,8 +158,9 @@ class Interpreter:
     """A loop that is not a map is unrolled up to this many iterations ..."""
     BUDGET = 1500
     """... and until it has stated this many facts; the rest is the loop rule."""
-    CALL_DEPTH = 3
-    """A call deeper than this is analysed apart, in a system of its own."""
+    WORK = 600
+    """A call made once the system has stated this many facts is analysed
+    apart, in a system of its own."""
 
     sys: System
     arith: Arith
@@ -209,12 +209,12 @@ class Interpreter:
 
     # -- calls -------------------------------------------------------------
 
-    def run(self, fn: FuncDef, env: ForeignEnv, args: list[object], view: View, depth: int = 0) -> object:
+    def run(self, fn: FuncDef, env: ForeignEnv, args: list[object], view: View) -> object:
         """*fn* on the abstract values *args*; *view* is its format analysis."""
         names: Env = {a.name: v for a, v in zip(fn.args, args, strict=True) if isinstance(a.name, NamedId)}
         names[Exit.GO], names[Exit.RET] = True, None
         scopes = {sc.site: view.scopes.get(sc, sc.ctx) for sc in view.ctx_use.scopes}
-        frame = Frame(fn, env, view, [self.context(scopes.get(fn, fn.ctx))], scopes, depth)
+        frame = Frame(fn, env, view, [self.context(scopes.get(fn, fn.ctx))], scopes)
         if self.top is None:
             self.top = view
         self.root.owner[id(view)] = (self, view)
@@ -1217,8 +1217,8 @@ class Interpreter:
         sub = frame.view.view_of_call(e)
         if sub is None:
             raise Unsupported('a call format inference did not analyze')
-        if frame.depth >= self.CALL_DEPTH:
-            # deep enough: the callee on its own, and here some result
+        if self.sys.stated > self.WORK:
+            # too much to relate it to: the callee on its own, and here some result
             self.apart(fn, sub)
             self.forget(set(), _writes(fn), env)
             return ANY
@@ -1226,7 +1226,7 @@ class Interpreter:
             at = self.site(e, frame.view)
             self.inst.calls.setdefault(at, []).append((args, list(self.sys.guard), dict(self.lists.heap)))
             self.made.append((self.inst.calls, at))
-        return self.run(fn.ast, fn.env, args, sub, frame.depth + 1)
+        return self.run(fn.ast, fn.env, args, sub)
 
     def comprehension(self, e: ListComp, env: Env, frame: Frame) -> object:
         lists = self.lists

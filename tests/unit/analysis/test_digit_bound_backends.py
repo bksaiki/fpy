@@ -327,6 +327,9 @@ class TestTermManager:
         assert tm.or_(False, f) is f and tm.or_(f, True) is True
         assert tm.not_(tm.not_(f)) is f
         assert tm.ite(True, x, y) == x and tm.ite(f, y, y) == y
+        assert tm.implies(True, f) is f and tm.implies(f, True) is True and tm.implies(False, f) is True
+        assert tm.iff(f, f) is True and tm.iff(True, f) is f
+        assert tm.select(True, f, tm.le(y, 1)) is f
 
     def test_names_never_share_an_index(self):
         tm = TermManager()
@@ -414,3 +417,34 @@ class TestFacts:
         s.assume(Fact(tm.le(x, 5)))
         s.assume(Fact(tm.ge(x, 5)))
         assert s.maximize([t]) == [5 + 2995]
+
+    def test_implication_equivalence_and_choice(self):
+        tm, s = TermManager(), Z3Solver()
+        x, y, g = tm.var('x'), tm.var('y'), tm.literal()
+        s.assume(Fact(tm.implies(tm.lit(g), tm.le(x, 3))))
+        s.assume(Fact(tm.iff(tm.le(y, 0), tm.lit(g))))
+        s.assume(Fact(tm.le(x, 10)))
+        assert s.maximize([x]) == [10]
+        assert s.maximize([x], frozenset({g})) == [3]
+        h = tm.literal()
+        s.assume(Fact(tm.select(tm.lit(h), tm.le(y, -5), tm.ge(y, 5))))
+        assert s.maximize([y], frozenset({h})) == [-5]
+
+    def test_a_boolean_function(self):
+        """Equal arguments, equal truth values."""
+        tm, s = TermManager(), Z3Solver()
+        p = tm.function('p', 1, boolean=True)
+        i, j, x = tm.var('i'), tm.var('j'), tm.var('x')
+        s.assume(Fact(tm.implies(tm.pred(p, i), tm.le(x, 2))))
+        s.assume(Fact(tm.le(x, 9)))
+        s.assume(Fact(tm.eq(i, j)))
+        s.assume(Fact(tm.pred(p, j)))
+        assert s.maximize([x]) == [2]
+
+    def test_finding_a_value(self):
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        s.assume(Fact(tm.and_(tm.ge(x, 0), tm.le(x, 7))))
+        found = s.find(x, 5)
+        assert found is not None and 5 <= found <= 7
+        assert s.find(x, 8) is None

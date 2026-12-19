@@ -18,6 +18,10 @@ from .system import IntTerm, Unsupported
 
 __all__ = ['Params', 'SymbolicAnalysis', 'SymbolicDigitBound']
 
+_BIG = 1 << 20
+"""Past any digit position a format reaches: the top a search without a cap
+closes in from."""
+
 
 @dataclass(frozen=True)
 class Params:
@@ -70,7 +74,12 @@ class _Queries:
     def maximum(self, obj: IntTerm, where: Formula, floor: float, ceil: float) -> int | float:
         """The greater of *floor* and the greatest value of *obj* where
         *where* holds, given that *obj* stays within *ceil* there: `-inf`
-        where *where* cannot hold, `inf` where unbounded."""
+        where *where* cannot hold, `inf` where unbounded.
+
+        First the cap: reached, that is the answer; refuted, the search has a
+        top to close in from.  Then a value past *floor*; without a cap, a
+        nearer top in growing steps, each answer's value moving the bottom
+        up; then halving."""
         if floor >= ceil or where is False:
             return floor
         # the facts about every element, at the indices asked about by now
@@ -78,10 +87,30 @@ class _Queries:
         assuming = self._assuming(where)
         if isinstance(obj, int):
             return floor if obj <= floor or not self._satisfiable(assuming) else obj
-        if floor != -math.inf and not self.interpreter.sys.solver.reaches(obj, int(floor) + 1, assuming):
+        solver = self.interpreter.sys.solver
+        top = int(ceil) if not math.isinf(ceil) else _BIG
+        if solver.reaches(obj, top, assuming):
+            return ceil
+        found = solver.find(obj, None if math.isinf(floor) else int(floor) + 1, assuming)
+        if found is None:
             return floor
-        (r,) = self.interpreter.sys.solver.maximize([obj], assuming, [None if math.isinf(ceil) else int(ceil)])
-        return max(floor, r)
+        if found >= top:
+            return ceil
+        lo = int(found)
+        step, hi = 1, top
+        while math.isinf(ceil) and lo + step < hi:
+            found = solver.find(obj, lo + step, assuming)
+            if found is None:
+                hi = lo + step
+            else:
+                lo, step = max(lo + step, int(found) if not math.isinf(found) else lo + step), step * 2
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if solver.reaches(obj, mid, assuming):
+                lo = mid
+            else:
+                hi = mid
+        return lo
 
     def bounds(self, node: Expr, view: View) -> tuple[int | float, int | float, int | float] | None:
         """`(prec, exp, mag)` of *node* over the values with digits it takes

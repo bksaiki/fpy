@@ -5,22 +5,29 @@ One incremental z3 solver per component.  A maximum is found by bisection
 over satisfiability checks.
 """
 
+from collections.abc import Iterable
+
 import z3
 
 from .solver import (
     And,
     App,
+    Atom,
     Cmp,
     Constraint,
     Fact,
     Fn,
     Formula,
+    Iff,
+    Implies,
     Ite,
     Lit,
     Node,
     Not,
     Or,
+    Pred,
     Rel,
+    Select,
     Status,
     Term,
     _ComponentSolver,
@@ -62,19 +69,30 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
 
     def _to_z3(self, term: Term) -> z3.ArithRef:
         cached = self._encoded.get(term)
-        if cached is not None:
-            return cached
-        acc = z3.IntVal(term.const)
-        for v, c in term.coeffs:
-            if isinstance(v, _Var):
-                z = self._env.get(v)
-                if z is None:
-                    z = self._env[v] = z3.Int(f'{v.name}#{v.index}')
-            else:
-                z = self._node(v)
-            acc = acc + c * z
-        self._encoded[term] = acc
-        return acc
+        if cached is None:
+            cached = self._encoded[term] = self._sum(term.coeffs, term.const)
+        return cached
+
+    def _sum(self, coeffs: Iterable[tuple[Atom, int]], const: int) -> z3.ArithRef:
+        """`sum(c * atom) + const`, as z3 would be written it by hand: no unit
+        coefficients, no zero."""
+        parts: list[z3.ArithRef] = []
+        for v, c in coeffs:
+            z = self._atom(v)
+            parts.append(z if c == 1 else -z if c == -1 else c * z)
+        if const or not parts:
+            parts.append(z3.IntVal(const))
+        return parts[0] if len(parts) == 1 else z3.Sum(parts)
+
+    def _atom(self, v: Atom) -> z3.ArithRef:
+        if isinstance(v, _Var):
+            z = self._env.get(v)
+            if z is None:
+                z = self._env[v] = z3.Int(f'{v.name}#{v.index}')
+            return z
+        out = self._node(v)
+        assert isinstance(out, z3.ArithRef)
+        return out
 
     def _formula(self, f: Formula) -> z3.BoolRef:
         return z3.BoolVal(f) if isinstance(f, bool) else self._node(f)
@@ -101,23 +119,33 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
         match x:
             case Ite():
                 return z3.If(self._formula(x.cond), self._to_z3(x.then), self._to_z3(x.other))
-            case App():
+            case App() | Pred():
                 fn = self._fns.get(x.fn)
                 if fn is None:
-                    sorts = [z3.IntSort()] * (x.fn.arity + 1)
-                    fn = self._fns[x.fn] = z3.Function(f'{x.fn.name}#{x.fn.index}', *sorts)
+                    result = z3.BoolSort() if x.fn.boolean else z3.IntSort()
+                    sorts = [z3.IntSort()] * x.fn.arity
+                    fn = self._fns[x.fn] = z3.Function(f'{x.fn.name}#{x.fn.index}', *sorts, result)
                 return fn(*map(self._to_z3, x.args))
             case Lit():
                 return self._literal(x.literal)
             case Cmp():
-                t = self._to_z3(x.term)
-                return t <= 0 if x.op is Rel.LE else t == 0
+                # `t <= 0` as `lhs <= rhs`, each side's terms where they are positive
+                t = x.term
+                lhs = self._sum([(v, c) for v, c in t.coeffs if c > 0], max(t.const, 0))
+                rhs = self._sum([(v, -c) for v, c in t.coeffs if c < 0], max(-t.const, 0))
+                return lhs <= rhs if x.op is Rel.LE else lhs == rhs
             case And():
                 return z3.And(*map(self._formula, x.args))
             case Or():
                 return z3.Or(*map(self._formula, x.args))
             case Not():
                 return z3.Not(self._formula(x.arg))
+            case Implies():
+                return z3.Implies(self._formula(x.a), self._formula(x.b))
+            case Iff():
+                return self._formula(x.a) == self._formula(x.b)
+            case Select():
+                return z3.If(self._formula(x.cond), self._formula(x.then), self._formula(x.other))
             case _:
                 raise RuntimeError(f'unreachable: {x}')
 

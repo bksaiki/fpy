@@ -20,7 +20,22 @@ from enum import Enum, auto
 
 from .arith import Arith
 from .rounding import Fmt, Rounder, plain_specials
-from .solver import And, Atom, Cmp, Fn, Formula, Lit, Not, Or, Term, _Var
+from .solver import (
+    And,
+    Atom,
+    Cmp,
+    Fn,
+    Formula,
+    Iff,
+    Implies,
+    Lit,
+    Not,
+    Or,
+    Pred,
+    Select,
+    Term,
+    _Var,
+)
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
 
 __all__ = ['POISON', 'Contents', 'Either', 'Lazy', 'ListObject', 'Lists', 'NotMap']
@@ -468,8 +483,6 @@ class Lists:
     def reify(self, fn: Contents, t: IntTerm, v: object) -> object:
         """Name the element by the list's own functions of the index, so two
         index terms equal at run time name equal values."""
-        sys = self.sys
-        terms = sys.terms
         if isinstance(v, Lazy):
             v = v.get()
         if not fn.named:
@@ -482,38 +495,44 @@ class Lists:
             return v
         if fn.kind is ElementKind.NUM and kind is ElementKind.INT:
             assert isinstance(v, Num)
-            v, kind = sys.digits(v), ElementKind.NUM
+            v, kind = self.sys.digits(v), ElementKind.NUM
         if fn.kind is not None and fn.kind is not kind:
             return v
         if fn.funcs is None:
-            arity = {ElementKind.NUM: 5, ElementKind.INT: 3, ElementKind.BOOL: 1}[kind]
+            # an integer function for each position or value, a predicate for each kind
+            booleans = {ElementKind.NUM: (False, False, True, True, True), ElementKind.INT: (False, True, True),
+                        ElementKind.BOOL: (True,)}[kind]
             fn.kind = kind
-            fn.funcs = tuple(terms.function(f'element{i}', 1) for i in range(arity))
-        app = [terms.app(f, t) for f in fn.funcs]
-
-        def truth(x: Term) -> Formula:
-            return terms.eq(x, 1)
-
+            fn.funcs = tuple(self.sys.terms.function(f'element{i}', 1, b) for i, b in enumerate(booleans))
         # only names, so stated outright: nothing else speaks of them
         if kind is ElementKind.BOOL:
             b = as_formula(v)
-            sys.state(terms.iff(truth(app[0]), b))
-            return b if isinstance(b, bool) else truth(app[0])
+            named = self.sys.terms.pred(fn.funcs[0], t)
+            self.sys.state(self.sys.terms.iff(named, b))
+            return b if isinstance(b, bool) else named
         assert isinstance(v, Num)
         if kind is ElementKind.INT:
             assert v.val is not None and v.lim is not None
-            sys.state(terms.and_(terms.eq(app[0], v.val), terms.iff(truth(app[1]), v.lim[0]),
-                                 terms.iff(truth(app[2]), v.lim[1])))
+            val = self.sys.terms.app(fn.funcs[0], t)
+            below, above = (self.sys.terms.pred(f, t) for f in fn.funcs[1:])
+            self.sys.state(self.sys.terms.eq(val, v.val))
+            self.sys.state(self.sys.terms.iff(below, v.lim[0]))
+            self.sys.state(self.sys.terms.iff(above, v.lim[1]))
             if isinstance(v.val, int) and v.lim == (True, True):
                 r = v
             else:
-                r = sys.integer(_keep_int(v.val, app[0]), _keep(v.lim[0], truth(app[1])), _keep(v.lim[1], truth(app[2])))
+                r = self.sys.integer(_keep_int(v.val, val), _keep(v.lim[0], below), _keep(v.lim[1], above))
         else:
             assert v.msb is not None and v.lsb is not None and v.z is not None
-            sys.state(terms.and_(terms.eq(app[0], v.msb), terms.eq(app[1], v.lsb), terms.iff(truth(app[2]), v.z),
-                                 terms.iff(truth(app[3]), v.fin), terms.iff(truth(app[4]), v.nan)))
-            r = Num(_keep_int(v.msb, app[0]), _keep_int(v.lsb, app[1]), _keep(v.z, truth(app[2])),
-                    _keep(v.fin, truth(app[3])), _keep(v.nan, truth(app[4])), v.neg, q=v.q)
+            msb, lsb = (self.sys.terms.app(f, t) for f in fn.funcs[:2])
+            z, fin, nan = (self.sys.terms.pred(f, t) for f in fn.funcs[2:])
+            self.sys.state(self.sys.terms.eq(msb, v.msb))
+            self.sys.state(self.sys.terms.eq(lsb, v.lsb))
+            self.sys.state(self.sys.terms.iff(z, v.z))
+            self.sys.state(self.sys.terms.iff(fin, v.fin))
+            self.sys.state(self.sys.terms.iff(nan, v.nan))
+            r = Num(_keep_int(v.msb, msb), _keep_int(v.lsb, lsb), _keep(v.z, z), _keep(v.fin, fin),
+                    _keep(v.nan, nan), v.neg, q=v.q)
         if self.is_loose(v):
             self.loosen(r)
         return r
@@ -795,7 +814,7 @@ class Lists:
 
 
 def is_formula(x: object) -> bool:
-    return isinstance(x, (bool, Lit, Cmp, And, Or, Not))
+    return isinstance(x, (bool, Pred, Lit, Cmp, And, Or, Not, Implies, Iff, Select))
 
 
 def as_formula(x: object) -> Formula:

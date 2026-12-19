@@ -103,8 +103,7 @@ a bisection over solver checks, relying only on refutations.  As v6 has it
 - A statement with no rule is **abandoned**: what it binds becomes `ANY`,
   every list it could store into is forgotten.
 - A **call** is evaluated in the caller's system, or apart once the system
-  holds `WORK` (600) constraints.  The port decides by call depth instead
-  (below).
+  holds `WORK` (600) constraints.
 - **Caches**: every table may only identify what stands for one run-time
   value under one guard, and every table keyed by a term id holds the term
   (HANDOFF.md section 10's audit).
@@ -130,11 +129,6 @@ a bisection over solver checks, relying only on refutations.  As v6 has it
 - `Specialize` gets a continuation for a call analysed apart (v6 gives it
   none, so a spec of such a call has no bounds).
 - Only `Rounding.KEEPS_VALUES_IN_FORMAT = True`'s rule; no switch.
-- A call is analysed apart when it is more than `k` calls deep, not when the
-  system has grown past `WORK` constraints.  Keyed on system size, whether a
-  call keeps its relation to the caller depends on how much was evaluated
-  before it, so a rewrite or reordering could loosen a bound; keyed on depth
-  (k-limited context sensitivity), the same call is always treated the same.
 - An expression that is an integer on every run gets no bound: format
   inference has its range.  The current analysis bounds 319 such sites on the
   designs; answering them gave 53 tighter raw bounds, the same C++, and 20%
@@ -333,10 +327,39 @@ trees (`calls_exp.py`'s programs) and the 58 designs:
 - components merged through formula literals;
 - `SimpleSolver` for `Solver`.
 
-Then choose `k` (`CALL_DEPTH`) and check `BUDGET` against the knob rule (Open
-items), and end with one adversarial review, of 3b, 4 and this phase.
+Then check `BUDGET` against the knob rule (Open items), and end with one
+adversarial review, of 3b, 4 and this phase.
 
 Separate because it changes no answer: every bound the same as after Phase 4.
+
+**Done** except `BUDGET` and the review.  The gap was the port's departures
+from v6, not the interface; each was closed by doing what v6 does:
+
+- Calls: `CALL_DEPTH` (`k`) dropped for v6's `WORK`.  With `k` = 3 the 8-leaf
+  tree took 21.6 s (v6 1.75 s): every depth-1 call stays in one system.
+  With `k` = 0 it was faster than v6 but lost cross-call bounds (12
+  `test_format_infer.py` and 9 `test_specialize.py` failures, against 4 and 4).
+- Encoding: `Cmp` without unit coefficients or zero constants; `Implies`,
+  `Iff`, `Select` and boolean `Pred` nodes, encoded as z3's own; an element's
+  name stated one equation at a time, as v6 did, so `WORK` counts the same.
+- Queries: v6's search for a maximum (the cap first, then a value past the
+  floor from a model, growing steps that move the bottom to each model's
+  value, then halving), through a new solver primitive `find`.
+- Measured and not taken: `SimpleSolver`, guards passed as assumptions
+  rather than named by literals.
+
+Format inference with digit bounds, one process each, on mains power:
+
+| program | current | v6 | new |
+|---|---|---|---|
+| fused-sum tree, 4 / 8 / 16 leaves | 0.4 / 0.9 / 2.1 s | 1.2 / 2.1 / 2.7 s | 1.4 / 1.9 / 2.5 s |
+| call chain, depth 4 / 5 / 6 | 5.8 / 20.3 / 125 s | 4.6 / 8.5 / 19.2 s | 4.8 / 9.3 / 17.9 s |
+| 58 designs, analysis cache off | 79.8 s | 30.6 s | 32.8 s |
+| 58 designs, cache on (best per design, summed) | | 18.0 / 20.9 s | 20.1 / 21.3 s |
+
+Peak memory on the designs: current 371 MB, v6 403 MB, new 367 MB.  With the
+cache on, the current analysis takes 18.7 s a round: on the designs the new
+analysis is no faster than today; it is on the chains.
 
 ### Phase 5 - Lists of unknown length
 
@@ -413,18 +436,10 @@ against settled answers.
 
 ## Open items
 
-### What call depth `k` before a call is analysed apart?
-
-Apart, a callee loses what relates it to its caller: a position the caller
-computed from other values.  In place, the cost grows with the call paths: a
-depth-4 chain took over 60 s with no limit.  Provisional: the smallest `k`
-with which the designs, shapes and unit suite keep v6's bounds and the
-`calls_exp.py` chains stay within v6's times; chosen in Phase 4b.
-
 ### Is each of the analysis's knobs principled?
 
 v6 has fixed budgets: `UNROLL` (64 iterations) and `BUDGET` (1,500
-constraints a loop may add before the loop rule), `WORK` (replaced by `k`),
+constraints a loop may add before the loop rule), `WORK` (600 constraints),
 `Lists.DEPTH` (2 generations of index terms a "for every index" fact is
 stated at), `SUM_UNROLL` (1,024 elements of a sum rounded at each step), and
 `RUNGS` (the positions an integer's first digit is placed between).  `WORK`
@@ -435,7 +450,9 @@ a named constant with its reason, not a setting; switches kept only for
 measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
 `BUDGET` counts the loop's own constraints, but how many a body adds depends
 on what is known on entry.  Provisional: port each as such a constant, with
-`BUDGET` checked against the rule in Phase 4b.
+`BUDGET` checked against the rule in Phase 4b.  `WORK` stays as prototyped
+although it breaks the rule: keyed on depth instead, the same programs ran
+12x slower or lost cross-call bounds (Phase 4b).
 
 ### Do `evaluation/`'s other solver backends learn the new forms?
 

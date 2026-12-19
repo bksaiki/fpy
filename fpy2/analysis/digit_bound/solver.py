@@ -27,12 +27,16 @@ __all__ = [
     'Fact',
     'Fn',
     'Formula',
+    'Iff',
+    'Implies',
     'Ite',
     'Lit',
     'MeasuredSolver',
     'Not',
     'Or',
+    'Pred',
     'QueryRecord',
+    'Select',
     'Solver',
     'SolverStats',
     'Term',
@@ -55,12 +59,13 @@ class _Var:
 
 @dataclass(frozen=True)
 class Fn:
-    """An uninterpreted function from integers to an integer: equal
-    arguments, equal results."""
+    """An uninterpreted function from integers to an integer, or to a truth
+    value where *boolean*: equal arguments, equal results."""
 
     index: int
     name: str
     arity: int
+    boolean: bool = False
 
     def __repr__(self) -> str:
         return self.name
@@ -175,6 +180,15 @@ class App:
 
 
 @dataclass(frozen=True, eq=False)
+class Pred:
+    """``fn(*args)`` for a boolean *fn*: a formula."""
+
+    index: int
+    fn: Fn
+    args: tuple[Term, ...]
+
+
+@dataclass(frozen=True, eq=False)
 class Lit:
     """A literal, as a formula: what a query can assume."""
 
@@ -209,9 +223,33 @@ class Not:
     arg: 'Formula'
 
 
+@dataclass(frozen=True, eq=False)
+class Implies:
+    index: int
+    a: 'Formula'
+    b: 'Formula'
+
+
+@dataclass(frozen=True, eq=False)
+class Iff:
+    index: int
+    a: 'Formula'
+    b: 'Formula'
+
+
+@dataclass(frozen=True, eq=False)
+class Select:
+    """``then if cond else other``, for formulas."""
+
+    index: int
+    cond: 'Formula'
+    then: 'Formula'
+    other: 'Formula'
+
+
 type Atom = _Var | Ite | App
-type Node = Ite | App | Lit | Cmp | And | Or | Not
-type Formula = bool | Lit | Cmp | And | Or | Not
+type Node = Ite | App | Pred | Lit | Cmp | And | Or | Not | Implies | Iff | Select
+type Formula = bool | Pred | Lit | Cmp | And | Or | Not | Implies | Iff | Select
 
 
 @dataclass(frozen=True)
@@ -246,7 +284,7 @@ class TermManager:
         self._count += 1
         return self._count
 
-    def _node[N: (Ite, App, Lit, Cmp, And, Or, Not)](self, make: Callable[[int], N], *key: object) -> N:
+    def _node[N: (Ite, App, Pred, Lit, Cmp, And, Or, Not, Implies, Iff, Select)](self, make: Callable[[int], N], *key: object) -> N:
         """The node *key* names, made by *make* from a fresh index the first
         time; the key leads with the node's kind, so the cast holds."""
         node = self._nodes.get(key)
@@ -260,16 +298,21 @@ class TermManager:
     def literal(self) -> int:
         return self._next()
 
-    def function(self, name: str, arity: int) -> Fn:
-        return Fn(self._next(), name, arity)
+    def function(self, name: str, arity: int, boolean: bool = False) -> Fn:
+        return Fn(self._next(), name, arity, boolean)
 
     def lit(self, literal: int) -> Lit:
         return self._node(lambda i: Lit(i, literal), Lit, literal)
 
     def app(self, fn: Fn, *args: Term | int) -> Term:
-        assert len(args) == fn.arity, f'{fn} takes {fn.arity} arguments'
+        assert len(args) == fn.arity and not fn.boolean, f'{fn} takes {fn.arity} arguments to an integer'
         terms = tuple(map(_const, args))
         return Term(((self._node(lambda i: App(i, fn, terms), App, fn, terms), 1),), 0)
+
+    def pred(self, fn: Fn, *args: Term | int) -> Pred:
+        assert len(args) == fn.arity and fn.boolean, f'{fn} takes {fn.arity} arguments to a truth value'
+        terms = tuple(map(_const, args))
+        return self._node(lambda i: Pred(i, fn, terms), Pred, fn, terms)
 
     def ite(self, cond: Formula, then: Term | int, other: Term | int) -> Term:
         a, b = _const(then), _const(other)
@@ -337,14 +380,22 @@ class TermManager:
         return self._node(lambda i: Not(i, f), Not, f)
 
     def implies(self, a: Formula, b: Formula) -> Formula:
-        return self.or_(self.not_(a), b)
+        if a is True or b is True:
+            return b
+        if a is False:
+            return True
+        if b is False:
+            return self.not_(a)
+        return self._node(lambda i: Implies(i, a, b), Implies, a, b)
 
     def iff(self, a: Formula, b: Formula) -> Formula:
         if isinstance(a, bool):
             return b if a else self.not_(b)
         if isinstance(b, bool):
             return a if b else self.not_(a)
-        return self.and_(self.implies(a, b), self.implies(b, a))
+        if a is b:
+            return True
+        return self._node(lambda i: Iff(i, a, b), Iff, a, b)
 
     def select(self, cond: Formula, a: Formula, b: Formula) -> Formula:
         """``a if cond else b``, for formulas."""
@@ -364,7 +415,7 @@ class TermManager:
             return self.and_(self.not_(cond), b)
         if b is True:
             return self.or_(self.not_(cond), a)
-        return self.or_(self.and_(cond, a), self.and_(self.not_(cond), b))
+        return self._node(lambda i: Select(i, cond, a, b), Select, cond, a, b)
 
 
 def _parts(x: Node) -> Iterator[Term | Formula | Fn | int]:
@@ -372,7 +423,7 @@ def _parts(x: Node) -> Iterator[Term | Formula | Fn | int]:
     match x:
         case Ite():
             yield from (x.cond, x.then, x.other)
-        case App():
+        case App() | Pred():
             yield x.fn
             yield from x.args
         case Lit():
@@ -383,6 +434,10 @@ def _parts(x: Node) -> Iterator[Term | Formula | Fn | int]:
             yield from x.args
         case Not():
             yield x.arg
+        case Implies() | Iff():
+            yield from (x.a, x.b)
+        case Select():
+            yield from (x.cond, x.then, x.other)
         case _:
             raise RuntimeError(f'unreachable: {x}')
 
@@ -432,6 +487,18 @@ class Solver(Protocol):
 
         ``True`` where undecided: a ``False`` is a refutation every caller
         may rely on.
+        """
+        ...
+
+    def find(
+        self, objective: Term, k: int | None, assuming: frozenset[int] = frozenset(),
+    ) -> int | float | None:
+        """A value *objective* takes where it is at least *k* (where *k* is
+        given) under what was assumed, and the literals *assuming*.  One
+        query: one satisfiability check, and its model.
+
+        ``None`` is a refutation every caller may rely on; ``math.inf`` where
+        undecided, or where the model gives no value.
         """
         ...
 
@@ -1004,6 +1071,23 @@ class _ComponentSolver[S]:
             if self._bounds_under(literals).maximum(objective) < k:
                 return False
             return self._reaches(self._solver_for_vars(named), objective, k, literals)
+
+    def find(
+        self, objective: Term, k: int | None, assuming: frozenset[int] = frozenset(),
+    ) -> int | float | None:
+        named = self._term_keys(objective, stated=False)
+        if self._inconsistent:
+            return None
+        with self._query(named):
+            literals = self._assumed(named, assuming)
+            solver = self._solver_for_vars(named)
+            status = self._status(solver, literals, None if k is None else (objective, k))
+            if status is Status.UNSAT:
+                return None
+            if status is not Status.SAT:
+                return math.inf
+            found = self._value(solver, objective)
+            return math.inf if found is None else found
 
     def _guarding(self, named: set[int], assuming: frozenset[int]) -> frozenset[int]:
         """The literals of *assuming* the component of *named* is guarded by."""
