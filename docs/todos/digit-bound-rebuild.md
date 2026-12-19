@@ -368,6 +368,11 @@ Mostly done in Phase 4: what is left is the Triton kernels' tests with
 
 `python -m pytest -n 4 tests/unit/backend/triton --digit-bound=new`
 
+**Done.**  No rule was missing.  The one failure was `unfold_round._within`
+reading the old analysis's store; it now reads `bounds(e).mag`, the same
+maximum, which both analyses give.  236 pass under each analysis; the 152
+that need `torch` were skipped.
+
 ### Phase 6 - Switch over
 
 Format inference calls the new analysis, one round.  `Specialize` keys and

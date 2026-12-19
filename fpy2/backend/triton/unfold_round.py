@@ -3,6 +3,7 @@ triton backend: this backend's answers to :mod:`fpy2.backend.unfold_round`,
 plus dropping the fixed-point bounds a kernel could never check.
 """
 
+import math
 from fractions import Fraction
 
 from ...analysis import ContextUse, FormatAnalysis, FormatInfer
@@ -35,14 +36,12 @@ def _within(e: Expr, bound: Fraction, nmin: int, info: FormatAnalysis) -> bool:
     af = to_abstract(info.by_expr[e])
     if af is not None and max(abs(af.pos_bound), abs(af.neg_bound)) <= bound:
         return True
-    # the store says ``|e| < 2 ** (msb + 1)``, and rounding stays below the
+    # digit bounds say ``|e| < 2 ** (mag + 1)``, and rounding stays below the
     # next power of two when that power is on the grid
-    db = info.digit_bound
-    terms = db.by_expr.get(e) if db is not None else None
-    if db is None or terms is None or terms.msb is None:
+    b = info.digit_bound.bounds(e) if info.digit_bound is not None else None
+    if b is None or math.isinf(b.mag):
         return False
-    msb = db.store.maximum(terms.msb, db.query_at(e))
-    return isinstance(msb, int) and nmin < msb + 1 and 2 ** (msb + 1) <= bound
+    return nmin < b.mag + 1 and 2 ** (b.mag + 1) <= bound
 
 
 class _Unbound(DefaultTransformVisitor):
