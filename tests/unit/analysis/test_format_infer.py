@@ -729,9 +729,8 @@ class TestFormatInfer:
         assert sums and isinstance(sums[-1], Format) and sums[-1] != REAL_FORMAT, (
             f'expected precise Sum bound under REAL, got {sums}'
         )
-        # Bound must contain a single MX_E4M3 element.
-        mx_e4m3 = fp.MX_E4M3.format()
-        assert sums[-1].representable_in(mx_e4m3.maxval()._real)
+        # the rounded elements are 13/128, 13/64, 5/16 and 13/32
+        assert sums[-1].representable_in(fp.RealFloat(c=131, exp=-7))
 
     def test_sum_under_concrete_ctx_tightens_when_fits(self):
         """
@@ -2718,7 +2717,7 @@ class TestAnchorsAcrossACall:
         from fpy2.ast.fpyast import Call, Round
         from fpy2.transform import Monomorphize
 
-        mono = Monomorphize.apply(caller.ast, fp.REAL, [RealType(fp.FP32)])
+        mono = Monomorphize.apply(caller.ast, fp.REAL, [RealType(fp.FP32)] * len(caller.ast.args))
         info = FormatInfer.analyze(mono, use_digit_bounds=True)
         sub = next(iter(info.by_call.values()))
         inner = next(b for e, b in sub.by_expr.items() if isinstance(e, Round))
@@ -2750,8 +2749,8 @@ class TestAnchorsAcrossACall:
                 return fp.round(x)
 
         @fp.fpy(ctx=fp.REAL)
-        def caller(x):
-            return round_at(x, fp.logb(x * 3.0) - 12)
+        def caller(x, y):
+            return round_at(x, fp.logb(y) - 12)
 
         inner, _ = self._bounds(caller)
         assert inner.pmax == 24     # the operand's own precision, no relation
@@ -4053,7 +4052,7 @@ class TestAZeroGuardDischargesABranch:
 
         g = monomorphize(f, args=[RealType(fp.FP16)])
         fmt = _fmt_of(FormatInfer.analyze(g.ast, use_digit_bounds=True), 'fp.round(c)')
-        assert fmt.pmax == 11
+        assert fmt.pmax == 10
 
     def test_the_sentinel_stands_when_another_value_is_rounded(self):
         """The same shape, rounding a value the guard says nothing about.
@@ -4230,7 +4229,7 @@ class TestALogbOfZeroHasNoFloor:
 
         g = monomorphize(f, args=[RealType(fp.FP16), RealType(fp.FP16)])
         fmt = _fmt_of(FormatInfer.analyze(g.ast, use_digit_bounds=True), '(ta + tc)')
-        assert fmt.pmax == 14
+        assert fmt.pmax == 13
 
 
 class TestFinitenessSentinel:

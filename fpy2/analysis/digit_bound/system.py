@@ -70,6 +70,11 @@ class Num:
     val: IntTerm | None = None
     lim: tuple[Formula, Formula] | None = None
     q: Fraction | None = None
+    arms: int = 1
+    """How many arms its merges of branches add up to: a merge, its arms'
+    together; a rule's result, its largest operand's.  A value merged again
+    and again doubles each time, and a refutation walks every arm
+    (:attr:`Lists.ARMS`)."""
 
 
 class System:

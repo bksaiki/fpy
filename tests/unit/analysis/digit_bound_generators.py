@@ -65,10 +65,8 @@ def f(xs, ys, zss):
 '''
 
 
-def mixed(seed: int, contexts: tuple[str, ...] = ('SAT', 'SUB', 'EXP', 'fp.FP32', 'fp.INTEGER',
-                                                  'fp.MPFixedContext(-2, fp.RM.RTP)')) -> str:
-    """`f(xs, ys, zss)`: two lists of four and a list of two such rows.
-    Roundings draw from *contexts*."""
+def mixed(seed: int) -> str:
+    """`f(xs, ys, zss)`: two lists of four and a list of two such rows."""
     rng = random.Random(seed)
     lines: list[str] = []
     lists = ['xs', 'ys']
@@ -164,7 +162,8 @@ def mixed(seed: int, contexts: tuple[str, ...] = ('SAT', 'SUB', 'EXP', 'fp.FP32'
 
     def rounding() -> None:
         t = name('t')
-        emit(f'with {rng.choice(contexts)}:', f'    {t} = fp.round({num()} * {num()})')
+        ctx = rng.choice(['SAT', 'SUB', 'EXP', 'fp.FP32', 'fp.INTEGER', 'fp.MPFixedContext(-2, fp.RM.RTP)'])
+        emit(f'with {ctx}:', f'    {t} = fp.round({num()} * {num()})')
         nums.append(t)
 
     def operation() -> None:
@@ -216,10 +215,8 @@ def f(xs, us, x, y):
 '''
 
 
-def pairs(seed: int, reductions: tuple[str, ...] = ('sum(xs)', 'max(xs)', 'min(xs)', 'sum(xs) + xs[0]')) -> str:
-    """`f(xs, us, x, y)`: a list of four, a list of any length, two numbers.
-    Reductions under a context that substitutes for an infinity or a NaN
-    draw from *reductions*."""
+def pairs(seed: int) -> str:
+    """`f(xs, us, x, y)`: a list of four, a list of any length, two numbers."""
     rng = random.Random(seed)
     lines: list[str] = []
     nums = ['x', 'y', 'xs[0]', 'xs[3]']
@@ -345,7 +342,8 @@ def pairs(seed: int, reductions: tuple[str, ...] = ('sum(xs)', 'max(xs)', 'min(x
 
     def reduced_with_substitutes() -> None:
         r = name('r')
-        emit(f'with {rng.choice(["CI", "CN"])}:', f'    {r} = {rng.choice(reductions)}')
+        reduction = rng.choice(['sum(xs)', 'max(xs)', 'min(xs)', 'sum(xs) + xs[0]'])
+        emit(f'with {rng.choice(["CI", "CN"])}:', f'    {r} = {reduction}')
         nums.append(r)
 
     moves: list[Callable[[], None]] = [

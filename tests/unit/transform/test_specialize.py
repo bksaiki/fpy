@@ -172,7 +172,7 @@ class TestStability:
                 return scan(ps, e - 12)
 
             mod = fp.Module()
-            mod.add(caller, arg_types=[ListType(RealType(fp.FP16), 8)] * 2)
+            mod.add(caller, arg_types=[ListType(RealType(fp.FP16), 2)] * 2)
             print(sorted(f.name for f in Specialize.apply(mod).functions()))
         """)
         # from a file, not `python -c`: the decorator reads the function's

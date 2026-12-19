@@ -20,6 +20,7 @@ from fpy2.analysis.digit_bound import (
     Term,
     Z3Solver,
     solver_factory,
+    symbolic,
 )
 from fpy2.analysis.digit_bound.spaces import Binder, Key
 from fpy2.analysis.define_use import AssignDef, PhiDef
@@ -59,6 +60,12 @@ from .test_digit_bound_oracle import (
     _selections,
     _tuple_from_list,
 )
+
+
+@pytest.fixture(autouse=True)
+def _the_store_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Format inference calls the analysis these tests are of."""
+    monkeypatch.setattr(symbolic, 'SymbolicDigitBound', DigitBoundInfer)
 
 
 def _analyze(fn, args, lower=None):

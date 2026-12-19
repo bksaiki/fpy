@@ -19,6 +19,13 @@ from .system import IntTerm, Num, System
 __all__ = ['Arith', 'Remainder']
 
 
+def _of(r: Num, *operands: Num) -> Num:
+    """*r*, a rule's result from *operands*: as many arms as the most of
+    theirs."""
+    r.arms = max(x.arms for x in operands)
+    return r
+
+
 def _print(x: Num) -> Hashable:
     """What tells one value from another: two numbers with the same print are
     the same value in every run.  A constant is its value, an integer its
@@ -84,10 +91,11 @@ class Arith:
         hit = self._numbered.get(key)
         if hit is None:
             r = make()
-            if isinstance(r, Num):
-                self.sys.named(r)
-            elif isinstance(r, tuple) and isinstance(r[0], Num):
-                self.sys.named(r[0])
+            made = r[0] if isinstance(r, tuple) else r
+            if isinstance(made, Num):
+                self.sys.named(made)
+                if all(made is not x for x in args):
+                    _of(made, *args)
             hit = self._numbered[key] = (r, args)
         out, _ = hit
         # one key, one rule: what it made the first time
@@ -171,8 +179,8 @@ class Arith:
             return self.sys.const(-a.q)
         if a.val is not None:
             assert a.lim is not None
-            return self.sys.integer(-a.val, a.lim[1], a.lim[0])
-        return Num(a.msb, a.lsb, a.z, a.fin, a.nan, None if a.neg is None else self.sys.terms.not_(a.neg))
+            return _of(self.sys.integer(-a.val, a.lim[1], a.lim[0]), a)
+        return _of(Num(a.msb, a.lsb, a.z, a.fin, a.nan, None if a.neg is None else self.sys.terms.not_(a.neg)), a)
 
     def abs(self, a: Num) -> Num:
         if a.q is not None:
@@ -182,8 +190,8 @@ class Arith:
             lo, hi = a.lim
             v = a.val
             mag = v if isinstance(v, int) and v >= 0 else self.sys.ite(self.sys.terms.lt(v, 0), -v, v)
-            return self.sys.integer(mag, self.sys.terms.and_(lo, hi), self.sys.terms.or_(lo, hi))
-        return Num(a.msb, a.lsb, a.z, a.fin, a.nan, False)
+            return _of(self.sys.integer(mag, self.sys.terms.and_(lo, hi), self.sys.terms.or_(lo, hi)), a)
+        return _of(Num(a.msb, a.lsb, a.z, a.fin, a.nan, False), a)
 
     def fma(self, a: Num, b: Num, c: Num) -> Num:
         return self.plus(self.mul(a, b), c)
@@ -201,7 +209,7 @@ class Arith:
         self.sys.state(self.sys.terms.implies(self.sys.has_digits(r), self.sys.terms.and_(
             self.sys.terms.or_(self.sys.terms.and_(da, self.sys.terms.le(m, am + 1)), self.sys.terms.and_(db, self.sys.terms.le(m, bm + 1))),
             self.sys.terms.implies(da, self.sys.terms.ge(m, am)), self.sys.terms.implies(db, self.sys.terms.ge(m, bm)))))
-        return r
+        return _of(r, a, b)
 
     def logb(self, x: Num) -> Num:
         """The exponent of *x*: `-inf` of a zero, `+inf` of an infinity, a NaN
@@ -212,7 +220,7 @@ class Arith:
             return self.sys.const(msb)
         x = self.sys.digits(x)
         assert x.msb is not None and x.z is not None
-        return self.sys.integer(x.msb, x.fin, self.sys.terms.and_(self.sys.terms.not_(x.z), self.sys.terms.not_(x.nan)))
+        return _of(self.sys.integer(x.msb, x.fin, self.sys.terms.and_(self.sys.terms.not_(x.z), self.sys.terms.not_(x.nan))), x)
 
     def exp2(self, k: Num) -> Num | None:
         """`2 ** k` for an integer *k*: 0 at `-inf`, an infinity at `+inf`;
@@ -223,7 +231,7 @@ class Arith:
         if isinstance(k.val, int) and k.lim == (True, True):
             return self.sys.const(Fraction(2) ** k.val)
         lo, hi = k.lim
-        return Num(k.val, k.val, self.sys.terms.and_(lo, self.sys.terms.not_(hi)), lo, self.sys.terms.and_(self.sys.terms.not_(lo), self.sys.terms.not_(hi)), False)
+        return _of(Num(k.val, k.val, self.sys.terms.and_(lo, self.sys.terms.not_(hi)), lo, self.sys.terms.and_(self.sys.terms.not_(lo), self.sys.terms.not_(hi)), False), k)
 
     def extremum(self, xs: list[Num], greatest: bool) -> Num:
         """`max` (or `min`) of *xs*: one of them, and a NaN if any is."""
@@ -249,11 +257,11 @@ class Arith:
             self.sys.state(self.sys.terms.implies(self.sys.terms.and_(below, above), self.sys.terms.or_(*(
                 self.sys.terms.and_(*lim, self.sys.terms.eq(m, v)) for lim, v in zip(lims, vals, strict=True)
                 if lim is not None and v is not None))))
-            return self.sys.integer(m, below, above)
+            return _of(self.sys.integer(m, below, above), *xs)
         r = self.sys.digits(xs[0])
         for x in xs[1:]:
             r = self.sys.merge_nums(self.sys.flag(), self.sys.digits(x), r)
-        return r
+        return r if len(xs) == 1 else _of(r, *xs)
 
     # -- truth values ------------------------------------------------------
 
@@ -346,7 +354,7 @@ class Arith:
             neg = b.neg
         else:
             neg = self.sys.terms.select(signed, b.neg, self.sys.flag())
-        return Num(a.msb, a.lsb, a.z, a.fin, a.nan, neg)
+        return _of(Num(a.msb, a.lsb, a.z, a.fin, a.nan, neg), a, b)
 
     def div(self, a: Num, b: Num) -> Num:
         """`a / b`: its top digit is the operands' apart, or one lower; its
@@ -379,7 +387,7 @@ class Arith:
         fin = self.sys.terms.or_(self.sys.terms.not_(keep), d.fin)
         if nan is not False:
             z, fin = self.sys.terms.and_(self.sys.terms.not_(nan), z), self.sys.terms.and_(self.sys.terms.not_(nan), fin)
-        return Num(d.msb, d.lsb, z, fin, nan, False)
+        return _of(Num(d.msb, d.lsb, z, fin, nan, False), d)
 
     def rem(self, a: Num, b: Num, kind: Remainder) -> Num:
         """What is left of *a* after whole multiples of *b* (`Remainder`): a

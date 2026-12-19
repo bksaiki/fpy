@@ -410,6 +410,51 @@ draw every context and reduction again.
 
 Separate because it is the only phase that changes compiled output.
 
+**Done.**  Format inference calls the new analysis (the
+`--digit-bound=current` option swaps the old one back until Phase 7); it
+imports it lazily, as `alias.py` does `escape`, since the new analysis reads
+format inference's formats.  `Specialize` and the C++ compiler take the new
+`Params`; `_drop_dead_args` drops each run's argument with its parameter (it
+reindexed a key, so a spec would have been resumed with one argument too
+many).  A call site with any run analysed apart gives its spec no
+continuation: the spec is analysed on its own, as that run was.
+
+The switch showed a time cliff v6 shares (HANDOFF.md section 12): a branch
+merging into a value carried around an unrolled loop doubles the cases a
+refutation walks each iteration (`TestStability`'s program: 0.8, 1.9, 8, 42 s
+at 2, 4, 6, 8 elements; 0.76 s with the current analysis).  Fixed by a bound
+on the value: `Num.arms` counts the arms its merges add up to (a merge, its
+arms' together; a rule's result, its largest operand's), and a merge past
+`Lists.ARMS` (16) is joined to `ANY`, as the loop rule leaves a name.  Now
+bounded (7 s at 8 and 9 s at 16 elements, on battery), and every format on
+the 58 designs is unchanged.  The prototype's suggestion, the product of the
+operands' counts, joined at an `amd.cdna2.bf16_1k` flush test (independent
+flushes summed count 2^6) and loosened four of its formats.  Past the bound
+the 19 digits on `acc` are lost.  `many-arms` covers the join;
+`TestStability`'s list is 2 long.
+
+Tests: the four precision expectations, each checked by hand -- 10 digits
+for 11 and 13 for 14 (both exact), and the sum of four MX_E4M3 constants,
+now bounded by their actual sum (131/128) rather than an element's maximum.
+`TestAnchorsAcrossACall`'s "unrelated position", `logb(x * 3)`, is related
+(`logb(x)` + 1 or + 2; 11 digits, tight), so it now takes `logb(y)` of a second
+argument and keeps 24.  The `xfail`s and the generators' restrictions are
+gone, the generators' `contexts` and `reductions` parameters with them.  No
+store-count test was left outside the old analysis's own files;
+`test_digit_bound.py` puts the old analysis back for its tests until Phase 7.
+No consumer reads an integer site's bound: `_terms` keys on the runs, and
+`_within` falls back to formats where `bounds` is `None`.
+
+Format inference with digit bounds on the 58 designs, on mains power: 71.6 s
+with the current analysis and 29.6 s with the new, analysis cache off; 19.6 s
+and 22.7 s with it on.
+
+Compiled output: the C++ of the 58 designs differs from the current
+analysis's only in the 6 `amd.cdna3` designs' overflow-assert constants, each
+2-4x tighter.  `amd.cdna1.bf16` and `amd.cdna1.f16` are refused under both
+(no storage for `e_fdpa`'s `s85`).  `python -m tests.infra.backend.cpp`
+passes.
+
 `python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
 
 ### Phase 7 - Remove the old implementation
@@ -458,6 +503,16 @@ against settled answers.
   C++ on the 56 designs as Phase 6, 0 violations.
 
 ## Open items
+
+### Should a join past `ARMS` keep relations to the integers in scope?
+
+Joined to `ANY`, a value keeps only what format inference has, so `scan`
+loses its 19 digits past the bound (its last digit against the grid `n`).
+The prototype's proposal (HANDOFF.md section 12): at a join, ask the solver
+for the greatest `msb(v) - x` and `x - lsb(v)` for each integer `x` in scope
+and state them of the fresh value -- a relational join, needing the solver
+during the interpretation, which nothing does yet.  Provisional: `ANY`;
+reopen if a design loses a bound to the join.
 
 ### Is each of the analysis's knobs principled?
 

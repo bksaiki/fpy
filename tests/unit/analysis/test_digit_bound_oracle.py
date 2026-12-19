@@ -1853,17 +1853,7 @@ SHAPES = {
     'returned-pairs-merged': (_returned_pairs_merged, [*_F32, *_F32, *_F32]),
 }
 
-PENDING: dict[str, str] = {}
-"""Shapes the store is known to fail, by what fixes it: strict xfails until
-then."""
-
-
-def _shapes(names: list[str], pending: dict[str, str]) -> list:
-    return [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=pending[n]))
-            if n in pending else n for n in names]
-
-
-@pytest.mark.parametrize('shape', _shapes(list(SHAPES), PENDING))
+@pytest.mark.parametrize('shape', list(SHAPES))
 def test_the_store_holds_every_run(shape: str) -> None:
     fn, arg_types = SHAPES[shape]
     assert check(fn, arg_types) == []
@@ -1904,16 +1894,7 @@ def test_a_shape_stays_within_its_bounds(shape: str) -> None:
     assert check_bounds(fn, arg_types) == []
 
 
-FIXTURES_PENDING = {
-    'sum-inf': 'the current analysis drops a substituted infinity from a sum',
-    'sum-nan': 'the current analysis drops a substituted NaN from a sum',
-    'exp-scale': 'the current analysis asks an ExpContext for its negative maximum',
-}
-"""Fixtures the current analysis fails, by what fixes it: strict xfails until
-the switch."""
-
-
-@pytest.mark.parametrize('name', _shapes(list(FIXTURES), FIXTURES_PENDING))
+@pytest.mark.parametrize('name', list(FIXTURES))
 def test_a_fixture_stays_within_its_bounds(name: str) -> None:
     fx = FIXTURES[name]
     assert check_bounds(fx.fn, fx.arg_types, fx.runs, analyses=fx.analyses) == []
@@ -1925,24 +1906,15 @@ def test_a_generated_program_stays_within_its_bounds(seed: int, tmp_path: Path) 
     assert check_bounds(fn, [L4, L4]) == []
 
 
-MIXED_CONTEXTS = ('SAT', 'SUB', 'fp.FP32', 'fp.INTEGER', 'fp.MPFixedContext(-2, fp.RM.RTP)')
-"""Without `EXP` until the switch: the current analysis faults on an
-`ExpContext` (`exp-scale`)."""
-
-PAIRS_REDUCTIONS = ('max(xs)', 'min(xs)')
-"""Without `sum` until the switch: the current analysis drops a substituted
-infinity or NaN from one (`sum-inf`)."""
-
-
 @pytest.mark.parametrize('seed', range(SEEDS))
 def test_a_mixed_program_stays_within_its_bounds(seed: int, tmp_path: Path) -> None:
-    fn = load(mixed(seed, MIXED_CONTEXTS), tmp_path / f'mixed{seed}.py')
+    fn = load(mixed(seed), tmp_path / f'mixed{seed}.py')
     assert check_bounds(fn, [L4, L4, ListType(L4, 2)]) == []
 
 
 @pytest.mark.parametrize('seed', range(SEEDS))
 def test_a_pairs_program_stays_within_its_bounds(seed: int, tmp_path: Path) -> None:
-    fn = load(pairs(seed, PAIRS_REDUCTIONS), tmp_path / f'pairs{seed}.py')
+    fn = load(pairs(seed), tmp_path / f'pairs{seed}.py')
     r = RealType(fp.FP32)
     assert check_bounds(fn, [L4, ListType(r, None), r, r], pair_inputs(seed)) == []
 
@@ -1957,21 +1929,13 @@ def _round_precs(info: FormatAnalysis) -> list[int | float]:
     return out
 
 
-REWRITES_PENDING = {
-    name: 'the current analysis loses the bound across this rewrite'
-    for name in ('reversed_read', 'running_max_index', 'max_of_halves', 'explicit_max', 'inline_logb',
-                 'strided', 'round_recomputed', 'while_round', 'two_pass_inplace', 'shifted')
-}
-
-
-@pytest.mark.parametrize('name', _shapes(list(REWRITES), REWRITES_PENDING))
+@pytest.mark.parametrize('name', list(REWRITES))
 def test_a_rewrite_keeps_the_bound(name: str) -> None:
     """Ten binades below the largest product: ten digits."""
     ast = monomorphize(REWRITES[name], args=[L4, L4]).ast
     assert all(p <= 10 for p in _round_precs(FormatInfer.analyze(ast, use_digit_bounds=True)))
 
 
-@pytest.mark.xfail(strict=True, reason='the current analysis gives 11 digits')
 def test_a_position_is_finite_where_it_rounds() -> None:
     """The arm that makes `d` infinite cannot reach the rounding at `d - 30`,
     so `y * 1` is the other arm's 8 digits, and at most a carry more."""

@@ -177,6 +177,9 @@ class Lists:
     SUM_UNROLL = 1024
     """A sum whose every partial sum is rounded is followed up to this many
     elements."""
+    ARMS = 16
+    """A merge of branches with more arms than this (:attr:`Num.arms`) is
+    joined: a value of which only what format inference has is known."""
 
     sys: System
     arith: Arith
@@ -394,7 +397,15 @@ class Lists:
             some = self.loosen(sys.num('any')) if isinstance(other, Num) else sys.flag()
             return self.loosen(self.merge(c, some if a is ANY else a, some if b is ANY else b))
         if isinstance(a, Num) and isinstance(b, Num):
-            return sys.merge_nums(c, a, b)
+            arms = a.arms + b.arms
+            if arms > self.ARMS:
+                # too many for a refutation to walk: let them go, as the loop
+                # rule lets go of what a body assigns
+                return ANY
+            r = sys.merge_nums(c, a, b)
+            if r is not a:
+                r.arms = arms
+            return r
         if is_formula(a) and is_formula(b):
             return sys.terms.select(c, as_formula(a), as_formula(b))
         if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
@@ -533,6 +544,7 @@ class Lists:
             self.sys.state(self.sys.terms.iff(nan, v.nan))
             r = Num(_keep_int(v.msb, msb), _keep_int(v.lsb, lsb), _keep(v.z, z), _keep(v.fin, fin),
                     _keep(v.nan, nan), v.neg, q=v.q)
+        r.arms = v.arms
         if self.is_loose(v):
             self.loosen(r)
         return r

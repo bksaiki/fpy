@@ -520,6 +520,19 @@ def returns_made(x, y):
     return r[0] * 3
 
 
+@fp.fpy(ctx=fp.REAL)
+def many_arms(xs):
+    acc = 0.0
+    for x in xs:
+        if x > 0:
+            acc = acc + x
+        else:
+            acc = acc - x
+        if acc > 4:
+            acc = acc * 2
+    return acc * 3
+
+
 # -- early returns and helpers, as a design might be written -------------
 
 @fp.fpy(ctx=fp.REAL)
@@ -786,6 +799,7 @@ FIXTURES = {
     'scatter': Fixture(scatter, [R], [[W]]),
     'store-before-made': Fixture(store_before_made, [R, R], [[W, 5.0]]),
     'returns-made': Fixture(returns_made, [R, R], [[W, 5.0]]),
+    'many-arms': Fixture(many_arms, [L], [[[W, 1.0, -1.0, 2.0]], [[1.0, -W, 3.0, -0.5]]]),
     'guard-first': Fixture(guard_first, [L, L]),
     'nested-return': Fixture(nested_return, [L, L]),
     'return-in-loop': Fixture(return_in_loop, [L, L]),
