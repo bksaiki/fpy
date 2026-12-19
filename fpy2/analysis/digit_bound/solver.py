@@ -339,6 +339,33 @@ class TermManager:
     def implies(self, a: Formula, b: Formula) -> Formula:
         return self.or_(self.not_(a), b)
 
+    def iff(self, a: Formula, b: Formula) -> Formula:
+        if isinstance(a, bool):
+            return b if a else self.not_(b)
+        if isinstance(b, bool):
+            return a if b else self.not_(a)
+        return self.and_(self.implies(a, b), self.implies(b, a))
+
+    def select(self, cond: Formula, a: Formula, b: Formula) -> Formula:
+        """``a if cond else b``, for formulas."""
+        if isinstance(cond, bool):
+            return a if cond else b
+        if a is b:
+            return a
+        if a is True and b is False:
+            return cond
+        if a is False and b is True:
+            return self.not_(cond)
+        if b is cond or b is False:
+            return self.and_(cond, a)
+        if a is cond or a is True:
+            return self.or_(cond, b)
+        if a is False:
+            return self.and_(self.not_(cond), b)
+        if b is True:
+            return self.or_(self.not_(cond), a)
+        return self.or_(self.and_(cond, a), self.and_(self.not_(cond), b))
+
 
 def _parts(x: Node) -> Iterator[Term | Formula | Fn | int]:
     """What node *x* is built from: a literal as its number."""

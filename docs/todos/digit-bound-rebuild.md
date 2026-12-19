@@ -222,25 +222,49 @@ inside its formula; the new analysis states such facts directly.
 
 `python -m pytest -n 8 tests/unit/analysis/test_digit_bound_backends.py tests/unit/analysis/test_digit_bound_oracle.py`
 
-### Phase 3 - Values, rules, control and calls
+### Phase 3a - Values and rules
 
-New implementation beside the old, not yet called by format inference:
-`core`, `rules`, `rounding`, the scalar half of `exec`, and `solve`, stating
-its constraints through the solver interface.
-Branches, early returns, `while` and `for` over ranges (unrolled, budget, loop
+**Done.**  The pieces with no walk in them, by composition rather than the
+prototype's chain of mixins (the behaviour is the prototype's, rule by rule):
+
+- `system.py`: `System` -- the `TermManager`, the solver (`default_solver`, so
+  `solver_factory` reaches it), the guard (`state`, `hold`, `assume`, `under`,
+  `guarded`, `truth`, keyed by node identity) -- and `Num`, with the number
+  makers (`num`, `named`, `const`, `special`, `integer`, `digits`,
+  `merge_nums`).  What is known outright stays an `int` or `bool`.
+- `arith.py`: `Arith`, the exact rules and value numbering (`once`, `unique`).
+  The predicates are one method each; `Remainder` is an enum.
+- `rounding.py`: `Rounder`, the one rounding rule, and `probe`.  Cases and
+  outcomes are enums.  A wrapping context is found by asking it, not by
+  reading an `overflow` attribute: two values past the largest, `2 ** t`
+  apart, closer than any wrap's modulus, land apart only where it wraps.  The
+  rounding mode is `Context.rounding_mode()`.  `KEEPS_VALUES_IN_FORMAT` is
+  gone; its rule is the only one.
+
+`test_digit_bound_rules.py` is the prototype's `check_rules.py` with the last
+review's operands of known sign against one-sided and asymmetric formats:
+satisfiability through the solver's own refutations (each check's pins under
+a literal of its own).  A sample of operands and contexts by default (139
+tests, 49 s at `-n 8`); every one with `DIGIT_BOUND_RULES=full`.  A rule
+weakened by one digit (`mul`'s last digit) gives 183 violations.
+
+Building z3 terms through its Python API is most of the time here, as it
+will be for the analysis: measure in Phase 6 before tuning the encoder.
+
+`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_rules.py`
+
+### Phase 3b - Control and calls
+
+The walk over the scalar half of the language, in the prototype's terms:
+branches, early returns, `while` and `for` over ranges (unrolled, budget, loop
 rule), abandoned statements, calls in place and apart (by call depth),
-queries.  Bug A fixed.
-A `--digit-bound=new` pytest option (`tests/conftest.py`) swaps it in for
-`DigitBoundInfer`, as `ixfn_plugin.py` does.
+queries.  Bug A fixed.  A `--digit-bound=new` pytest option
+(`tests/conftest.py`) swaps it in for `DigitBoundInfer`, as `ixfn_plugin.py`
+does.  `check_model.py` comes with it: every run of a fixture is a model of
+the system.
 
-The rule oracle comes with it: `check_rules.py` as a test, each rule against
-`fpy2.ops`, extended to operands of known sign against one-sided and
-asymmetric formats in every rounding and overflow mode (the last review's
-`r5_rules.py`: 744 contexts, 0 violations on v6).  And `check_model.py`:
-every run of a fixture is a model of the system.
-
-Separate because it is half the analysis with no list in it, and reviewable
-against `digit-bound.md` section 4 alone.  Ends with one adversarial review.
+Separate from 3a because the rules are checked alone, against `fpy2.ops`; the
+walk is checked against runs.  Ends with one adversarial review.
 
 `python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/analysis/test_digit_bound_rules.py --digit-bound=new`
 
@@ -253,7 +277,7 @@ element, reductions, rows.  Bug B fixed.
 Separate because this is where most of the reviews' bugs lived; it gets its
 own review.  Ends with one adversarial review.
 
-Same command as Phase 3.
+Same command as Phase 3b.
 
 ### Phase 5 - Lists of unknown length
 
@@ -341,7 +365,7 @@ Apart, a callee loses what relates it to its caller: a position the caller
 computed from other values.  In place, the cost grows with the call paths: a
 depth-4 chain took over 60 s with no limit.  Provisional: the smallest `k`
 with which the designs, shapes and unit suite keep v6's bounds and the
-`calls_exp.py` chains stay within v6's times; chosen in Phase 3.
+`calls_exp.py` chains stay within v6's times; chosen in Phase 3b.
 
 ### Is each of the analysis's knobs principled?
 
@@ -357,7 +381,7 @@ a named constant with its reason, not a setting; switches kept only for
 measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
 `BUDGET` counts the loop's own constraints, but how many a body adds depends
 on what is known on entry.  Provisional: port each as such a constant, with
-`BUDGET` checked against the rule in Phase 3.
+`BUDGET` checked against the rule in Phase 3b.
 
 ### Do `evaluation/`'s other solver backends learn the new forms?
 
