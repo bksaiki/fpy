@@ -1,16 +1,20 @@
 """
-A store-level soundness checker for digit-bound inference, and a generator of
-small programs to aim it at.
+Soundness checkers for digit-bound inference, and a generator of small
+programs to aim them at.
 
 :func:`check` runs a program on adversarial inputs and holds every finite value
 it computes against what the store claims of it: alone, and paired with each
 other value at the same point, in its loop body or around it.  Most
 unsoundness the store can harbor reaches no inferred format, so this looks at
 the store itself (`docs/todos/digit-bound.md`, section 5).
+
+:func:`check_bounds` holds every value against the public
+`DigitBoundAnalysis.bounds`, whatever implementation is behind it.
 """
 
 import ast as pyast
 import importlib.util
+import math
 import random
 import sys
 from collections import defaultdict
@@ -20,7 +24,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import fpy2 as fp
-from fpy2.analysis import FormatInfer
+from fpy2.analysis import FormatInfer, memo
 from fpy2.analysis.digit_bound import DigitBoundAnalysis, DigitBoundInfer, Term, Terms
 from fpy2.analysis.format_infer import AbstractFormat
 from fpy2.ast.fpyast import Call, Expr, ForStmt, FuncDef, ListComp, WhileStmt
@@ -188,6 +192,10 @@ def _digits(v: Float) -> tuple[int, int]:
     return v.e, v.exp + (v.c & -v.c).bit_length() - 1
 
 
+_UNSIZED = 3
+"""The length :func:`_inputs` gives a list of unknown length, besides empty."""
+
+
 def _inputs(arg_types: list[Type], seed: int = 0) -> list[list[Any]]:
     """Each list with one element at its format's largest magnitude and the
     rest at its smallest, the reverse, and one zero, infinity or NaN -- where
@@ -210,10 +218,13 @@ def _inputs(arg_types: list[Type], seed: int = 0) -> list[list[Any]]:
             case _:
                 return t.fmt.zero()
 
+    def length(t: ListType) -> int:
+        return _UNSIZED if t.length is None else t.length
+
     def fill(t: Type, leaf: Callable[[RealType, int], Float], k: int = 0) -> Any:
         """A value of *t*, element `k` of each innermost list `leaf(elt, k)`."""
         if isinstance(t, ListType):
-            return [fill(t.elt, leaf, i) for i in range(t.length)]
+            return [fill(t.elt, leaf, i) for i in range(length(t))]
         assert isinstance(t, RealType)
         return leaf(t, k)
 
@@ -221,7 +232,9 @@ def _inputs(arg_types: list[Type], seed: int = 0) -> list[list[Any]]:
         return [neg(x) for x in v] if isinstance(v, list) else -v
 
     def width(t: Type) -> int:
-        return width(t.elt) if isinstance(t, ListType) and isinstance(t.elt, ListType) else getattr(t, 'length', 1)
+        if not isinstance(t, ListType):
+            return 1
+        return width(t.elt) if isinstance(t.elt, ListType) else length(t)
 
     def at(p: int, here: str, rest: str) -> Callable[[RealType, int], Float]:
         return lambda e, i: scalar(e, here if i == p else rest)
@@ -232,6 +245,9 @@ def _inputs(arg_types: list[Type], seed: int = 0) -> list[list[Any]]:
             runs.append([fill(t, at(p, here, rest)) if isinstance(t, ListType) else scalar(t, here)
                          for t in arg_types])
     runs.append([neg(a) for a in runs[0]])
+    if any(isinstance(t, ListType) and t.length is None for t in arg_types):
+        runs.append([[] if isinstance(t, ListType) and t.length is None else a
+                     for t, a in zip(arg_types, runs[0], strict=True)])
     for j in range(len(arg_types) if len(arg_types) > 1 else 0):
         for kind in ('inf', 'nan'):
             runs.append([fill(t, at(-1, '', kind if a == j else 'big')) for a, t in enumerate(arg_types)])
@@ -395,6 +411,67 @@ def check(fn: fp.Function, arg_types: list[Type]) -> list[str]:
         for lits, (d, where) in ranked:
             if not store.reaches([(t, d)], lits):
                 bad.append(f'{where} = {d}, above every bound')
+    return list(dict.fromkeys(bad))
+
+
+# -- the bounds against runs ----------------------------------------------
+
+type Arg = float | int | Fraction | list[Arg]
+"""An input as a test writes it."""
+
+
+def _arg(a: Arg) -> Any:
+    """*a* as an interpreter value: exactly, where it is finite."""
+    if isinstance(a, list):
+        return [_arg(x) for x in a]
+    if isinstance(a, float) and not math.isfinite(a):
+        return Float.from_float(a)
+    return Float.from_rational(Fraction(a))
+
+
+def check_bounds(
+    fn: fp.Function, arg_types: list[Type], runs: list[list[Arg]] | None = None, *, analyses: int = 2,
+) -> list[str]:
+    """Every value a run of *fn* takes outside the bound
+    `DigitBoundAnalysis.bounds` gives its expression, at its call site for a
+    callee's.  Runs *runs*, else adversarial inputs.  The function is analyzed
+    *analyses* times in one process and the last is checked, as a compiler
+    does: a cache keyed by a freed term can collide only then."""
+    mono = monomorphize(fn, args=arg_types)
+    ast = mono.ast
+    with memo.disabled():
+        for _ in range(analyses):
+            info = FormatInfer.analyze(ast, use_digit_bounds=True)
+    db = info.digit_bound
+    if db is None:
+        return []
+    # hook index -> [greatest first digit, least last digit, most digits]
+    seen: dict[int, list[int]] = {}
+
+    def observe(i: int, v: Any) -> Any:
+        for x in map(_finite, _leaves(v)):
+            if x is not None and x.is_nonzero():
+                e, g = _digits(x)
+                s = seen.setdefault(i, [e, g, e - g + 1])
+                s[:] = max(s[0], e), min(s[1], g), max(s[2], e - g + 1)
+        return v
+
+    compiler = _Counting(ast, mono.env, observe, db)
+    run = compiler.compile()
+    ctx = get_default_interpreter()._func_ctx(ast, fp.REAL)
+    args = [[_arg(a) for a in r] for r in runs] if runs is not None else _inputs(arg_types)
+    for r in args:
+        try:
+            run(*[to_value(a) for a in r], __ctx__=ctx)
+        except Exception:  # noqa: BLE001, S112 -- what it computed before stopping still counts
+            continue
+
+    bad = []
+    for i, (e, g, p) in seen.items():
+        site = compiler.sites[i]
+        b = site.db.bounds(site.e)
+        if b is not None and (p > b.prec or g < b.exp or e > b.mag):
+            bad.append(f'{site.e.format()}: {p} digits from {g} to {e}, bound {b}')
     return list(dict.fromkeys(bad))
 
 

@@ -1,0 +1,347 @@
+# Digit-bound inference: rebuild as symbolic execution
+
+Implementation plan.  The design is settled; what follows is the phase
+breakdown, one phase per commit.
+
+## Working policy
+
+- **Pause after each phase for review.**  Do not begin the next phase until
+  the current one has been looked at.
+- **Do not commit.**  The working tree stays dirty; the repository owner
+  commits.
+- **Run only the tests relevant to the phase.**  The full suites run once,
+  after the last phase.
+- **One heavy job at a time.**  The unit suite, a long check, or one review
+  agent; never in parallel, and no agent starts agents of its own.
+- **Comments stay succinct**; process notes -- what was tried, what a phase
+  decided -- belong here, not in source comments.
+- **Design docs are synced after the last phase**, so they never describe an
+  intermediate state.  Each phase records its decisions here instead.
+- **Design docs stay succinct**: only what a reader needs to understand the
+  current implementation.
+
+## Context
+
+`fpy2/analysis/digit_bound/` (5,100 lines) bounds the precision of values
+rounded at run-time positions; `docs/todos/digit-bound.md` is its contract.
+It summarizes: one set of variables stands for every iteration and every list
+element, related through index spaces, with copies (materialization) and
+replay for any fact across two indices.  Format inference reads it as a
+reduced product iterated up to `FormatInfer.REFINE_ROUND_LIMIT` (8) rounds.
+The doc's own open question ("values across iterations") is where it loses
+precision, and each benchmark has needed a rule of its own.
+
+A prototype by another agent replaces the model with **bounded symbolic
+execution** over z3.  Its final version, `digit-bound/digit-bound-ixfn-v6.zip`
+(untracked), is the reference for this plan: `ixfn/` is 2,961 lines in six
+files (`core`, `rules`, `rounding`, `lists`, `exec`, `solve`), plus
+`adapter.py`, which swaps it in for `DigitBoundInfer`, and its checks.
+Reproduced on 2026-12-18 against `main` (776cf18f):
+
+| check | current | prototype (v6) |
+|---|---|---|
+| 58 MMA-Sim designs | 56 compile | the same 56; C++ identical on 50, the other 6 (`amd.cdna3.*`) with overflow-assert constants 1-2 bits tighter |
+| raw bounds on the designs, 369 real-valued expressions | | 226 tighter, 143 same, 0 looser |
+| integer-valued sites on the designs | 319 bounded | not answered (final formats never looser) |
+| 135 oracle shapes | | 0 looser final formats |
+| 18 rewrites of one kernel bounded | 6 | 18 |
+| format-inference rounds needed | up to 8 | 1 |
+| unit suite swapped in (without `test_digit_bound.py`) | | 5 fail: 4 assert a precision it beats, 1 counts the old solver's stores |
+| analysis call, 58 designs | 20.2 s | 21.4 s |
+| compiling the 56 | 51.0 s | 49.1 s |
+| format inference on a call chain, depth 5 / 6 | 18.4 s / > 60 s | 7.2 s / 14.5 s |
+
+The precision is robust to program form -- inlined, lowered, rewritten --
+which is what schedules (`fpy2/strategies`) need: a rewrite should not lose a
+bound.
+
+**Soundness.**  Four adversarial reviews (`digit-bound/REVIEW*.md`) found 10,
+8, 6 and then 2 bugs, each a real run outside a reported bound; all but the
+last two are fixed in v6, with their programs in `bugs.py`.  The current
+analysis is sound on every one except `sum_inf`, and faults on `exp_scale`.  The two
+left, both sound in the current analysis:
+
+| # | bug | where | fix |
+|---|---|---|---|
+| A | an `ANY` value given an integer range by format inference is taken to be finite, though the format has ±inf (`logb` after a havocked loop or a call analysed apart) | `Exec.resolve` | finite only where `not view.has_non_finite(e)`, as `Exec.input` does |
+| B | a stepped `range` states `lo <= v < hi` outright, so every run takes the range non-empty | `Exec.range`, `some` | `hold`, not `state` |
+
+The prototype's checks: `check_rules.py` (each rule against `fpy2.ops`),
+`check_reference.py` (shortcuts off), `sound.py` (every bound against runs),
+`check_model.py` (every run is a model of the system), `check_callees.py`
+(callee expressions call by call), `mutate.py`, and the `mixgen`/`pairgen`
+generators.  The code does not follow `~/.claude/CODE_STYLE.md`, and it builds
+z3 terms directly rather than going through the solver interface
+(`solver.py`).  So the plan reimplements it; nothing is moved in as-is.
+
+## Design
+
+### Model
+
+One abstract run of the function builds one constraint system; each bound is
+a bisection over solver checks, relying only on refutations.  As v6 has it
+(HANDOFF.md section 2):
+
+- A number is its kinds (finite, NaN, zero) and, where it has digits, the
+  positions of its first and last digit.  An integer the program computes
+  with (index, length, `logb`) is followed exactly, with flags for `±inf`.
+- **The guard**: the conditions under which evaluation runs.  `state(c)`
+  holds outright, `hold(c)` where the guard does.  Rules are total, so they
+  are stated outright, and the same operation on the same operands is one
+  value (`once`).
+- **One rounding rule**: an operand is of exactly one case (NaN, infinity,
+  zero, wrong sign, below the smallest, past the largest, none); what the
+  context does in each is asked of the context object.  No context class is
+  named.
+- **Lists** are objects whose contents are a function from index to element;
+  a store makes "the old list except element `k`, where the guard at the
+  store holds".  Facts about every element are stated at the index terms in
+  play, each under its range.  A length is an `int` or a solver term.
+- **Loops**, in the first way that applies: once at a generic index (a map,
+  checked at run time by poisoning what an iteration binds), unrolled up to a
+  budget, or the loop rule (the body once from a forgotten state).
+- A statement with no rule is **abandoned**: what it binds becomes `ANY`,
+  every list it could store into is forgotten.
+- A **call** is evaluated in the caller's system, or apart once the system
+  holds `WORK` (600) constraints.  The port decides by call depth instead
+  (below).
+- **Caches**: every table may only identify what stands for one run-time
+  value under one guard, and every table keyed by a term id holds the term
+  (HANDOFF.md section 10's audit).
+
+### What changes from the prototype
+
+- Project style: annotated classes, `match` with `case _` raising, no
+  `getattr`, no module-level caches keyed by `id`.
+- Every query goes through the solver interface, as the current analysis's
+  do.  Its constraint language -- linear integer terms, `LE`/`EQ`/`LE_MAX`,
+  guards that are conjunctions of literals -- grows to what the new analysis
+  states: boolean structure over conditions (`and`, `or`, `not`, implication),
+  `if`-terms, and an uninterpreted function per list.  Bounds stay
+  refutation-only (`reaches`).
+- Bugs A and B fixed, with their programs as tests.
+- `_STORES` becomes `Escape.analyze(fn.ast).written` (memoized).
+- `refine` and the round loop go: one walk after format inference's first
+  pass (`FormatInfer.analyze`'s `pass_`, `ceiling`, `REFINE_ROUND_LIMIT`,
+  `DigitBoundAnalysis.refine`).
+- A store into a host list is refused: foreign values are immutable,
+  contents included.  Enforcing that in the front end and interpreter is a
+  separate change.
+- `Specialize` gets a continuation for a call analysed apart (v6 gives it
+  none, so a spec of such a call has no bounds).
+- Only `Rounding.KEEPS_VALUES_IN_FORMAT = True`'s rule; no switch.
+- A call is analysed apart when it is more than `k` calls deep, not when the
+  system has grown past `WORK` constraints.  Keyed on system size, whether a
+  call keeps its relation to the caller depends on how much was evaluated
+  before it, so a rewrite or reordering could loosen a bound; keyed on depth
+  (k-limited context sensitivity), the same call is always treated the same.
+- An expression that is an integer on every run gets no bound: format
+  inference has its range.  The current analysis bounds 319 such sites on the
+  designs; answering them gave 53 tighter raw bounds, the same C++, and 20%
+  more time.  Revisit if a consumer needs one.
+- No `classes` parameter: value classes stated as facts changed no final
+  format on the designs, shapes, rewrites, corners, exits, review programs or
+  60 mixed programs.
+- `sum_inf` and `sum_nan` (a `sum` under a context that substitutes a finite
+  value for an infinity or a NaN) are unsound in the current analysis too,
+  and it faults on rounding under an `ExpContext` (`exp_scale`); neither is
+  fixed there, but each is `xfail` until the switch.
+
+### Kept as today
+
+- `DigitBoundInfer.analyze(func, view, params)` and
+  `DigitBoundAnalysis.bounds(e)` stay the entry and the read; `by_call` stays.
+- The solver interface's protocol and its users' names: `Solver`,
+  `MeasuredSolver`, `SolverStats`, `Z3Solver`, `solver_factory`.
+- Top-level list parameters are assumed not to alias each other, as today
+  (`Alias.analyze(..., linked=frozenset())`).
+- The soundness theorem of `digit-bound.md` section 5, restated: every run
+  has a model of the system that agrees with it on every expression it
+  evaluated.
+
+## Phases
+
+### Phase 1 - Bound-level oracle
+
+**Done.**  The regression net, through the public `bounds(e)` only, so it holds
+whatever implementation is behind it.  `digit_bound_oracle.check_bounds` runs
+a program on adversarial inputs, or a fixture's own, and holds every finite
+non-zero value against `bounds(e)`:
+
+- the function's own expressions, and each callee's at its call site, through
+  `by_call` (the store-level `check`'s compiler already compiles each callee
+  under its call site's analysis);
+- after analysing the function `analyses` times in one process (2; `two-sr`
+  takes 4), with `memo.disabled()` so each is computed afresh.
+
+It runs over `SHAPES` and the existing generator; `digit_bound_fixtures.py`
+(every review program but `glob`, which stores into a host list; the
+prototype's `exits` and `corners`; the last review's two); and
+`digit_bound_generators.py` (`mixgen` as `mixed`, `pairgen` as `pairs`).
+
+Found on the current analysis beyond `sum_inf`: it faults on `exp_scale`
+(`_overflow_lands_finite` asks an `ExpContext` for a negative maximum), as do
+7 of 40 `mixed` programs; 6 of 60 `pairs` programs are `sum_inf`.  Until the
+switch, those three fixtures are strict `xfail`s (`FIXTURES_PENDING`), and the
+tests draw no `ExpContext` and no substituted-value `sum`
+(`MIXED_CONTEXTS`, `PAIRS_REDUCTIONS`).  Precision targets, strict `xfail`s:
+10 of the 18 rewrites (the current analysis keeps 8, not 6;
+`REWRITES_PENDING`) and `arm-inf-other` at 9 digits.
+
+458 pass, 14 `xfail`, 98 s.  With v6 swapped in, the 14 pass and only bugs A
+and B fail: the net sees what the switch must keep and what it must fix.
+
+`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py`
+
+### Phase 2 - The solver interface
+
+Grow `solver.py`'s constraint language to what the new analysis states:
+boolean structure over conditions, `if`-terms, uninterpreted functions over
+integers.  `Z3Solver` encodes the new forms; the protocol (`assume`,
+`establish`, `maximize`, `reaches`), `SolverStats` and `solver_factory` are
+unchanged, and the old store's constraints are still among the forms, so the
+current analysis runs on it unchanged.
+
+Separate because both analyses sit on it, and it is reviewable alone: each
+new form against z3 directly.
+
+`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_backends.py tests/unit/analysis/test_digit_bound_oracle.py`
+
+### Phase 3 - Values, rules, control and calls
+
+New implementation beside the old, not yet called by format inference:
+`core`, `rules`, `rounding`, the scalar half of `exec`, and `solve`, stating
+its constraints through the solver interface.
+Branches, early returns, `while` and `for` over ranges (unrolled, budget, loop
+rule), abandoned statements, calls in place and apart (by call depth),
+queries.  Bug A fixed.
+A `--digit-bound=new` pytest option (`tests/conftest.py`) swaps it in for
+`DigitBoundInfer`, as `ixfn_plugin.py` does.
+
+The rule oracle comes with it: `check_rules.py` as a test, each rule against
+`fpy2.ops`, extended to operands of known sign against one-sided and
+asymmetric formats in every rounding and overflow mode (the last review's
+`r5_rules.py`: 744 contexts, 0 violations on v6).  And `check_model.py`:
+every run of a fixture is a model of the system.
+
+Separate because it is half the analysis with no list in it, and reviewable
+against `digit-bound.md` section 4 alone.  Ends with one adversarial review.
+
+`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/analysis/test_digit_bound_rules.py --digit-bound=new`
+
+### Phase 4 - Lists and the heap
+
+`lists`, and the list half of `exec`: objects and conditional stores, reads,
+slices, `zip`, comprehensions, map loops and poisoning, facts about every
+element, reductions, rows.  Bug B fixed.
+
+Separate because this is where most of the reviews' bugs lived; it gets its
+own review.  Ends with one adversarial review.
+
+Same command as Phase 3.
+
+### Phase 5 - Lists of unknown length
+
+A length is an `int` or a solver term, as v6 (HANDOFF.md section 5): reads assume
+the index in range; a generic index ranges over `[0, n)` as a condition, so
+`n = 0` stays possible; whole-list facts hold where `n > 0`; a `for` over an
+unknown length is a map or the loop rule; rows of such a list are read-only.
+
+Separate because about 35 places read a length, and the Triton kernels are
+its only users in the corpus.
+
+`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/backend/triton --digit-bound=new`
+
+### Phase 6 - Switch over
+
+Format inference calls the new analysis, one round.  `Specialize` keys and
+binds specs through the new `DigitBoundParams` (the caller's analysis and each
+run of the call; a spec is re-run in the caller's system), including the
+continuation for a call analysed apart.  Triton's `unfold_round._within` reads
+`bounds(e).mag` instead of the store.  The C++ compiler is unchanged; the 6
+`amd.cdna3` designs' overflow-assert constants tighten, which is expected.
+Confirm no consumer reads an integer site's bound (`Specialize`'s `_terms`,
+Triton's `_within`).
+
+Tests: the 4 precision expectations it beats are updated (each checked by
+hand: 10 digits for 11, 13 for 14, 11 for 24, a sum of constants), the
+store-count test goes, and Phase 1's `xfail`s pass: `FIXTURES_PENDING`,
+`REWRITES_PENDING` and the `arm-inf-other` marker go, and the generator tests
+draw every context and reduction again.
+
+Separate because it is the only phase that changes compiled output.
+
+`python -m pytest -n 8 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
+
+### Phase 7 - Remove the old implementation
+
+`store.py`, `spaces.py` and the old walk in `infer.py`, and whatever of the
+solver interface only the old store used; `test_digit_bound.py`, porting any
+rule test that is not already an oracle shape, and the store's tests in
+`test_digit_bound_backends.py`; the `--digit-bound` test option; the
+`classes` parameter.
+
+`python -m pytest -n 8 tests/unit/analysis`
+
+### After the last phase
+
+- Rewrite `docs/todos/digit-bound.md` sections 3, 4 (Lists, Control, Calls),
+  6 and 7 for the new encoding, each rule with its obligation; drop the open
+  questions it settles.
+- Delete `digit-bound/`.
+- `python -m pytest -n 8 tests/unit`, `python -m tests.infra`,
+  `python -m tests.infra.backend.cpp`, `make lint`.
+- `diff58.py` and `sound.py designs` against the merged analysis: the same
+  C++ on the 56 designs as Phase 6, 0 violations.
+- The prototype's author reviews the open items below against the merged
+  implementation.
+
+## Open items
+
+### What call depth `k` before a call is analysed apart?
+
+Apart, a callee loses what relates it to its caller: a position the caller
+computed from other values.  In place, the cost grows with the call paths: a
+depth-4 chain took over 60 s with no limit.  Provisional: the smallest `k`
+with which the designs, shapes and unit suite keep v6's bounds and the
+`calls_exp.py` chains stay within v6's times; chosen in Phase 3.
+
+### Is each of the analysis's knobs principled?
+
+v6 has fixed budgets: `UNROLL` (64 iterations) and `BUDGET` (1,500
+constraints a loop may add before the loop rule), `WORK` (replaced by `k`),
+`Lists.DEPTH` (2 generations of index terms a "for every index" fact is
+stated at), `SUM_UNROLL` (1,024 elements of a sum rounded at each step), and
+`RUNGS` (the positions an integer's first digit is placed between).  `WORK`
+was keyed on the whole system, so a call's precision depended on what came
+before it.  The rule to hold each knob to: a budget is keyed on the construct
+it limits, so a construct is analysed the same wherever it appears; each is
+a named constant with its reason, not a setting; switches kept only for
+measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
+`BUDGET` counts the loop's own constraints, but how many a body adds depends
+on what is known on entry.  Provisional: port each as such a constant, with
+`BUDGET` checked against the rule in Phase 3.
+
+### Do `evaluation/`'s other solver backends learn the new forms?
+
+`evaluation/` is not modified by this plan.  Its imports keep working: the
+solver interface stays (Phase 2).  But `evaluation/sensitivity`'s z3-opt and
+cvc5 backends encode only the old store's constraint forms; on the new
+analysis's constraints they can only degrade (`inf`, by the protocol), so the
+solver comparison runs but measures nothing until they are extended.
+Provisional: a separate change to `evaluation/`, after Phase 6.
+
+### Does going through the interface cost time?
+
+v6's timings call z3 directly.  The interface adds an encoding step per
+constraint, which the current analysis already pays.  Provisional: measure in
+Phase 6 against v6's numbers; reopen if compiling the 56 designs is
+noticeably slower than today.
+
+### How long does a spec keep its caller's analysis?
+
+The new `DigitBoundParams` holds the caller's whole analysis so a spec can
+continue its system.  That keeps every caller's solver terms alive for the
+duration of `Specialize`.  Provisional: as prototyped (peak memory compiling
+the 58 designs: 150 MB, against 160 MB today).  Reopen if memory shows up in
+the corpus or MMA-Sim compile.
