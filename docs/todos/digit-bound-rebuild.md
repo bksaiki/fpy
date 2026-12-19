@@ -118,7 +118,11 @@ a bisection over solver checks, relying only on refutations.  As v6 has it
   states: boolean structure over conditions (`and`, `or`, `not`, implication),
   `if`-terms, and an uninterpreted function per list.  Bounds stay
   refutation-only (`reaches`).
-- Bugs A and B fixed, with their programs as tests.
+- Bugs A and B fixed, with their programs as tests.  So are two loop-rule
+  bugs v6 shares (Phase 4b's review): a store through a name before the body
+  rebinds it to a new list, and stores into a new list the body returns.
+- Where `find` is undecided, `maximum` answers format inference's cap; v6
+  answered `inf`.
 - `_STORES` becomes `Escape.analyze(fn.ast).written` (memoized).
 - `refine` and the round loop go: one run of the interpreter after format inference's first
   pass (`FormatInfer.analyze`'s `pass_`, `ceiling`, `REFINE_ROUND_LIMIT`,
@@ -332,7 +336,7 @@ adversarial review, of 3b, 4 and this phase.
 
 Separate because it changes no answer: every bound the same as after Phase 4.
 
-**Done** except `BUDGET` and the review.  The gap was the port's departures
+**Done.**  The gap was the port's departures
 from v6, not the interface; each was closed by doing what v6 does:
 
 - Calls: `CALL_DEPTH` (`k`) dropped for v6's `WORK`.  With `k` = 3 the 8-leaf
@@ -357,7 +361,19 @@ Format inference with digit bounds, one process each, on mains power:
 | 58 designs, analysis cache off | 79.8 s | 30.6 s | 32.8 s |
 | 58 designs, cache on (best per design, summed) | | 18.0 / 20.9 s | 20.1 / 21.3 s |
 
-Peak memory on the designs: current 371 MB, v6 403 MB, new 367 MB.  With the
+Peak memory on the designs: current 371 MB, v6 403 MB, new 367 MB.
+
+The review found three unsound bounds, each now a fixture (`scatter`,
+`store-before-made`, `returns-made`).  A map loop took a store index
+`g + idx[g]` as the iteration's own, shifted: `affine` treats an `App` or
+`Ite` atom as a constant (v6 refused them); now the offset may hold only
+variables older than `g`, which no iteration's value can be (`once` can hand
+back a variable an earlier loop over the same `g` made).  The loop rule
+forgot nothing through a name the body stores through before rebinding it to
+a new list (`_stored` dropped names bound to new lists); the lists to forget
+are now what the names hold on entry, worked out once.  The loop rule dropped
+the lists its body made, so a returned one read as made; the body now runs in
+`Lists.at_heap`.  Every format on the 58 designs is unchanged.  With the
 cache on, the current analysis takes 18.7 s a round: on the designs the new
 analysis is no faster than today; it is on the chains.
 
@@ -378,8 +394,10 @@ that need `torch` were skipped.
 Format inference calls the new analysis, one round.  `Specialize` keys and
 binds specs through the new `DigitBoundParams` (the caller's analysis and each
 run of the call; a spec is re-run in the caller's system), including the
-continuation for a call analysed apart.  Triton's `unfold_round._within` reads
-`bounds(e).mag` instead of the store.  The C++ compiler is unchanged; the 6
+continuation for a call analysed apart.  A call site can run both in place and
+apart (in place until `WORK` is passed in an unrolled loop): a spec must
+cover both kinds of run, not only the runs in `inst.calls` (Phase 4b's
+review).  The C++ compiler is unchanged; the 6
 `amd.cdna3` designs' overflow-assert constants tighten, which is expected.
 Confirm no consumer reads an integer site's bound (`Specialize`'s `_terms`,
 Triton's `_within`).
@@ -457,7 +475,11 @@ measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
 on what is known on entry.  Provisional: port each as such a constant, with
 `BUDGET` checked against the rule in Phase 4b.  `WORK` stays as prototyped
 although it breaks the rule: keyed on depth instead, the same programs ran
-12x slower or lost cross-call bounds (Phase 4b).
+12x slower or lost cross-call bounds (Phase 4b).  `BUDGET` also stays: it
+counts the loop's own facts, keyed on the loop except for what folds on
+entry.  Neither fires on the 58 designs or in any unit test (Phase 4b), so
+`apart` and the budget's fall to the loop rule are exercised only by the
+`calls_exp.py` programs.
 
 ### Do `evaluation/`'s other solver backends learn the new forms?
 

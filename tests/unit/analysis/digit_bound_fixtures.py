@@ -482,6 +482,44 @@ def empty_range(xs, x):
     return y * 1
 
 
+@fp.fpy(ctx=fp.REAL)
+def scatter(x):
+    idx = [1, 1, 0, 0]
+    scale = [1.0, 1.0, fp.digits(1, -20, 2), 1.0]
+    out = [0.0, 0.0, 0.0, 0.0]
+    for i in range(4):
+        out[i + idx[i]] = scale[i] * x
+    return out[1] + out[2]
+
+
+@fp.fpy(ctx=fp.REAL)
+def store_before_made(x, y):
+    xs = [x]
+    t = xs
+    k = 0
+    while k < y:
+        t[0] = x * x
+        t = [0.0]
+        k = k + 1
+    return xs[0] * 3
+
+
+@fp.fpy(ctx=fp.REAL)
+def made_in_loop(x, y):
+    k = 0
+    while k < y:
+        t = [x]
+        t[0] = x * x
+        return t
+    return [x]
+
+
+@fp.fpy(ctx=fp.REAL)
+def returns_made(x, y):
+    r = made_in_loop(x, y)
+    return r[0] * 3
+
+
 # -- early returns and helpers, as a design might be written -------------
 
 @fp.fpy(ctx=fp.REAL)
@@ -745,6 +783,9 @@ FIXTURES = {
     'nested-maps': Fixture(nested_maps, [L, LU], [[ONES, []], [ONES, [3.0]]]),
     'havoc-logb': Fixture(havoc_logb, [R, R], [[0.0, 1.0], [3.0, 1.0], [0.0, 0.0]]),
     'empty-range': Fixture(empty_range, [LU, R], [[[], 3.0], [[1.0, 2.0], 3.0]]),
+    'scatter': Fixture(scatter, [R], [[W]]),
+    'store-before-made': Fixture(store_before_made, [R, R], [[W, 5.0]]),
+    'returns-made': Fixture(returns_made, [R, R], [[W, 5.0]]),
     'guard-first': Fixture(guard_first, [L, L]),
     'nested-return': Fixture(nested_return, [L, L]),
     'return-in-loop': Fixture(return_in_loop, [L, L]),

@@ -51,7 +51,7 @@ from .lists import (
     is_formula,
 )
 from .rounding import Case, Fmt, Outcome, Rounder, ToInteger
-from .solver import Formula, Term
+from .solver import Formula, Term, _Var
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
 
 __all__ = ['Interpreter', 'View']
@@ -406,22 +406,29 @@ class Interpreter:
             table[site].pop()
         del self.made[mark:]
 
-    def forget(self, names: set[NamedId], effects: bool | frozenset[NamedId], env: Env) -> None:
+    def forget(self, names: set[NamedId], effects: bool | set[ListObject], env: Env) -> None:
         """Forget what *names* hold and, where there were *effects*, what the
-        lists hold: every list (`True`), or those the given names hold."""
-        some: set[ListObject] | None = None
-        if isinstance(effects, frozenset):
-            held = [env.get(name) for name in effects]
-            held = [v.get() if isinstance(v, Lazy) else v for v in held]
-            objs = [v for v in held if isinstance(v, ListObject)]
-            if len(objs) == len(held) and not any(o in self.lists.frozen or o in self.lists.strangers for o in objs):
-                some = set(objs)
+        lists hold: every list (`True`), or the given ones."""
         for name in names:
             env[name] = ANY
         if effects:
-            for obj in self.lists.objects if some is None else some:
+            for obj in self.lists.objects if effects is True else effects:
                 old = self.lists.holds(obj)
                 self.lists.heap[obj] = Contents(old.n, lambda j: ANY, old.guard)
+
+    def stored(self, s: Stmt, env: Env) -> bool | set[ListObject]:
+        """The lists *s* can store into, from what its names hold on entry:
+        `False` (none), the lists, or `True` (any)."""
+        into = _stored(s)
+        if isinstance(into, bool):
+            return into
+        # a name unbound on entry holds a list *s* makes before storing into it
+        held = [env[name] for name in into if name in env]
+        held = [v.get() if isinstance(v, Lazy) else v for v in held]
+        objs = {v for v in held if isinstance(v, ListObject)}
+        if any(not isinstance(v, ListObject) for v in held) or objs & (self.lists.frozen | self.lists.strangers):
+            return True
+        return objs
 
     def void_stmt(self, s: Stmt, view: View) -> None:
         """Nothing is said of the expressions in *s*, nor of those in what it
@@ -608,22 +615,23 @@ class Interpreter:
         from a state nothing is known of but what format inference has at
         each read, then such a state again."""
         terms = self.sys.terms
-        names, effects = _assigned([s]), _stored(s)
+        names, effects = _assigned([s]), self.stored(s, env)
         self.forget(names, effects, env)
-        child, heap, depth = dict(env), dict(self.lists.heap), len(self.sys.guard)
-        try:
-            if isinstance(s, ForStmt):
-                # some element of the list it walks
-                fn = self.lists.content(src)
-                w = self.lists.symbol('w', 0, math.inf)
-                self.sys.enter(terms.and_(terms.ge(w, 0), terms.lt(w, fn.n)))
-                self.bind(s.target, self.lists.at(fn, w), child)
-            else:
-                self.sys.enter(self.cond(self.expr(s.cond, child, frame)))
-            self.block(s.body, child, frame)
-        finally:
-            self.sys.cut(depth)
-            self.lists.heap = heap
+        child, depth = dict(env), len(self.sys.guard)
+        # the lists it makes keep what it stored into them: one may be returned
+        with self.lists.at_heap(self.lists.heap):
+            try:
+                if isinstance(s, ForStmt):
+                    # some element of the list it walks
+                    fn = self.lists.content(src)
+                    w = self.lists.symbol('w', 0, math.inf)
+                    self.sys.enter(terms.and_(terms.ge(w, 0), terms.lt(w, fn.n)))
+                    self.bind(s.target, self.lists.at(fn, w), child)
+                else:
+                    self.sys.enter(self.cond(self.expr(s.cond, child, frame)))
+                self.block(s.body, child, frame)
+            finally:
+                self.sys.cut(depth)
         self.forget(names, effects, env)
         # it returned from inside
         left: Formula = self.sys.flag() if _returns(s.body.stmts) else False
@@ -773,8 +781,10 @@ class Interpreter:
             if any(x[0] != k or isinstance(x[3], (ListObject, Either, Lazy)) for x in stores):
                 # two indices; or a row, which other iterations could reach
                 return None
-            a = next((a for a in (1, -1) if not isinstance(k, int)
-                      and g_atom not in lists.affine(value(k - g * a))[0]), None)
+            # the offset from the iteration's index: only variables older
+            # than `g`, so the same in every iteration
+            a = next((a for a in (1, -1) if not isinstance(k, int) and all(
+                isinstance(v, _Var) and v.index < g_atom.index for v in lists.affine(value(k - g * a))[0])), None)
             if a is None:
                 # not the iteration's own index, shifted or mirrored
                 return None
@@ -1368,9 +1378,9 @@ def _effects(x: Stmt | Expr) -> bool:
 
 def _stored(st: Stmt) -> bool | frozenset[NamedId]:
     """What *st* can store into: `False` (nothing), the names of the lists it
-    stores into where that is all it can do -- no call stores, and each list
-    it stores into is held by a name bound outside *st* or made inside it --
-    else `True` (any list)."""
+    stores into where that is all it can do -- no call stores, and each name
+    it stores through is bound in *st* only to lists made there -- else `True`
+    (any list)."""
     if not _effects(st):
         return False
     inside = _assigned([st])
@@ -1401,7 +1411,7 @@ def _stored(st: Stmt) -> bool | frozenset[NamedId]:
     rebound = {x for x in inside if x in into and x not in made}
     if other or rebound or any(_rebinds(st, x) for x in made & into):
         return True
-    return frozenset(into - made)
+    return frozenset(into)
 
 
 def _rebinds(st: Stmt, name: NamedId) -> bool:
