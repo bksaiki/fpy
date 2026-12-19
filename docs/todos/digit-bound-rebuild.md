@@ -121,7 +121,7 @@ a bisection over solver checks, relying only on refutations.  As v6 has it
   refutation-only (`reaches`).
 - Bugs A and B fixed, with their programs as tests.
 - `_STORES` becomes `Escape.analyze(fn.ast).written` (memoized).
-- `refine` and the round loop go: one walk after format inference's first
+- `refine` and the round loop go: one run of the interpreter after format inference's first
   pass (`FormatInfer.analyze`'s `pass_`, `ceiling`, `REFINE_ROUND_LIMIT`,
   `DigitBoundAnalysis.refine`).
 - A store into a host list is refused: foreign values are immutable,
@@ -191,7 +191,7 @@ tests draw no `ExpContext` and no substituted-value `sum`
 458 pass, 14 `xfail`, 98 s.  With v6 swapped in, the 14 pass and only bugs A
 and B fail: the net sees what the switch must keep and what it must fix.
 
-`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py`
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_oracle.py`
 
 ### Phase 2 - The solver interface
 
@@ -220,11 +220,11 @@ unchanged, so the old store and `evaluation/`'s backends run as before.
 Literals held by `establish` are stated for a `Fact`'s guard, not for those
 inside its formula; the new analysis states such facts directly.
 
-`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_backends.py tests/unit/analysis/test_digit_bound_oracle.py`
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_backends.py tests/unit/analysis/test_digit_bound_oracle.py`
 
 ### Phase 3a - Values and rules
 
-**Done.**  The pieces with no walk in them, by composition rather than the
+**Done.**  The pieces with no interpreter in them, by composition rather than the
 prototype's chain of mixins (the behaviour is the prototype's, rule by rule):
 
 - `system.py`: `System` -- the `TermManager`, the solver (`default_solver`, so
@@ -245,28 +245,49 @@ prototype's chain of mixins (the behaviour is the prototype's, rule by rule):
 review's operands of known sign against one-sided and asymmetric formats:
 satisfiability through the solver's own refutations (each check's pins under
 a literal of its own).  A sample of operands and contexts by default (139
-tests, 49 s at `-n 8`); every one with `DIGIT_BOUND_RULES=full`.  A rule
+tests, 49 s at 8 workers); every one with `DIGIT_BOUND_RULES=full`.  A rule
 weakened by one digit (`mul`'s last digit) gives 183 violations.
 
 Building z3 terms through its Python API is most of the time here, as it
 will be for the analysis: measure in Phase 6 before tuning the encoder.
 
-`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_rules.py`
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_rules.py`
 
 ### Phase 3b - Control and calls
 
-The walk over the scalar half of the language, in the prototype's terms:
-branches, early returns, `while` and `for` over ranges (unrolled, budget, loop
-rule), abandoned statements, calls in place and apart (by call depth),
-queries.  Bug A fixed.  A `--digit-bound=new` pytest option
-(`tests/conftest.py`) swaps it in for `DigitBoundInfer`, as `ixfn_plugin.py`
-does.  `check_model.py` comes with it: every run of a fixture is a model of
-the system.
+**Done.**  Symbolic execution over the scalar half of the language, beside the
+old analysis:
 
-Separate from 3a because the rules are checked alone, against `fpy2.ops`; the
-walk is checked against runs.  Ends with one adversarial review.
+- `interpret.py`: `Interpreter` -- statements, branches and their join, early
+  returns, `while` and `for` over a `range` (unrolled up to `UNROLL` and
+  `BUDGET`, else the loop rule), abandoned statements, `with` (a run-time
+  position assumed finite and an integer), calls in place and, past
+  `CALL_DEPTH` (3, provisional), apart.  A list is `ANY` until Phase 4:
+  reading one gives a value with format inference's facts, a store into one
+  changes nothing followed; `Range` iterates a `range` without one.  Bug A is
+  fixed in `resolve`, bug B in `range` (`hold`).
+- `symbolic.py`: the queries (a guard's condition is named by a literal
+  stated equal to it, so a query assumes literals only), and what format
+  inference reads -- `SymbolicDigitBound.analyze`, `SymbolicAnalysis`
+  (`bounds`, `by_call`, `refine`), and `Params`/`resume` for a specialised
+  callee.
+- `tests/conftest.py`: `--digit-bound=new` swaps it in for `DigitBoundInfer`.
+- `test_digit_bound_model.py`: every run of the fixtures, shapes and
+  generated programs is a model of the system (252 pass).  One evaluation of
+  a loop's body stands for each iteration, so the values a loop's
+  expressions took are claimed one at a time.  Reintroducing the second
+  review's bug 1 (`sub` numbered as `add`) fails it.
 
-`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/analysis/test_digit_bound_rules.py --digit-bound=new`
+With `--digit-bound=new`, each file alone at `-n 4`: the oracle's bounds tests
+pass but for the 8 rewrites that need lists and the 3 pending fixtures, which
+it passes; `test_format_infer.py` fails 24, all precision, no fault;
+`test_specialize.py` fails 6 -- 4 read `by_expr`, the old store's, which
+Phase 6 replaces, and 2 precision.
+
+`CALL_DEPTH` is not measured here: `calls_exp.py`'s callees are all lists.
+The adversarial review moves to the end of Phase 4, covering both.
+
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_model.py tests/unit/analysis/test_digit_bound_rules.py`
 
 ### Phase 4 - Lists and the heap
 
@@ -275,7 +296,7 @@ slices, `zip`, comprehensions, map loops and poisoning, facts about every
 element, reductions, rows.  Bug B fixed.
 
 Separate because this is where most of the reviews' bugs lived; it gets its
-own review.  Ends with one adversarial review.
+own review.  Ends with one adversarial review, of 3b and this phase.
 
 Same command as Phase 3b.
 
@@ -289,7 +310,7 @@ unknown length is a map or the loop rule; rows of such a list are read-only.
 Separate because about 35 places read a length, and the Triton kernels are
 its only users in the corpus.
 
-`python -m pytest -n 8 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/backend/triton --digit-bound=new`
+`python -m pytest -n 4 tests/unit/analysis/test_digit_bound_oracle.py tests/unit/backend/triton --digit-bound=new`
 
 ### Phase 6 - Switch over
 
@@ -310,7 +331,7 @@ draw every context and reduction again.
 
 Separate because it is the only phase that changes compiled output.
 
-`python -m pytest -n 8 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
+`python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
 
 ### Phase 7 - Remove the old implementation
 
@@ -320,7 +341,7 @@ rule test that is not already an oracle shape, and the store's tests in
 `test_digit_bound_backends.py`; the `--digit-bound` test option; the
 `classes` parameter.
 
-`python -m pytest -n 8 tests/unit/analysis`
+`python -m pytest -n 4 tests/unit/analysis`
 
 ### Phase 8 - Rewrite the support code for the new analysis
 
@@ -344,7 +365,7 @@ the same as after Phase 7.  It starts after the prototype's author has
 reviewed the open items against Phase 7's implementation, so it rewrites
 against settled answers.
 
-`python -m pytest -n 8 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
+`python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
 
 ### After the last phase
 
@@ -352,7 +373,7 @@ against settled answers.
   6 and 7 for the new encoding, each rule with its obligation; drop the open
   questions it settles.
 - Delete `digit-bound/`.
-- `python -m pytest -n 8 tests/unit`, `python -m tests.infra`,
+- `python -m pytest -n 4 tests/unit`, `python -m tests.infra`,
   `python -m tests.infra.backend.cpp`, `make lint`.
 - `diff58.py` and `sound.py designs` against the merged analysis: the same
   C++ on the 56 designs as Phase 6, 0 violations.
@@ -365,7 +386,7 @@ Apart, a callee loses what relates it to its caller: a position the caller
 computed from other values.  In place, the cost grows with the call paths: a
 depth-4 chain took over 60 s with no limit.  Provisional: the smallest `k`
 with which the designs, shapes and unit suite keep v6's bounds and the
-`calls_exp.py` chains stay within v6's times; chosen in Phase 3b.
+`calls_exp.py` chains stay within v6's times; chosen in Phase 4.
 
 ### Is each of the analysis's knobs principled?
 
@@ -381,7 +402,7 @@ a named constant with its reason, not a setting; switches kept only for
 measuring (`NAMED`, `FUNCTIONS`, `KEEPS_VALUES_IN_FORMAT`) are dropped.
 `BUDGET` counts the loop's own constraints, but how many a body adds depends
 on what is known on entry.  Provisional: port each as such a constant, with
-`BUDGET` checked against the rule in Phase 3b.
+`BUDGET` checked against the rule in Phase 4.
 
 ### Do `evaluation/`'s other solver backends learn the new forms?
 

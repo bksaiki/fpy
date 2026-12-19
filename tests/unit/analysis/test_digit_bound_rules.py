@@ -108,22 +108,20 @@ class Kit:
 
     def held(self) -> Formula:
         """What the rule assumed: the program goes on only there."""
-        return self.sys.tm.and_(*self.sys.guard)
+        return self.sys.terms.and_(*self.sys.guard)
 
     def sat(self, *fs: Formula) -> bool:
         """Is what was stated satisfiable together with *fs*?  Each check
         states them under a literal of its own, so checks do not meet."""
-        tm = self.sys.tm
-        f = tm.and_(*fs)
+        f = self.sys.terms.and_(*fs)
         if f is False:
             return False
-        g, v = tm.literal(), tm.var('witness')
-        self.sys.solver.assume(Fact(tm.and_(f, tm.eq(v, 0)), guard=(g,)))
+        g, v = self.sys.terms.literal(), self.sys.terms.var('witness')
+        self.sys.solver.assume(Fact(self.sys.terms.and_(f, self.sys.terms.eq(v, 0)), guard=(g,)))
         return self.sys.solver.reaches(v, 0, frozenset({g}))
 
     def pin(self, x: Num, v: Float) -> Formula:
         """The abstract number *x* describes the value *v*."""
-        tm = self.sys.tm
         s = shape(v)
         if x.msb is None:
             # an integer followed exactly
@@ -135,26 +133,26 @@ class Kit:
                 want = (bool(s.neg), not s.neg)
             else:
                 want = (True, True)
-            out = [_is(tm, below, want[0]), _is(tm, above, want[1])]
+            out = [_is(self.sys.terms, below, want[0]), _is(self.sys.terms, above, want[1])]
             if want == (True, True):
                 q = Fraction(v.as_rational())
                 if q.denominator != 1:
                     return False
-                out.append(tm.eq(x.val, int(q)))
-            return tm.and_(*out)
+                out.append(self.sys.terms.eq(x.val, int(q)))
+            return self.sys.terms.and_(*out)
         assert x.z is not None
-        out = [_is(tm, x.fin, s.kind in (Kind.ZERO, Kind.DIGITS)), _is(tm, x.nan, s.kind is Kind.NAN),
-               _is(tm, x.z, s.kind is Kind.ZERO)]
+        out = [_is(self.sys.terms, x.fin, s.kind in (Kind.ZERO, Kind.DIGITS)), _is(self.sys.terms, x.nan, s.kind is Kind.NAN),
+               _is(self.sys.terms, x.z, s.kind is Kind.ZERO)]
         if s.kind is Kind.DIGITS:
             assert x.lsb is not None and s.msb is not None and s.lsb is not None
-            out += [tm.eq(x.msb, s.msb), tm.eq(x.lsb, s.lsb)]
+            out += [self.sys.terms.eq(x.msb, s.msb), self.sys.terms.eq(x.lsb, s.lsb)]
         if s.neg is not None and x.neg is not None:
-            out.append(_is(tm, x.neg, s.neg))
-        return tm.and_(*out)
+            out.append(_is(self.sys.terms, x.neg, s.neg))
+        return self.sys.terms.and_(*out)
 
 
-def _is(tm: TermManager, f: Formula, value: bool) -> Formula:
-    return f if value else tm.not_(f)
+def _is(terms: TermManager, f: Formula, value: bool) -> Formula:
+    return f if value else terms.not_(f)
 
 
 # -- how an operand enters a rule ----------------------------------------
@@ -188,22 +186,21 @@ def fits(entry: Entry, v: Float) -> bool:
 
 
 def enter(kit: Kit, entry: Entry, v: Float) -> Num:
-    sys = kit.sys
     match entry:
         case Entry.UNKNOWN:
-            return sys.num('x')
+            return kit.sys.num('x')
         case Entry.POS:
-            return sys.num('x', neg=False)
+            return kit.sys.num('x', neg=False)
         case Entry.NEG:
-            return sys.num('x', neg=True)
+            return kit.sys.num('x', neg=True)
         case Entry.INTEGER:
-            return sys.integer(sys.fresh('v'), sys.flag(), sys.flag())
+            return kit.sys.integer(kit.sys.fresh('v'), kit.sys.flag(), kit.sys.flag())
         case Entry.CONSTANT:
             if v.isnan:
-                return sys.special(nan=True)
+                return kit.sys.special(nan=True)
             if v.isinf:
-                return sys.special(neg=bool(v.s))
-            return sys.const(v.as_rational())
+                return kit.sys.special(neg=bool(v.s))
+            return kit.sys.const(v.as_rational())
         case _:
             raise RuntimeError(f'unreachable: {entry}')
 
@@ -246,7 +243,7 @@ def violations(
                     continue
             else:
                 kit, xs, r = shared
-            pins = kit.sys.tm.and_(*(kit.pin(x, v) for x, v in zip(xs, vs, strict=True)))
+            pins = kit.sys.terms.and_(*(kit.pin(x, v) for x, v in zip(xs, vs, strict=True)))
             if pins is False:
                 continue
             why = '/'.join(k.name for k in combo)
@@ -255,7 +252,7 @@ def violations(
             elif want is not None:
                 if boolean:
                     assert not isinstance(r, Num) and r is not None
-                    goal = _is(kit.sys.tm, r, bool(want))
+                    goal = _is(kit.sys.terms, r, bool(want))
                 else:
                     assert isinstance(r, Num) and isinstance(want, Float)
                     goal = kit.pin(r, want)
@@ -421,7 +418,7 @@ def test_rounding_at_a_position_built_at_run_time(pos: int, rm: RoundingMode) ->
     def rule(k: Kit, x: Num) -> Num:
         # the position as a term, not a number the rule could read
         least = k.sys.fresh('pos')
-        k.sys.state(k.sys.tm.eq(least, pos + 1))
+        k.sys.state(k.sys.terms.eq(least, pos + 1))
         return k.rounder.rounded(x, k.rounder.fmt_at(MPFixedContext(0, rm), least))
     entries = (Entry.UNKNOWN, Entry.POS)
     assert violations(rule, MPFixedContext(pos, rm).round, 1, VALUES, entries) == []

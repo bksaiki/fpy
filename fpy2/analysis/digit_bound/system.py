@@ -90,7 +90,7 @@ class System:
     """The positions an integer's top digit is placed between: the value is
     not a linear function of it."""
 
-    tm: TermManager
+    terms: TermManager
     solver: Solver
     stated: int
     """How many facts were stated: what the budgets count."""
@@ -106,7 +106,7 @@ class System:
     _int_digits: dict[IntTerm, tuple[Term, Term]]
 
     def __init__(self, solver: Solver | None = None) -> None:
-        self.tm = TermManager()
+        self.terms = TermManager()
         self.solver = default_solver() if solver is None else solver
         self.stated = 0
         self.guard = []
@@ -120,20 +120,20 @@ class System:
     # -- terms -------------------------------------------------------------
 
     def fresh(self, name: str) -> Term:
-        return self.tm.var(name)
+        return self.terms.var(name)
 
     def flag(self) -> Lit:
         """A new truth value."""
-        return self.tm.lit(self.tm.literal())
+        return self.terms.lit(self.terms.literal())
 
     def pair(self, name: str) -> tuple[Term, Term]:
         """Two new digit positions, the first no lower than the second."""
         m, l = self.fresh('m' + name), self.fresh('l' + name)
-        self.state(self.tm.le(l, m))
+        self.state(self.terms.le(l, m))
         return m, l
 
     def ite(self, c: Formula, a: IntTerm, b: IntTerm) -> IntTerm:
-        return value(self.tm.ite(c, a, b))
+        return value(self.terms.ite(c, a, b))
 
     # -- what is said, and where -------------------------------------------
 
@@ -148,14 +148,14 @@ class System:
             key = tuple(self.guard)
             r = self._reaches.get(key)
             if r is None:
-                r = self._reaches[key] = self.tm.and_(*self.guard)
+                r = self._reaches[key] = self.terms.and_(*self.guard)
             self._reach = r
         return self._reach
 
     def hold(self, c: Formula) -> None:
         """*c* holds where the guard does."""
         if c is not True:
-            self.state(self.tm.implies(self.reach(), c))
+            self.state(self.terms.implies(self.reach(), c))
 
     def assume(self, c: Formula) -> None:
         """The program gets past this point only where *c*: what runs later
@@ -198,7 +198,7 @@ class System:
         finally:
             held = self.cut(depth)[1:]
             if done and held:
-                self.assume(self.tm.implies(cond, self.tm.and_(*held)))
+                self.assume(self.terms.implies(cond, self.terms.and_(*held)))
 
     @contextmanager
     def guarded(self, conds: Sequence[Formula], assumed: Sequence[bool] = ()) -> Generator[None]:
@@ -222,7 +222,7 @@ class System:
             return c
         if c in self._in_force or c in self.settled:
             return True
-        if self.tm.not_(c) in self._in_force:
+        if self.terms.not_(c) in self._in_force:
             return False
         return None
 
@@ -231,21 +231,20 @@ class System:
     def has_digits(self, x: Num) -> Formula:
         """*x* is finite and not a zero."""
         assert x.z is not None, 'an integer whose digits were not asked for'
-        return self.tm.and_(x.fin, self.tm.not_(x.z))
+        return self.terms.and_(x.fin, self.terms.not_(x.z))
 
     def is_inf(self, x: Num) -> Formula:
-        return self.tm.and_(self.tm.not_(x.fin), self.tm.not_(x.nan))
+        return self.terms.and_(self.terms.not_(x.fin), self.terms.not_(x.nan))
 
     def num(self, name: str, fin: Formula | None = None, nan: Formula | None = None,
             z: Formula | None = None, neg: Formula | None = None) -> Num:
         """A number whose digit positions are new variables; of the kind
         given, or of a kind that is a new variable too."""
-        tm = self.tm
         f = self.flag() if fin is None else fin
         n = self.flag() if nan is None else nan
         zero = self.flag() if z is None else z
         if fin is None or nan is None or z is None:
-            self.state(tm.and_(tm.implies(n, tm.not_(f)), tm.implies(zero, f)))
+            self.state(self.terms.and_(self.terms.implies(n, self.terms.not_(f)), self.terms.implies(zero, f)))
         m, l = self.pair(name)
         return Num(m, l, zero, f, n, neg)
 
@@ -261,7 +260,7 @@ class System:
         if isinstance(c, (bool, Lit)) or (isinstance(c, Not) and isinstance(c.arg, Lit)):
             return c
         b = self.flag()
-        self.state(self.tm.iff(b, c))
+        self.state(self.terms.iff(b, c))
         return b
 
     def const(self, q: Fraction | int) -> Num:
@@ -291,50 +290,47 @@ class System:
         val = value(val)
         if isinstance(val, int) and below is True and above is True:
             return self.const(val)
-        tm = self.tm
-        return Num(fin=tm.and_(below, above), nan=tm.and_(tm.not_(below), tm.not_(above)),
+        return Num(fin=self.terms.and_(below, above), nan=self.terms.and_(self.terms.not_(below), self.terms.not_(above)),
                    val=val, lim=(below, above))
 
     def digits(self, x: Num) -> Num:
         """*x* with its digit fields filled in."""
         if x.msb is not None:
             return x
-        tm = self.tm
         v, lim = x.val, x.lim
         assert v is not None and lim is not None
         if isinstance(v, int):
             # a constant that may yet be infinite
             c = self.const(v)
-            x.msb, x.lsb, x.z = c.msb, c.lsb, tm.and_(x.fin, v == 0)
-            x.neg = tm.select(x.fin, v < 0, lim[0])
+            x.msb, x.lsb, x.z = c.msb, c.lsb, self.terms.and_(x.fin, v == 0)
+            x.neg = self.terms.select(x.fin, v < 0, lim[0])
             return x
         dg = self._int_digits.get(v)
         if dg is None:
             m, l = self.fresh('mi'), self.fresh('li')
             dg = self._int_digits[v] = (m, l)
             for r in self.RUNGS:
-                inside = tm.and_(tm.lt(v, 2 ** r), tm.gt(v, -2 ** r))
-                self.state(tm.and_(tm.implies(inside, tm.lt(m, r)), tm.implies(tm.not_(inside), tm.ge(m, r))))
-            self.state(tm.implies(tm.not_(tm.eq(v, 0)), tm.and_(tm.ge(m, 0), tm.ge(l, 0), tm.le(l, m))))
+                inside = self.terms.and_(self.terms.lt(v, 2 ** r), self.terms.gt(v, -2 ** r))
+                self.state(self.terms.and_(self.terms.implies(inside, self.terms.lt(m, r)), self.terms.implies(self.terms.not_(inside), self.terms.ge(m, r))))
+            self.state(self.terms.implies(self.terms.not_(self.terms.eq(v, 0)), self.terms.and_(self.terms.ge(m, 0), self.terms.ge(l, 0), self.terms.le(l, m))))
         x.msb, x.lsb = dg
-        x.z = tm.and_(x.fin, tm.eq(v, 0))
+        x.z = self.terms.and_(x.fin, self.terms.eq(v, 0))
         if x.neg is None:
             # an infinity short of +inf is -inf
-            x.neg = tm.select(x.fin, tm.lt(v, 0), lim[0])
+            x.neg = self.terms.select(x.fin, self.terms.lt(v, 0), lim[0])
         return x
 
     def merge_nums(self, c: Formula, a: Num, b: Num) -> Num:
         """`a if c else b`."""
-        tm = self.tm
         if a.q is not None and a.q == b.q:
             return a
         if a.val is not None and b.val is not None:
             assert a.lim is not None and b.lim is not None
             (ha, la), (hb, lb) = a.lim, b.lim
-            return self.integer(self.ite(c, a.val, b.val), tm.select(c, ha, hb), tm.select(c, la, lb))
+            return self.integer(self.ite(c, a.val, b.val), self.terms.select(c, ha, hb), self.terms.select(c, la, lb))
         a, b = self.digits(a), self.digits(b)
         assert a.msb is not None and a.lsb is not None and b.msb is not None and b.lsb is not None
         assert a.z is not None and b.z is not None
-        neg = None if a.neg is None or b.neg is None else tm.select(c, a.neg, b.neg)
-        return self.named(Num(self.ite(c, a.msb, b.msb), self.ite(c, a.lsb, b.lsb), tm.select(c, a.z, b.z),
-                              tm.select(c, a.fin, b.fin), tm.select(c, a.nan, b.nan), neg))
+        neg = None if a.neg is None or b.neg is None else self.terms.select(c, a.neg, b.neg)
+        return self.named(Num(self.ite(c, a.msb, b.msb), self.ite(c, a.lsb, b.lsb), self.terms.select(c, a.z, b.z),
+                              self.terms.select(c, a.fin, b.fin), self.terms.select(c, a.nan, b.nan), neg))
