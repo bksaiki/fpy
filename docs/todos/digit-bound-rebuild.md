@@ -195,15 +195,30 @@ and B fail: the net sees what the switch must keep and what it must fix.
 
 ### Phase 2 - The solver interface
 
-Grow `solver.py`'s constraint language to what the new analysis states:
-boolean structure over conditions, `if`-terms, uninterpreted functions over
-integers.  `Z3Solver` encodes the new forms; the protocol (`assume`,
-`establish`, `maximize`, `reaches`), `SolverStats` and `solver_factory` are
-unchanged, and the old store's constraints are still among the forms, so the
-current analysis runs on it unchanged.
+**Done.**  `solver.py`'s language grows; the protocol (`assume`, `establish`,
+`maximize`, `reaches`), `SolverStats`, `solver_factory` and `Constraint` are
+unchanged, so the old store and `evaluation/`'s backends run as before.
 
-Separate because both analyses sit on it, and it is reviewable alone: each
-new form against z3 directly.
+- **Terms** stay affine, over *atoms*: a variable, `Ite` (an `if` term), or
+  `App` (an uninterpreted function `Fn` of integer terms).
+- **Formulas**: `Lit` (a literal), `Cmp` (`t <= 0`, `t == 0`), `And`, `Or`,
+  `Not`, or a `bool` where settled.  `Fact(formula, guard)` states one, beside
+  `Constraint`.
+- **`TermManager`** mints variables, functions and literals from one count,
+  and builds each node once, so equal nodes are one object (compared by
+  identity) -- what the prototype got from z3's hash-consing.  Its builders
+  fold constants; `lt`/`gt` are `le`/`ge` shifted by one.
+- **A query assumes literals only**, as before: the analysis names a
+  condition by a literal `g` and states `g <=> cond`.
+- **Components** take in nodes, functions and formula literals, each node
+  joined to its parts once, without recursion; a `Fact`'s guard literals join
+  too (an old `Constraint`'s do not, as before).  Interval propagation reads a
+  `Fact`'s top-level comparisons.  `False` stated outright refutes every query.
+- `Z3Solver` encodes nodes iteratively: a chain of `Ite` can be deeper than
+  Python's stack (a test builds 3,000).
+
+Literals held by `establish` are stated for a `Fact`'s guard, not for those
+inside its formula; the new analysis states such facts directly.
 
 `python -m pytest -n 8 tests/unit/analysis/test_digit_bound_backends.py tests/unit/analysis/test_digit_bound_oracle.py`
 
@@ -283,6 +298,30 @@ rule test that is not already an oracle shape, and the store's tests in
 
 `python -m pytest -n 8 tests/unit/analysis`
 
+### Phase 8 - Rewrite the support code for the new analysis
+
+With the old implementation gone, scan the final analysis and everything
+built around the old one, and rewrite what the simpler model makes
+unnecessary or awkward.  Candidates, each kept only if it still earns its
+place:
+
+- the solver interface: `Constraint`/`Rel.LE_MAX` beside `Fact`, the old
+  store's guard literals beside formulas, interval propagation (`_Bounds`),
+  `establish` and held literals, components;
+- the format-inference side: the `FixedView`/`FormatView` protocols (which
+  readings the new analysis takes), `DigitBoundParams`, `Terms`, and what is
+  left of the round loop;
+- the consumers' reads (`Specialize`'s keys and binding, Triton's
+  `_within`), and the tests' helpers (`digit_bound_oracle.check`, which reads
+  the store).
+
+Separate because it changes no answer: every bound and every compiled design
+the same as after Phase 7.  It starts after the prototype's author has
+reviewed the open items against Phase 7's implementation, so it rewrites
+against settled answers.
+
+`python -m pytest -n 8 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
+
 ### After the last phase
 
 - Rewrite `docs/todos/digit-bound.md` sections 3, 4 (Lists, Control, Calls),
@@ -293,8 +332,6 @@ rule test that is not already an oracle shape, and the store's tests in
   `python -m tests.infra.backend.cpp`, `make lint`.
 - `diff58.py` and `sound.py designs` against the merged analysis: the same
   C++ on the 56 designs as Phase 6, 0 violations.
-- The prototype's author reviews the open items below against the merged
-  implementation.
 
 ## Open items
 

@@ -1,6 +1,6 @@
 """
-Unit tests for the digit-bound solver: its answers, its statistics, and how
-a store is given one.
+Unit tests for the digit-bound solver: its answers, its statistics, how a
+store is given one, and its language's terms and formulas.
 """
 
 import math
@@ -14,6 +14,7 @@ from fpy2.analysis.digit_bound import (
     Z3Solver,
     solver_factory,
 )
+from fpy2.analysis.digit_bound.solver import Fact, TermManager
 
 from .test_digit_bound import TestFusedSum
 
@@ -299,3 +300,117 @@ class TestMaximizeAll:
         s.le(x, 3)
         s.ge(y, 0)
         assert s.maximums([x, y, -y]) == [3, math.inf, 0]
+
+
+class TestTermManager:
+    """Each node built once, and constants folded."""
+
+    def test_an_equal_node_is_the_same_object(self):
+        tm = TermManager()
+        x, y = tm.var('x'), tm.var('y')
+        assert tm.le(x, y) is tm.le(x, y)
+        assert tm.and_(tm.le(x, 1), tm.le(y, 2)) is tm.and_(tm.le(x, 1), tm.le(y, 2))
+        assert tm.ite(tm.le(x, 1), x, y) == tm.ite(tm.le(x, 1), x, y)
+
+    def test_a_strict_comparison_is_a_weak_one_on_integers(self):
+        tm = TermManager()
+        x = tm.var('x')
+        assert tm.lt(x, 3) is tm.le(x, 2)
+        assert tm.gt(x, 3) is tm.ge(x, 4)
+
+    def test_constants_fold(self):
+        tm = TermManager()
+        x, y = tm.var('x'), tm.var('y')
+        f = tm.le(x, 1)
+        assert tm.le(3, 4) is True and tm.eq(x - x, 1) is False
+        assert tm.and_(True, f) is f and tm.and_(f, False) is False
+        assert tm.or_(False, f) is f and tm.or_(f, True) is True
+        assert tm.not_(tm.not_(f)) is f
+        assert tm.ite(True, x, y) == x and tm.ite(f, y, y) == y
+
+    def test_names_never_share_an_index(self):
+        tm = TermManager()
+        indices = [tm.literal(), tm.function('f', 1).index, tm.lit(tm.literal()).index]
+        indices += [a.index for t in (tm.var('x'), tm.var('y')) for a, _ in t.coeffs]
+        assert len(set(indices)) == len(indices)
+
+
+class TestFacts:
+    """Formulas stated into a solver, against z3 directly."""
+
+    def test_a_disjunction(self):
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        s.assume(Fact(tm.or_(tm.le(x, 3), tm.ge(x, 10))))
+        s.assume(Fact(tm.le(x, 12)))
+        assert s.maximize([x]) == [12]
+        s.assume(Fact(tm.not_(tm.ge(x, 10))))
+        assert s.maximize([x]) == [3]
+
+    def test_an_ite_under_its_condition(self):
+        tm, s = TermManager(), Z3Solver()
+        x, g = tm.var('x'), tm.literal()
+        s.assume(Fact(tm.le(x, 10)))
+        t = tm.ite(tm.lit(g), x, 20)
+        assert s.maximize([t]) == [20]
+        assert s.maximize([t], frozenset({g})) == [10]
+
+    def test_a_literal_named_by_a_condition(self):
+        """A query assumes a condition by the literal stated equal to it."""
+        tm, s = TermManager(), Z3Solver()
+        x, y, g = tm.var('x'), tm.var('y'), tm.literal()
+        cond = tm.le(x, 3)
+        s.assume(Fact(tm.and_(tm.implies(tm.lit(g), cond), tm.implies(cond, tm.lit(g)))))
+        s.assume(Fact(tm.eq(y, x + 1)))
+        s.assume(Fact(tm.le(x, 10)))
+        assert s.maximize([y]) == [11]
+        assert s.maximize([y], frozenset({g})) == [4]
+
+    def test_equal_arguments_equal_results(self):
+        tm, s = TermManager(), Z3Solver()
+        f = tm.function('f', 1)
+        i, j = tm.var('i'), tm.var('j')
+        s.assume(Fact(tm.le(tm.app(f, i), 5)))
+        assert s.maximize([tm.app(f, j)]) == [math.inf]
+        s.assume(Fact(tm.eq(i, j)))
+        assert s.maximize([tm.app(f, j)]) == [5]
+
+    def test_a_guard_binds_only_when_assumed(self):
+        tm, s = TermManager(), Z3Solver()
+        x, g = tm.var('x'), tm.literal()
+        s.assume(Fact(tm.le(x, 10)))
+        s.assume(Fact(tm.le(x, 3), guard=(g,)))
+        assert s.maximize([x]) == [10]
+        assert s.maximize([x], frozenset({g})) == [3]
+        assert s.reaches(x, 4, frozenset({g})) is False
+
+    def test_false_refutes_everything(self):
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        s.assume(Fact(tm.le(x, 10)))
+        s.assume(Fact(tm.le(1, 0)))
+        assert s.maximize([x]) == [-math.inf]
+        assert s.reaches(x, 0) is False
+
+    def test_a_literal_joins_what_it_bears_on(self):
+        """`g` relates `x` and `y`, so a query on `y` sees both; `z` stays
+        apart."""
+        tm, s = TermManager(), Z3Solver(keep_trace=True)
+        x, y, z, g = tm.var('x'), tm.var('y'), tm.var('z'), tm.literal()
+        s.assume(Fact(tm.implies(tm.lit(g), tm.le(x, 3))))
+        s.assume(Fact(tm.implies(tm.not_(tm.lit(g)), tm.le(y, 4))))
+        s.assume(Fact(tm.le(z, 9)))
+        s.maximize([y])
+        s.maximize([z])
+        assert [q.constraints for q in s.trace] == [2, 1]
+
+    def test_a_deep_chain_of_ites(self):
+        """Built and encoded without recursing once per level."""
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        t = x
+        for k in range(3000):
+            t = tm.ite(tm.le(x, k), t + 1, t)
+        s.assume(Fact(tm.le(x, 5)))
+        s.assume(Fact(tm.ge(x, 5)))
+        assert s.maximize([t]) == [5 + 2995]

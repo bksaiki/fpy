@@ -1,31 +1,42 @@
 """
-The solver interface for the digit-bound store.
+The solver interface for digit-bound inference.
 
-The constraint language -- affine terms over integer variables -- the
-interface a backend answers questions about it through, and what every
-backend shares.  The z3 backend is :mod:`z3_solver`.
-:mod:`fpy2.analysis.digit_bound.store` states the constraints; nothing here
-walks an AST or knows what a variable means.
+The constraint language -- affine terms over integer atoms, and formulas over
+them -- the interface a backend answers questions about it through, and what
+every backend shares.  The z3 backend is :mod:`z3_solver`.  A
+:class:`TermManager` mints a system's names and builds its terms; nothing
+here walks an AST or knows what a variable means.
 """
 
 import math
 import time
 from collections import ChainMap
-from collections.abc import Iterator, MutableMapping, Sequence
+from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from enum import Enum, auto
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, cast
 
 from ...utils import Unionfind
 
 __all__ = [
+    'And',
+    'App',
+    'Cmp',
     'Constraint',
+    'Fact',
+    'Fn',
+    'Formula',
+    'Ite',
+    'Lit',
     'MeasuredSolver',
+    'Not',
+    'Or',
     'QueryRecord',
     'Solver',
     'SolverStats',
     'Term',
+    'TermManager',
 ]
 
 
@@ -43,19 +54,31 @@ class _Var:
 
 
 @dataclass(frozen=True)
-class Term:
-    """An affine combination of variables, ``sum(coeff * var) + const``.
+class Fn:
+    """An uninterpreted function from integers to an integer: equal
+    arguments, equal results."""
 
-    Arithmetic builds terms; the store's :meth:`~DigitBoundStore.le` and friends
-    turn them into constraints.  ``==`` is structural equality, not a
-    constraint.
+    index: int
+    name: str
+    arity: int
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+@dataclass(frozen=True)
+class Term:
+    """An affine combination of atoms, ``sum(coeff * atom) + const``.
+
+    Arithmetic builds terms; a :class:`TermManager` builds atoms and formulas
+    over them.  ``==`` is structural equality, not a constraint.
     """
 
-    coeffs: tuple[tuple[_Var, int], ...]
+    coeffs: tuple[tuple['Atom', int], ...]
     const: int
 
     @staticmethod
-    def _build(coeffs: dict[_Var, int], const: int) -> 'Term':
+    def _build(coeffs: 'dict[Atom, int]', const: int) -> 'Term':
         items = sorted(
             ((v, c) for v, c in coeffs.items() if c != 0),
             key=lambda kv: kv[0].index,
@@ -128,6 +151,215 @@ class Constraint:
     guard: tuple[int, ...] = ()
 
 
+# Composite nodes are built once each by a `TermManager`, so equal nodes are
+# one object: `eq=False` compares them by identity, in constant time.  Each
+# has an index from its manager's one count, which also orders atoms.
+
+@dataclass(frozen=True, eq=False)
+class Ite:
+    """``then if cond else other``: an atom."""
+
+    index: int
+    cond: 'Formula'
+    then: Term
+    other: Term
+
+
+@dataclass(frozen=True, eq=False)
+class App:
+    """``fn(*args)``: an atom."""
+
+    index: int
+    fn: Fn
+    args: tuple[Term, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Lit:
+    """A literal, as a formula: what a query can assume."""
+
+    index: int
+    literal: int
+
+
+@dataclass(frozen=True, eq=False)
+class Cmp:
+    """``term <= 0`` (`Rel.LE`) or ``term == 0`` (`Rel.EQ`)."""
+
+    index: int
+    op: Rel
+    term: Term
+
+
+@dataclass(frozen=True, eq=False)
+class And:
+    index: int
+    args: tuple['Formula', ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Or:
+    index: int
+    args: tuple['Formula', ...]
+
+
+@dataclass(frozen=True, eq=False)
+class Not:
+    index: int
+    arg: 'Formula'
+
+
+type Atom = _Var | Ite | App
+type Node = Ite | App | Lit | Cmp | And | Or | Not
+type Formula = bool | Lit | Cmp | And | Or | Not
+
+
+@dataclass(frozen=True)
+class Fact:
+    """A formula the system states, where every literal of *guard* holds."""
+
+    formula: Formula
+    guard: tuple[int, ...] = ()
+
+
+def _const(t: Term | int) -> Term:
+    return t if isinstance(t, Term) else Term((), t)
+
+
+class TermManager:
+    """The names of one constraint system, and the terms and formulas built
+    from them.
+
+    Variables, functions, literals and nodes are numbered from one count,
+    so no two share an index.  Each node is built once; the builders fold
+    constants, so a formula settled outright is a `bool`.
+    """
+
+    _count: int
+    _nodes: dict[tuple[object, ...], Node]
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._nodes = {}
+
+    def _next(self) -> int:
+        self._count += 1
+        return self._count
+
+    def _node[N: (Ite, App, Lit, Cmp, And, Or, Not)](self, make: Callable[[int], N], *key: object) -> N:
+        """The node *key* names, made by *make* from a fresh index the first
+        time; the key leads with the node's kind, so the cast holds."""
+        node = self._nodes.get(key)
+        if node is None:
+            node = self._nodes[key] = make(self._next())
+        return cast(N, node)
+
+    def var(self, name: str) -> Term:
+        return Term(((_Var(self._next(), name), 1),), 0)
+
+    def literal(self) -> int:
+        return self._next()
+
+    def function(self, name: str, arity: int) -> Fn:
+        return Fn(self._next(), name, arity)
+
+    def lit(self, literal: int) -> Lit:
+        return self._node(lambda i: Lit(i, literal), Lit, literal)
+
+    def app(self, fn: Fn, *args: Term | int) -> Term:
+        assert len(args) == fn.arity, f'{fn} takes {fn.arity} arguments'
+        terms = tuple(map(_const, args))
+        return Term(((self._node(lambda i: App(i, fn, terms), App, fn, terms), 1),), 0)
+
+    def ite(self, cond: Formula, then: Term | int, other: Term | int) -> Term:
+        a, b = _const(then), _const(other)
+        if isinstance(cond, bool):
+            return a if cond else b
+        if a == b:
+            return a
+        return Term(((self._node(lambda i: Ite(i, cond, a, b), Ite, cond, a, b), 1),), 0)
+
+    def _cmp(self, op: Rel, t: Term) -> Formula:
+        if not t.coeffs:
+            return t.const <= 0 if op is Rel.LE else t.const == 0
+        return self._node(lambda i: Cmp(i, op, t), Cmp, op, t)
+
+    def le(self, a: Term | int, b: Term | int) -> Formula:
+        return self._cmp(Rel.LE, _const(a) - b)
+
+    def lt(self, a: Term | int, b: Term | int) -> Formula:
+        return self._cmp(Rel.LE, _const(a) - b + 1)
+
+    def ge(self, a: Term | int, b: Term | int) -> Formula:
+        return self.le(b, a)
+
+    def gt(self, a: Term | int, b: Term | int) -> Formula:
+        return self.lt(b, a)
+
+    def eq(self, a: Term | int, b: Term | int) -> Formula:
+        return self._cmp(Rel.EQ, _const(a) - b)
+
+    def and_(self, *fs: Formula) -> Formula:
+        args: list[Formula] = []
+        for f in fs:
+            if f is False:
+                return False
+            for g in f.args if isinstance(f, And) else (f,):
+                if g is not True and g not in args:
+                    args.append(g)
+        if not args:
+            return True
+        if len(args) == 1:
+            return args[0]
+        conj = tuple(args)
+        return self._node(lambda i: And(i, conj), And, conj)
+
+    def or_(self, *fs: Formula) -> Formula:
+        args: list[Formula] = []
+        for f in fs:
+            if f is True:
+                return True
+            for g in f.args if isinstance(f, Or) else (f,):
+                if g is not False and g not in args:
+                    args.append(g)
+        if not args:
+            return False
+        if len(args) == 1:
+            return args[0]
+        disj = tuple(args)
+        return self._node(lambda i: Or(i, disj), Or, disj)
+
+    def not_(self, f: Formula) -> Formula:
+        if isinstance(f, bool):
+            return not f
+        if isinstance(f, Not):
+            return f.arg
+        return self._node(lambda i: Not(i, f), Not, f)
+
+    def implies(self, a: Formula, b: Formula) -> Formula:
+        return self.or_(self.not_(a), b)
+
+
+def _parts(x: Node) -> Iterator[Term | Formula | Fn | int]:
+    """What node *x* is built from: a literal as its number."""
+    match x:
+        case Ite():
+            yield from (x.cond, x.then, x.other)
+        case App():
+            yield x.fn
+            yield from x.args
+        case Lit():
+            yield x.literal
+        case Cmp():
+            yield x.term
+        case And() | Or():
+            yield from x.args
+        case Not():
+            yield x.arg
+        case _:
+            raise RuntimeError(f'unreachable: {x}')
+
+
 class Solver(Protocol):
     """Backend interface, kept small so the store is not tied to z3.
 
@@ -135,7 +367,7 @@ class Solver(Protocol):
     asks many objectives against the accumulated system.
     """
 
-    def assume(self, constraint: Constraint) -> None:
+    def assume(self, constraint: Constraint | Fact) -> None:
         """State *constraint*.  Constraints only ever narrow."""
         ...
 
@@ -244,18 +476,38 @@ type _Linear = tuple[tuple[tuple[int, int], ...], int]
 """``sum(coeff * var) + const <= 0``, over variable indices."""
 
 
-def _vars(constraint: Constraint) -> set[int]:
-    """The indices of the variables *constraint* names."""
-    out: set[int] = set()
-    for t in (constraint.lhs, *constraint.rhs):
-        out.update(v.index for v, _ in t.coeffs)
-    return out
+def _conjuncts(f: Formula) -> tuple[Formula, ...]:
+    return f.args if isinstance(f, And) else (f,)
+
+
+def _vars(c: Constraint | Fact) -> set[int]:
+    """The indices of the atoms *c* relates affinely: what propagation reads."""
+    if isinstance(c, Constraint):
+        terms = (c.lhs, *c.rhs)
+    else:
+        terms = tuple(f.term for f in _conjuncts(c.formula) if isinstance(f, Cmp))
+    return {a.index for t in terms for a, _ in t.coeffs}
 
 
 def _linear(lhs: Term, rhs: Term | int) -> _Linear:
     """``lhs <= rhs`` as a :data:`_Linear`."""
     t = lhs - rhs
     return tuple((v.index, c) for v, c in t.coeffs), t.const
+
+
+def _affine(c: Constraint | Fact) -> tuple[_Linear, ...]:
+    """The affine forms *c* states where its guard holds, but a `max`'s."""
+    out: tuple[_Linear, ...]
+    if isinstance(c, Constraint):
+        out = (_linear(c.lhs, c.rhs[0]),)
+        return out + (_linear(c.rhs[0], c.lhs),) if c.op is Rel.EQ else out
+    out = ()
+    for f in _conjuncts(c.formula):
+        if isinstance(f, Cmp):
+            out += (_linear(f.term, 0),)
+            if f.op is Rel.EQ:
+                out += (_linear(-f.term, 0),)
+    return out
 
 
 class _Bounds:
@@ -275,7 +527,7 @@ class _Bounds:
 
     _parent: '_Bounds | None'
 
-    _uses: dict[int, list[Constraint]]
+    _uses: dict[int, list[Constraint | Fact]]
     """The constraints added here naming each variable."""
 
     _forms: dict[int, tuple[_Linear, ...]]
@@ -294,7 +546,7 @@ class _Bounds:
             self.lower = ChainMap({}, parent.lower)
             self._forms = parent._forms
 
-    def under(self, constraints: Sequence[Constraint]) -> '_Bounds':
+    def under(self, constraints: Sequence[Constraint | Fact]) -> '_Bounds':
         """These bounds, with *constraints* added as well."""
         layer = _Bounds(self)
         layer.add(constraints)
@@ -308,7 +560,7 @@ class _Bounds:
                         else self.lower.get(v.index, -math.inf))
         return out
 
-    def add(self, constraints: Sequence[Constraint]) -> None:
+    def add(self, constraints: Sequence[Constraint | Fact]) -> None:
         for c in constraints:
             for v in _vars(c):
                 self._uses.setdefault(v, []).append(c)
@@ -329,24 +581,22 @@ class _Bounds:
                             queued.add(id(user))
                             queue.append(user)
 
-    def _users(self, v: int) -> Iterator[Constraint]:
+    def _users(self, v: int) -> Iterator[Constraint | Fact]:
         layer: _Bounds | None = self
         while layer is not None:
             yield from layer._uses.get(v, ())
             layer = layer._parent
 
-    def _deduce(self, c: Constraint) -> Iterator[tuple[int, bool, int]]:
+    def _deduce(self, c: Constraint | Fact) -> Iterator[tuple[int, bool, int]]:
         """``(var, is_upper, bound)`` for each bound *c* gives a variable."""
-        if c.op is Rel.LE_MAX and len(c.rhs) > 1:
+        if isinstance(c, Constraint) and c.op is Rel.LE_MAX and len(c.rhs) > 1:
             top = max(self.maximum(r) for r in c.rhs)
             if top != math.inf:
                 yield from self._from(_linear(c.lhs, int(top)))
             return
         forms = self._forms.get(id(c))
         if forms is None:
-            forms = (_linear(c.lhs, c.rhs[0]),)
-            if c.op is Rel.EQ:
-                forms += (_linear(c.rhs[0], c.lhs),)
+            forms = _affine(c)
             self._forms[id(c)] = forms
         for form in forms:
             yield from self._from(form)
@@ -391,11 +641,17 @@ class _ComponentSolver[S]:
     trace: list[QueryRecord]
 
     _components: Unionfind[int]
-    """Variable indices grouped into components: constraints that share no
-    variable cannot bear on each other, so they never meet a solver
-    together."""
+    """Indices grouped into components: constraints that share no variable,
+    node, function or formula literal cannot bear on each other, so they
+    never meet a solver together."""
 
-    _group: dict[int, list[Constraint]]
+    _joined: set[int]
+    """The nodes joined to the components of their parts."""
+
+    _seen: set[int]
+    """The variables named so far, for :attr:`SolverStats.variables`."""
+
+    _group: dict[int, list[Constraint | Fact]]
     """Constraints by component root, kept unencoded until asked for."""
 
     _built: dict[int, S]
@@ -430,11 +686,14 @@ class _ComponentSolver[S]:
     _degraded: bool
     """Whether the query being answered has met an undecided call."""
 
+    _inconsistent: bool
+    """Whether `False` was stated outright: every query is then refuted."""
+
     _bounds: _Bounds
     """Propagated bounds over the constraints the held literals make hold:
     where each search starts."""
 
-    _waiting: dict[int, list[Constraint]]
+    _waiting: dict[int, list[Constraint | Fact]]
     """Constraints guarded by a literal not held, each under one such."""
 
     _layers: dict[tuple[int, ...], _Bounds]
@@ -446,6 +705,8 @@ class _ComponentSolver[S]:
         self.keep_trace = keep_trace
         self.trace = []
         self._components = Unionfind()
+        self._joined = set()
+        self._seen = set()
         self._group = {}
         self._built = {}
         self._guards = {}
@@ -454,6 +715,7 @@ class _ComponentSolver[S]:
         self._span = 0
         self._scale = 1
         self._degraded = False
+        self._inconsistent = False
         self._bounds = _Bounds()
         self._waiting = {}
         self._layers = {}
@@ -464,7 +726,7 @@ class _ComponentSolver[S]:
         """An empty solver."""
         raise NotImplementedError
 
-    def _encode(self, into: S, constraint: Constraint) -> None:
+    def _encode(self, into: S, constraint: Constraint | Fact) -> None:
         """State *constraint* into the solver *into*."""
         raise NotImplementedError
 
@@ -508,25 +770,90 @@ class _ComponentSolver[S]:
             self._units.pop(other, None)
         return root
 
-    @staticmethod
-    def _term_vars(term: Term) -> set[int]:
-        return {v.index for v, _ in term.coeffs}
+    def _keys(self, *xs: Term | Formula) -> set[int]:
+        """The component keys *xs* name: each atom's index, and a node's.
+        Each node met for the first time is joined to its parts."""
+        out: set[int] = set()
+        for x in xs:
+            if isinstance(x, Term):
+                out |= self._term_keys(x)
+            elif not isinstance(x, bool):
+                self._join(x)
+                out.add(x.index)
+        return out
 
-    def assume(self, constraint: Constraint) -> None:
-        start = time.perf_counter()
-        for t in (constraint.lhs, *constraint.rhs):
+    def _term_keys(self, t: Term, stated: bool = True) -> set[int]:
+        """*t*'s atoms, each node among them joined."""
+        keys, nodes = self._atoms(t, stated)
+        for n in nodes:
+            self._join(n)
+        return keys
+
+    def _atoms(self, t: Term, stated: bool) -> tuple[set[int], list[Ite | App]]:
+        """*t*'s atoms' indices, and those that are nodes; where *stated*, its
+        constants count toward :attr:`_span` and its variables toward the
+        statistics."""
+        if stated:
             self._span += abs(t.const)
-            for _, k in t.coeffs:
-                self._scale = max(self._scale, abs(k))
-        named = _vars(constraint)
-        # every constraint the store builds names at least one variable: each
-        # of `le`/`ge`/`eq`/`le_max` takes a term the store minted
-        assert named, f'constraint over no variable: {constraint}'
-        self.stats.variables += sum(v not in self._components for v in named)
+        keys, nodes = set(), []
+        for a, k in t.coeffs:
+            self._scale = max(self._scale, abs(k))
+            if not isinstance(a, _Var):
+                nodes.append(a)
+            elif stated and a.index not in self._seen:
+                self._seen.add(a.index)
+                self.stats.variables += 1
+            keys.add(a.index)
+        return keys, nodes
+
+    def _join(self, node: Node) -> None:
+        """Merge *node*, and each node it is built from, into the component
+        of its parts, once each: a formula's literal goes with it, so what
+        assuming it says reaches every constraint it bears on."""
+        todo = [node]
+        while todo:
+            x = todo.pop()
+            if x.index in self._joined:
+                continue
+            self._joined.add(x.index)
+            keys = {x.index}
+            for p in _parts(x):
+                match p:
+                    case Term():
+                        atoms, nodes = self._atoms(p, True)
+                        keys |= atoms
+                        todo.extend(nodes)
+                    case bool():
+                        pass
+                    case int():
+                        keys.add(p)
+                    case Fn():
+                        keys.add(p.index)
+                    case _:
+                        keys.add(p.index)
+                        todo.append(p)
+            root = self._union(keys)
+            if isinstance(x, Lit):
+                self._guards.setdefault(root, set()).add(x.literal)
+
+    def assume(self, constraint: Constraint | Fact) -> None:
+        start = time.perf_counter()
+        self.stats.constraints += 1
+        if isinstance(constraint, Constraint):
+            named = self._keys(constraint.lhs, *constraint.rhs)
+            # every constraint the store builds names at least one variable:
+            # each of `le`/`ge`/`eq`/`le_max` takes a term the store minted
+            assert named, f'constraint over no variable: {constraint}'
+        else:
+            named = self._keys(constraint.formula) | set(constraint.guard)
+            if not named:
+                # a `bool`, settled outright
+                self._inconsistent |= constraint.formula is False
+                self.stats.solver_time += time.perf_counter() - start
+                return
         root = self._union(named)
         self._group.setdefault(root, []).append(constraint)
         self._guards.setdefault(root, set()).update(constraint.guard)
-        self.stats.constraints += 1
         # the backends are incremental: state it into the live solver rather
         # than discarding one that has already learned from its neighbours
         live = self._built.get(root)
@@ -546,7 +873,7 @@ class _ComponentSolver[S]:
         self._layers.clear()
         self.stats.solver_time += time.perf_counter() - start
 
-    def _ready(self, constraints: list[Constraint]) -> list[Constraint]:
+    def _ready(self, constraints: list[Constraint | Fact]) -> list[Constraint | Fact]:
         """Those of *constraints* whose literals are all held; each other
         waits on one that is not."""
         out = []
@@ -570,7 +897,7 @@ class _ComponentSolver[S]:
             self._layers[literals] = layer
         return layer
 
-    def _state(self, into: S, root: int, constraint: Constraint) -> None:
+    def _state(self, into: S, root: int, constraint: Constraint | Fact) -> None:
         """Encode *constraint* into *into*, *root*'s solver, with each held
         literal it is guarded by."""
         self._encode(into, constraint)
@@ -622,13 +949,15 @@ class _ComponentSolver[S]:
         self, objectives: Sequence[Term], assuming: frozenset[int] = frozenset(),
         above: Sequence[int | None] | None = None,
     ) -> list[int | float]:
-        named = {v.index for t in objectives for v, _ in t.coeffs}
+        keys = [self._term_keys(t, stated=False) for t in objectives]
+        named = set().union(*keys)
+        if self._inconsistent:
+            return [-math.inf] * len(objectives)
         with self._query(named):
             # each objective alone, against its own component: merging every
             # component a query happens to name would only grow later queries
             out = []
-            for t, stale in zip(objectives, above or [None] * len(objectives), strict=True):
-                vs = self._term_vars(t)
+            for t, vs, stale in zip(objectives, keys, above or [None] * len(objectives), strict=True):
                 literals = self._assumed(vs, assuming)
                 bound = self._bounds_under(literals).maximum(t)
                 start = bound if isinstance(bound, int) else None
@@ -640,7 +969,9 @@ class _ComponentSolver[S]:
     def reaches(
         self, objective: Term, k: int, assuming: frozenset[int] = frozenset(),
     ) -> bool:
-        named = self._term_vars(objective)
+        named = self._term_keys(objective, stated=False)
+        if self._inconsistent:
+            return False
         with self._query(named):
             literals = self._assumed(named, assuming)
             if self._bounds_under(literals).maximum(objective) < k:

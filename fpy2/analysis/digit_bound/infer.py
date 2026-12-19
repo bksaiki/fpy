@@ -53,6 +53,7 @@ from ..escape import Escape
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis
 from ..value_class import ValueClass, ValueClassAnalysis, ValueClassInfer
+from .solver import _Var
 from .spaces import Binder, Elements, IndexSpaces, Key
 from .store import DigitBoundStore, Term
 
@@ -2950,6 +2951,7 @@ class _DigitBoundInferInstance(DefaultVisitor):
         # a variable that does not vary with the index is the part's too
         for t in fields:
             for v, _ in (t.coeffs if t is not None else ()):
+                assert isinstance(v, _Var), 'the store names only variables'
                 if spaces.signature(v.index) & classes:
                     if v.index not in inst.subst:
                         inst.subst[v.index] = self.store.var(v.name + inst.tag)

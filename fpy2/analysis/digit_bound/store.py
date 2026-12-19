@@ -219,6 +219,7 @@ class DigitBoundStore:
                     continue
                 for t in (c.lhs, *c.rhs):
                     for v, _ in t.coeffs:
+                        assert isinstance(v, _Var), 'the store names only variables'
                         if moves(v.index):
                             copy(v)
                 self._add(Constraint(

@@ -7,7 +7,26 @@ over satisfiability checks.
 
 import z3
 
-from .solver import Constraint, Rel, Status, Term, _ComponentSolver, _Var
+from .solver import (
+    And,
+    App,
+    Cmp,
+    Constraint,
+    Fact,
+    Fn,
+    Formula,
+    Ite,
+    Lit,
+    Node,
+    Not,
+    Or,
+    Rel,
+    Status,
+    Term,
+    _ComponentSolver,
+    _parts,
+    _Var,
+)
 
 __all__ = ['Z3Solver']
 
@@ -15,12 +34,16 @@ __all__ = ['Z3Solver']
 class Z3Solver(_ComponentSolver[z3.Solver]):
     """:class:`~fpy2.analysis.digit_bound.solver.Solver` backed by z3.
 
-    The store is quantifier-free linear integer arithmetic over a handful of
-    variables; *timeout_ms* guards against a pathological one rather than an
-    expected path.
+    Linear integer arithmetic with uninterpreted functions; *timeout_ms*
+    guards against a pathological system rather than an expected path.
     """
 
     _env: dict[_Var, z3.ArithRef]
+
+    _nodes: dict[Node, z3.ExprRef]
+    """Each node's z3 form, built once."""
+
+    _fns: dict[Fn, z3.FuncDeclRef]
 
     _encoded: dict[Term, z3.ArithRef]
     """Each term's z3 form, built once: the same terms recur across one
@@ -32,6 +55,8 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
     def __init__(self, timeout_ms: int = 10_000, keep_trace: bool = False) -> None:
         super().__init__(timeout_ms, keep_trace)
         self._env = {}
+        self._nodes = {}
+        self._fns = {}
         self._encoded = {}
         self._literals = {}
 
@@ -41,12 +66,60 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
             return cached
         acc = z3.IntVal(term.const)
         for v, c in term.coeffs:
-            z = self._env.get(v)
-            if z is None:
-                z = self._env[v] = z3.Int(f'{v.name}#{v.index}')
+            if isinstance(v, _Var):
+                z = self._env.get(v)
+                if z is None:
+                    z = self._env[v] = z3.Int(f'{v.name}#{v.index}')
+            else:
+                z = self._node(v)
             acc = acc + c * z
         self._encoded[term] = acc
         return acc
+
+    def _formula(self, f: Formula) -> z3.BoolRef:
+        return z3.BoolVal(f) if isinstance(f, bool) else self._node(f)
+
+    def _node(self, node: Node) -> z3.ExprRef:
+        """*node*'s z3 form, each node it is built from first, without
+        recursing: a chain of `Ite` can be deeper than Python's stack."""
+        todo = [node]
+        while todo:
+            x = todo[-1]
+            if x in self._nodes:
+                todo.pop()
+                continue
+            missing = [n for n in _nodes_in(x) if n not in self._nodes]
+            if missing:
+                todo.extend(missing)
+                continue
+            todo.pop()
+            self._nodes[x] = self._build(x)
+        return self._nodes[node]
+
+    def _build(self, x: Node) -> z3.ExprRef:
+        """*x*'s z3 form, every node it is built from already encoded."""
+        match x:
+            case Ite():
+                return z3.If(self._formula(x.cond), self._to_z3(x.then), self._to_z3(x.other))
+            case App():
+                fn = self._fns.get(x.fn)
+                if fn is None:
+                    sorts = [z3.IntSort()] * (x.fn.arity + 1)
+                    fn = self._fns[x.fn] = z3.Function(f'{x.fn.name}#{x.fn.index}', *sorts)
+                return fn(*map(self._to_z3, x.args))
+            case Lit():
+                return self._literal(x.literal)
+            case Cmp():
+                t = self._to_z3(x.term)
+                return t <= 0 if x.op is Rel.LE else t == 0
+            case And():
+                return z3.And(*map(self._formula, x.args))
+            case Or():
+                return z3.Or(*map(self._formula, x.args))
+            case Not():
+                return z3.Not(self._formula(x.arg))
+            case _:
+                raise RuntimeError(f'unreachable: {x}')
 
     def _literal(self, i: int) -> z3.BoolRef:
         literal = self._literals.get(i)
@@ -62,18 +135,21 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
         s.set('model.compact', False)
         return s
 
-    def _encode(self, into: z3.Solver, constraint: Constraint) -> None:
-        lhs = self._to_z3(constraint.lhs)
-        rhs = [self._to_z3(r) for r in constraint.rhs]
-        match constraint.op:
-            case Rel.EQ:
-                rel = lhs == rhs[0]
-            case Rel.LE:
-                rel = lhs <= rhs[0]
-            case Rel.LE_MAX:
-                rel = z3.Or([lhs <= r for r in rhs])
-            case _:
-                raise RuntimeError(f'unreachable: {constraint.op}')
+    def _encode(self, into: z3.Solver, constraint: Constraint | Fact) -> None:
+        if isinstance(constraint, Fact):
+            rel = self._formula(constraint.formula)
+        else:
+            lhs = self._to_z3(constraint.lhs)
+            rhs = [self._to_z3(r) for r in constraint.rhs]
+            match constraint.op:
+                case Rel.EQ:
+                    rel = lhs == rhs[0]
+                case Rel.LE:
+                    rel = lhs <= rhs[0]
+                case Rel.LE_MAX:
+                    rel = z3.Or([lhs <= r for r in rhs])
+                case _:
+                    raise RuntimeError(f'unreachable: {constraint.op}')
         if constraint.guard:
             rel = z3.Implies(z3.And([self._literal(g) for g in constraint.guard]), rel)
         into.add(rel)
@@ -102,3 +178,17 @@ class Z3Solver(_ComponentSolver[z3.Solver]):
     def _value(self, into: z3.Solver, objective: Term) -> int | None:
         found = into.model().eval(self._to_z3(objective), model_completion=True)
         return found.as_long() if z3.is_int_value(found) else None
+
+
+def _nodes_in(x: Node) -> list[Node]:
+    """The nodes *x* is built from directly, through its terms' atoms too."""
+    out: list[Node] = []
+    for p in _parts(x):
+        match p:
+            case Term():
+                out.extend(a for a, _ in p.coeffs if not isinstance(a, _Var))
+            case bool() | int() | Fn():
+                pass
+            case _:
+                out.append(p)
+    return out
