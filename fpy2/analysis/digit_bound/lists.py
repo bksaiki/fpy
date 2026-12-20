@@ -35,7 +35,7 @@ from .solver import (
 )
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
 
-__all__ = ['POISON', 'Contents', 'Either', 'Lazy', 'ListObject', 'Lists', 'NotMap']
+__all__ = ['POISON', 'Contents', 'Effects', 'Either', 'Lazy', 'ListObject', 'Lists', 'NotMap']
 
 
 class _Poison(Enum):
@@ -133,6 +133,15 @@ class Contents:
         return fn, lo, value(lo + self.n)
 
 
+@dataclass
+class Effects:
+    """Lists that may have changed: what each of *lists* holds, and what the
+    rows of each of *rows* hold -- it holds the same rows."""
+
+    lists: set[ListObject] = field(default_factory=set)
+    rows: set[ListObject] = field(default_factory=set)
+
+
 class Lazy:
     """A value computed when first read."""
 
@@ -179,8 +188,8 @@ class Lists:
     objects: list[ListObject]
     stored: dict[ListObject, list[tuple[IntTerm, Formula, list[Formula], object]]] | None
     """In a loop body evaluated once: where it stored into each list."""
-    forgot: set[ListObject] | None
-    """In a loop body evaluated once: the lists it forgot."""
+    forgot: Effects | None
+    """In a loop body evaluated once: what it forgot."""
     covering: bool
     """Whether what is being evaluated stands for every run of its expressions."""
     depth: int

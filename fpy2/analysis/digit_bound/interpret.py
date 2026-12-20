@@ -43,6 +43,7 @@ from .elements import Elements
 from .lists import (
     POISON,
     Contents,
+    Effects,
     Either,
     Lazy,
     ListObject,
@@ -155,7 +156,7 @@ class _Iteration:
     lists, what it read, and under what guard."""
 
     stored: dict[ListObject, list[tuple[IntTerm, Formula, list[Formula], object]]]
-    forgot: set[ListObject]
+    forgot: Effects
     names: Env
     heap: Heap
     reads: set[tuple[int, Hashable]]
@@ -429,19 +430,24 @@ class Interpreter:
             table[site].pop()
         del self.made[mark:]
 
-    def forget(self, names: set[NamedId], effects: bool | set[ListObject], env: Env) -> None:
+    def forget(self, names: set[NamedId], effects: bool | Effects, env: Env) -> None:
         """Forget what *names* hold and, where there were *effects*, what the
         lists hold: every list (`True`), or the given ones."""
         for name in names:
             env[name] = ANY
-        if effects:
-            for obj in self.lists.objects if effects is True else effects:
-                old = self.lists.holds(obj)
-                # a list of rows is still one, of rows nothing is known of
-                f = self.lost(old.f) if obj in self.lists.rows else lambda j: ANY
-                self.lists.heap[obj] = Contents(old.n, f, old.guard)
-            if self.lists.forgot is not None:
-                self.lists.forgot.update(self.lists.objects if effects is True else effects)
+        if effects is False:
+            return
+        if effects is True:
+            effects = Effects(set(self.lists.objects))
+        for obj in effects.lists:
+            old = self.lists.holds(obj)
+            self.lists.heap[obj] = Contents(old.n, lambda j: ANY, old.guard)
+        for obj in effects.rows - effects.lists:
+            old = self.lists.holds(obj)
+            self.lists.heap[obj] = Contents(old.n, self.lost(old.f), old.guard)
+        if self.lists.forgot is not None:
+            self.lists.forgot.lists |= effects.lists
+            self.lists.forgot.rows |= effects.rows - effects.lists
 
     def lost(self, rows: Callable[[IntTerm], object]) -> Callable[[IntTerm], object]:
         """*rows*, each row of which nothing is known."""
@@ -452,9 +458,9 @@ class Interpreter:
             return row
         return f
 
-    def stored(self, s: Stmt, env: Env) -> bool | set[ListObject]:
-        """The lists *s* can store into, from what its names hold on entry:
-        `False` (none), the lists, or `True` (any)."""
+    def stored(self, s: Stmt, env: Env) -> bool | Effects:
+        """What *s* can store into, from what its names hold on entry: `False`
+        (nothing), the lists, or `True` (any list)."""
         into = stores_into(s)
         if isinstance(into, bool):
             return into
@@ -481,8 +487,8 @@ class Interpreter:
                 return True
             outer.append(v)
         for obj in outer:
-            objs |= {obj, *self.lists.rows[obj]}
-        return objs
+            objs |= self.lists.rows[obj]
+        return Effects(objs, set(outer))
 
     def void_stmt(self, s: Stmt, view: View) -> None:
         """Nothing is said of the expressions in *s*, nor of those in what it
@@ -727,7 +733,7 @@ class Interpreter:
                     self.terms.and_(self.terms.ge(p, 0), self.terms.lt(p, n))]
                 guard = [*entry, sure, *inside]
                 saved = self.lists.stored, self.lists.forgot, self.lists.covering
-                self.lists.stored, self.lists.forgot, self.lists.covering = {}, set(), self.lists.covering and covering
+                self.lists.stored, self.lists.forgot, self.lists.covering = {}, Effects(), self.lists.covering and covering
                 self.lists.stack.append(reads)
                 try:
                     with self.sys.guarded(guard, kinds), self.lists.at_heap(heap):
@@ -764,7 +770,7 @@ class Interpreter:
         self.sys.state(sure)
         self.sys.settled.add(sure)
         self.sys.assume(past)
-        self.forget(set(), ran.forgot & heap.keys(), env)
+        self.forget(set(), Effects(ran.forgot.lists & heap.keys(), ran.forgot.rows & heap.keys()), env)
         for obj, (a, c) in plan.items():
             old = heap[obj]
 
@@ -826,11 +832,10 @@ class Interpreter:
             if ran.heap.get(obj) is old:
                 # untouched
                 continue
-            if obj in ran.forgot:
-                # forgotten after the loop, where no iteration read it; a list
-                # of rows keeps which rows it holds, so what they held
-                rows = self.lists.rows.get(obj)
-                read = {id(old)} if rows is None else {id(row.first) for row in rows}
+            if obj in ran.forgot.lists | ran.forgot.rows:
+                # forgotten after the loop, where no iteration read it: what it
+                # held, or what its rows held where it holds the same rows
+                read = {id(old)} if obj in ran.forgot.lists else {id(row.first) for row in self.lists.rows[obj]}
                 if any(i in read for i, _ in ran.reads):
                     return None
                 continue

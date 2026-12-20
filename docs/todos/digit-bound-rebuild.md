@@ -601,31 +601,63 @@ same reasons; checks 3114 -> 3111 (the `find` shortcut).  `fpy2/`: +1202
 `strategies` 2925 passed (152 skipped); `evaluation/sensitivity/tests` 20
 passed.  No timing yet: on battery.
 
+#### Final checks
+
+Triton refused 53 of the 58 designs (`main`: 2): it inlines and tiles, so a
+cell's code sits inside loops over lists of unknown length, and there the
+analysis lost the alignment `sum` needs (2^282 for 2^25 on
+`nv.volta.f16.f32`).  Three causes, each a forget wider than what can
+change:
+
+- `stores_into` counted a name the statement rebinds before storing through
+  it, so a list made inside a nested body read as "any list".  Now only
+  names live on entry.
+- A refused store into a row (`row[j] = d`, a row of a list of lists of
+  unknown length) forgot every list in the statement fallback.  The
+  parameters do not alias, so it reaches only that list's rows: `stored`
+  now says so (`Effects`: lists whose contents are lost, lists whose rows'
+  contents are), and the fallback forgets what `stored` gives.
+  `Lists.rows` maps each list-of-lists parameter to the lists it may hold.
+- A loop rebinding `row = out[i]` and storing through it read as "any list";
+  now the rows of `out`, where `out` is a parameter list of lists.
+
+Fixing them made the fp4/fp8 designs take minutes: one component of 13k
+formulas, every check timing out.  The cell was evaluated 8 times.  Two
+causes: a map loop failed whenever its body forgot a list (now: a list the
+body forgot and never read -- of a list of rows, whose rows it never read --
+is forgotten after the loop), and `map_loop` forced the names a nested map
+loop left, evaluating its last iteration (now read when needed).
+`nv.blackwell.nvfp4`: 19.5k formulas -> 2.4k, no slow check.  Keeping a
+forgotten list's rows was unsound where the loop stores into the list itself
+(fixture `rebind`); hence the two kinds in `Effects`.
+
+Tests: five in `TestNestedLoopsKeepRelations` (each fails before), four
+oracle shapes (`nested-list-store`, `refused-row-store`,
+`row-store-in-loop`, `row-store-in-map`).  The designs: Triton identical to
+`main`, C++ identical to before the fix (so to `main` but the 6
+`amd.cdna3` overflow constants), 2 refusals each, nothing degraded.  Paired,
+on mains, `main` then new: C++ 55.9/56.2 s vs 55.1/56.2 s, Triton 76.4/77.9 s
+vs 78.0/78.1 s; per-design median 0.92 (C++), 0.99 (Triton); at worst 1.6x
+on a few designs, each under a second more (`nv.blackwell.nvfp4`).
+`tests/unit` 5867 passed; `tests.infra`, `tests.infra.backend.cpp` (compile
+and run) and `make lint` pass.
+
 ### After the last phase
 
-- Rewrite `docs/todos/digit-bound.md` sections 3, 4 (Lists, Control, Calls),
-  6 and 7 for the new encoding, each rule with its obligation; drop the open
-  questions it settles.
+- If the new analysis is kept: rewrite `docs/todos/digit-bound.md` for it --
+  sections 3, 4 (Lists, Control, Calls), 6 and 7 for the new encoding, each
+  rule with its obligation; drop the open questions it settles -- and list
+  its future optimizations there (e.g. taking back a failed map loop's
+  formulas, liveness from the function's own analysis).
 - Delete `digit-bound/`.
 - `python -m pytest -n 4 tests/unit`, `python -m tests.infra`,
   `python -m tests.infra.backend.cpp`, `make lint`.
-- `diff58.py` and `sound.py designs` against the merged analysis: the same
-  C++ on the 56 designs as Phase 6, 0 violations.
+- Every design through both backends against `main`
+  (`evaluation/compilation/compile_times.py --dump`, each tree in turn): the
+  same refusals, Triton's kernels and C++ the same but where tighter, and
+  paired timings at parity.
 
 ## Open items
-
-### Why does a loop rule inside a loop rule lose the alignment relation?
-
-Found in the final checks: Triton refuses 53 of the 58 designs (`main`: 2).
-Triton inlines and tiles, so a cell's `for i14 in range(0, k12, 4)` (the
-loop rule) sits inside the column loop (not a map loop: the loop rule too).
-The exact `sum(ts110)` then needs each aligned element `2**-k * zs96[t]`
-below 2^25; the old analysis has 2^25, the new 2^282 (`nv.volta.f16.f32`),
-so no storage fits.  The cell alone keeps 2^25; wrapped in any loop that
-goes to the loop rule (a dummy `for x in xs` carrying a value) it is 2^59;
-reading the accumulator once per iteration does not help.  C++ is unaffected
-(calls kept, one cell per spec).  The checks never compared Triton on the
-designs.  Blocks the merge: fix, then compare Triton's refusals with `main`.
 
 ### Should a join past `ARMS` keep relations to the integers in scope?
 
