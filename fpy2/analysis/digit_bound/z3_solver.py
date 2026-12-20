@@ -8,6 +8,7 @@ and checks of each operand are skipped.
 """
 
 from collections.abc import Callable, Sequence
+from weakref import WeakSet
 
 import z3
 
@@ -75,10 +76,14 @@ class Z3Solver(_ComponentSolver[z3.Solver, z3.ExprRef]):
     """
 
     _fns: dict[Fn, z3.FuncDeclRef]
+    _modeled_by: WeakSet[z3.Solver]
+    """The solvers whose last check was satisfiable and which have not been
+    given a formula since: z3 still holds that check's model."""
 
     def __init__(self, timeout_ms: int = 10_000, keep_trace: bool = False) -> None:
         super().__init__(timeout_ms, keep_trace)
         self._fns = {}
+        self._modeled_by = WeakSet()
 
     def _var(self, v: IntVar) -> z3.ExprRef:
         return z3.Int(f'{v.name}#{v.index}')
@@ -155,6 +160,7 @@ class Z3Solver(_ComponentSolver[z3.Solver, z3.ExprRef]):
 
     def _add(self, into: z3.Solver, formula: z3.ExprRef) -> None:
         z3.Z3_solver_assert(_CTX.ref(), into.solver, formula.as_ast())
+        self._modeled_by.discard(into)
 
     @staticmethod
     def _status_of(result: z3.CheckSatResult) -> Status:
@@ -169,8 +175,24 @@ class Z3Solver(_ComponentSolver[z3.Solver, z3.ExprRef]):
         if bound is not None:
             t, k = bound
             assumptions.insert(0, self._int(t) >= k)
-        return self._status_of(into.check(*assumptions))
+        status = self._status_of(into.check(*assumptions))
+        if status is Status.SAT:
+            self._modeled_by.add(into)
+        else:
+            self._modeled_by.discard(into)
+        return status
 
     def _value(self, into: z3.Solver, objective: Term) -> int | None:
-        found = into.model().eval(self._int(objective), model_completion=True)
+        return self._eval(into.model(), objective)
+
+    def _modeled(self, into: z3.Solver, objective: Term, literals: tuple[int, ...]) -> int | None:
+        if into not in self._modeled_by:
+            return None
+        model = into.model()
+        if not all(z3.is_true(model.eval(self._literal(g), model_completion=True)) for g in literals):
+            return None
+        return self._eval(model, objective)
+
+    def _eval(self, model: z3.ModelRef, objective: Term) -> int | None:
+        found = model.eval(self._int(objective), model_completion=True)
         return found.as_long() if z3.is_int_value(found) else None

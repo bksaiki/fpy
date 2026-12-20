@@ -705,6 +705,12 @@ class _ComponentSolver[S, E]:
         check, where it has one."""
         raise NotImplementedError
 
+    def _modeled(self, into: S, objective: Term, literals: tuple[int, ...]) -> int | None:
+        """*objective*'s value in a model of *into*'s formulas in which the
+        literals *literals* are true, where one is at hand: a value it
+        reaches."""
+        return None
+
     def _var(self, v: IntVar) -> E:
         """A new integer constant for *v*."""
         raise NotImplementedError
@@ -989,18 +995,23 @@ class _ComponentSolver[S, E]:
         """The maximum by refutation: ``max >= k`` is one satisfiability
         question, and monotone in *k*.
 
-        First the cap: reached, that is the answer; refuted, the search has a
-        top to close in from.  Then a value past *floor*, from a model; with
-        no cap, a nearer top in growing steps, each model's value moving the
-        bottom up; then halving.  Sound because a refutation is never
-        spurious: every ``k`` ruled out is a genuine upper bound.
+        First a model at hand: past the cap, the cap is the answer.  Then the
+        cap: reached, that is the answer; refuted, the search has a top to
+        close in from.  Then a value past *floor* and the model's, from a new
+        model; with no cap, a nearer top in growing steps, each model's value
+        moving the bottom up; then halving.  Sound because a refutation is
+        never spurious: every ``k`` ruled out is a genuine upper bound.
         """
         top = int(ceil) if not math.isinf(ceil) else BIG
+        seen = self._modeled(solver, objective, literals)
+        if seen is not None and seen >= top:
+            return ceil
         if self._reaches(solver, objective, top, literals):
             return ceil
-        found = self._find(solver, objective, None if math.isinf(floor) else int(floor) + 1, literals)
+        start = floor if seen is None else max(floor, seen)
+        found = self._find(solver, objective, None if math.isinf(start) else int(start) + 1, literals)
         if found is None:
-            return floor
+            return start
         if found >= top:
             return ceil
         lo = int(found)

@@ -139,6 +139,22 @@ against `main`'s dump, identical; and the paired timing on all designs.
 
 ### Phase 2 - Model reuse
 
+**Done**, with one change from the design above: the model is not taken
+after each satisfiable check but read where z3 still holds it -- the last
+check was satisfiable and the solver has not been given a formula since
+(`Z3Solver._modeled_by`).  Taking every model cost more than it saved on
+Triton, whose many satisfiable checks' models are never read.  Paired with
+Phase 1 on the five designs:
+
+| | C++ total / solver | Triton total / solver | z3's work | checks |
+|---|---|---|---|---|
+| every model taken | 0.97 / 0.95 | 1.05 / 1.15 | -16% | 730 -> 654 |
+| the last check's model, read where held | 1.02 / 1.03 | 0.98 / 0.90 | -29% | 730 -> 670 |
+
+Neutral in time, as the open item expected; less of z3's work.  Generated
+code identical on the five designs.  Each of the two soundness tests fails
+with its guard removed (the formula drop; the literal check).
+
 `fpy2/analysis/digit_bound/solver.py`: `_search` asks `_modeled` first, as
 above; `_modeled` (default `None`).  `z3_solver.py`: the last satisfiable
 model kept per solver, dropped in `_add`; `_modeled` reads it.
