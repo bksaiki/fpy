@@ -614,6 +614,19 @@ passed.  No timing yet: on battery.
 
 ## Open items
 
+### Why does a loop rule inside a loop rule lose the alignment relation?
+
+Found in the final checks: Triton refuses 53 of the 58 designs (`main`: 2).
+Triton inlines and tiles, so a cell's `for i14 in range(0, k12, 4)` (the
+loop rule) sits inside the column loop (not a map loop: the loop rule too).
+The exact `sum(ts110)` then needs each aligned element `2**-k * zs96[t]`
+below 2^25; the old analysis has 2^25, the new 2^282 (`nv.volta.f16.f32`),
+so no storage fits.  The cell alone keeps 2^25; wrapped in any loop that
+goes to the loop rule (a dummy `for x in xs` carrying a value) it is 2^59;
+reading the accumulator once per iteration does not help.  C++ is unaffected
+(calls kept, one cell per spec).  The checks never compared Triton on the
+designs.  Blocks the merge: fix, then compare Triton's refusals with `main`.
+
 ### Should a join past `ARMS` keep relations to the integers in scope?
 
 Joined to `ANY`, a value keeps only what format inference has, so `scan`

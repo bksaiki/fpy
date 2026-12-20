@@ -1222,6 +1222,58 @@ def _returned_alias(xs):
 
 
 _L2x4 = ListType(L4, 2)
+_XS = ListType(RealType(fp.FP16))
+_ROWS = ListType(ListType(RealType(fp.FP32)))
+
+
+@fp.fpy(ctx=fp.REAL)
+def _nested_list_store(xs, c, zs):
+    out = fp.empty(len(zs))
+    for j in range(len(zs)):
+        d = c
+        for i in range(len(xs)):
+            es = fp.empty(1)
+            es[0] = max(fp.logb(xs[i]), -14)
+            with fp.MPFixedContext(-1, fp.RM.RTZ):
+                y = fp.round((2 ** -es[0]) * xs[i])
+            d = d + y
+        out[j] = d
+    return out
+
+
+@fp.fpy(ctx=fp.REAL)
+def _refused_row_store(xs, out):
+    e = max(fp.logb(xs[0]), -14)
+    row = out[0]
+    row[0] = xs[0]
+    with fp.MPFixedContext(-1, fp.RM.RTZ):
+        y = fp.round((2 ** -e) * xs[0])
+    return y + out[0][0]
+
+
+@fp.fpy(ctx=fp.REAL)
+def _row_store_in_loop(xs, out, c):
+    r = c
+    for i in range(len(out)):
+        row = out[i]
+        e = max(fp.logb(xs[0]), -14)
+        with fp.MPFixedContext(-1, fp.RM.RTZ):
+            y = fp.round((2 ** -e) * xs[0])
+        row[0] = y + r
+        r = r + out[0][0]
+    return r
+
+
+@fp.fpy(ctx=fp.REAL)
+def _row_store_in_map(xs, out):
+    ys = fp.empty(len(xs))
+    for i in range(len(xs)):
+        row = out[i]
+        row[0] = xs[i]
+        e = max(fp.logb(xs[i]), -14)
+        with fp.MPFixedContext(-1, fp.RM.RTZ):
+            ys[i] = fp.round((2 ** -e) * xs[i])
+    return ys[0] + out[0][0]
 
 # -- shapes held to a precision -------------------------------------------
 
@@ -1880,6 +1932,10 @@ SHAPES = {
     'row-shared': (_row_shared, [L4]),
     'row-held': (_row_held, [_L2x4]),
     'row-iterated-written': (_row_iterated_written, [_L2x4]),
+    'nested-list-store': (_nested_list_store, [_XS, RealType(fp.FP32), _XS]),
+    'refused-row-store': (_refused_row_store, [_XS, _ROWS]),
+    'row-store-in-loop': (_row_store_in_loop, [_XS, _ROWS, RealType(fp.FP32)]),
+    'row-store-in-map': (_row_store_in_map, [_XS, _ROWS]),
     'returned-alias': (_returned_alias, [L4]),
     'row-read': (_row_read, [L4]),
     'summary-pair': (_summary_pair, [L4, L4]),

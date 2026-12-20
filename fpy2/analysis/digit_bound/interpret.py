@@ -18,7 +18,7 @@ nothing is said of the expressions in it.
 """
 
 import math
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from fractions import Fraction
@@ -151,10 +151,11 @@ class Instances:
 @dataclass
 class _Iteration:
     """What one evaluation of a map loop's body did: where it stored into
-    each list, what it left in its names and in the lists, what it read, and
-    under what guard."""
+    each list, what lists it forgot, what it left in its names and in the
+    lists, what it read, and under what guard."""
 
     stored: dict[ListObject, list[tuple[IntTerm, Formula, list[Formula], object]]]
+    forgot: set[ListObject]
     names: Env
     heap: Heap
     reads: set[tuple[int, Hashable]]
@@ -263,10 +264,15 @@ class Interpreter:
                 elt = fmt.elt if isinstance(fmt, ListFormat) else None
                 n = self.size(t.length)
                 if isinstance(t.elt, ListType) and isinstance(n, int):
-                    return self.lists.new(self.lists.from_items([self.parameter(elt, t.elt) for _ in range(n)]))
+                    items = [self.parameter(elt, t.elt) for _ in range(n)]
+                    obj = self.lists.new(self.lists.from_items(items))
+                    self.lists.rows[obj] = {x for x in items if isinstance(x, ListObject)}
+                    return obj
                 if isinstance(t.elt, ListType):
                     # a row for each index term it is read at, to read only
-                    return self.lists.new(Contents(n, lambda j: self.row(elt, t.elt), []))
+                    obj = self.lists.new(Contents(n, lambda j: self.row(elt, t.elt, obj), []))
+                    self.lists.rows[obj] = set()
+                    return obj
                 return self.lists.new(Contents(n, lambda j: self.parameter(elt, t.elt), []))
             case TupleType():
                 elts = fmt.elts if isinstance(fmt, TupleFormat) else (None,) * len(t.elts)
@@ -276,12 +282,13 @@ class Interpreter:
             case _:
                 return self.input(to_abstract(fmt) if fmt is not None else None)
 
-    def row(self, fmt: FormatBound | None, t: Type) -> object:
-        """A row of a list of lists whose length is not known: two index terms
-        may name one row, so it is not to be stored into."""
+    def row(self, fmt: FormatBound | None, t: Type, rows: ListObject) -> object:
+        """A row of *rows*, a list of lists whose length is not known: two
+        index terms may name one row, so it is not to be stored into."""
         obj = self.parameter(fmt, t)
         assert isinstance(obj, ListObject)
         self.lists.frozen.add(obj)
+        self.lists.rows[rows].add(obj)
         return obj
 
     def size(self, length: object) -> IntTerm:
@@ -400,7 +407,7 @@ class Interpreter:
         """Statement *s*; or, where there is no rule for something in it,
         whatever it may have changed made unknown."""
         mark, depth, heap = len(self.made), len(self.sys.guard), dict(self.lists.heap)
-        go, ret = env[Exit.GO], env[Exit.RET]
+        go, ret, entry = env[Exit.GO], env[Exit.RET], dict(env)
         try:
             self.stmt(s, env, frame)
         except Unsupported as why:
@@ -408,7 +415,7 @@ class Interpreter:
             self.undo(mark)
             self.sys.cut(depth)
             self.lists.heap = heap
-            self.forget(assigned([s]), effects(s), env)
+            self.forget(assigned([s]), self.stored(s, entry), env)
             self.void_stmt(s, frame.view)
             env[Exit.GO], env[Exit.RET] = go, ret
             if returns([s]):
@@ -430,7 +437,20 @@ class Interpreter:
         if effects:
             for obj in self.lists.objects if effects is True else effects:
                 old = self.lists.holds(obj)
-                self.lists.heap[obj] = Contents(old.n, lambda j: ANY, old.guard)
+                # a list of rows is still one, of rows nothing is known of
+                f = self.lost(old.f) if obj in self.lists.rows else lambda j: ANY
+                self.lists.heap[obj] = Contents(old.n, f, old.guard)
+            if self.lists.forgot is not None:
+                self.lists.forgot.update(self.lists.objects if effects is True else effects)
+
+    def lost(self, rows: Callable[[IntTerm], object]) -> Callable[[IntTerm], object]:
+        """*rows*, each row of which nothing is known."""
+        def f(j: IntTerm) -> object:
+            row = rows(j)
+            if isinstance(row, ListObject):
+                self.lists.heap[row] = Contents(self.lists.holds(row).n, lambda k: ANY, [])
+            return row
+        return f
 
     def stored(self, s: Stmt, env: Env) -> bool | set[ListObject]:
         """The lists *s* can store into, from what its names hold on entry:
@@ -438,12 +458,30 @@ class Interpreter:
         into = stores_into(s)
         if isinstance(into, bool):
             return into
-        # a name unbound on entry holds a list *s* makes before storing into it
-        held = [env[name] for name in into if name in env]
-        held = [v.get() if isinstance(v, Lazy) else v for v in held]
-        objs = {v for v in held if isinstance(v, ListObject)}
-        if any(not isinstance(v, ListObject) for v in held) or objs & (self.lists.frozen | self.lists.strangers):
-            return True
+        names, of = into
+        objs: set[ListObject] = set()
+        outer: list[ListObject] = []
+        for name in names & env.keys():
+            v = env[name]
+            v = v.get() if isinstance(v, Lazy) else v
+            if not isinstance(v, ListObject) or v in self.lists.strangers:
+                return True
+            objs.add(v)
+            if v in self.lists.frozen:
+                # a row of a list of unknown length may be any row of it
+                of_v = [obj for obj, rows in self.lists.rows.items() if v in rows]
+                if not of_v:
+                    return True
+                outer += of_v
+        for name in of:
+            # a row of this list: any of its rows
+            v = env.get(name)
+            v = v.get() if isinstance(v, Lazy) else v
+            if not isinstance(v, ListObject) or v not in self.lists.rows:
+                return True
+            outer.append(v)
+        for obj in outer:
+            objs |= {obj, *self.lists.rows[obj]}
         return objs
 
     def void_stmt(self, s: Stmt, view: View) -> None:
@@ -688,18 +726,18 @@ class Interpreter:
                 inside = [] if self.lists.within(p, 0, n) else [
                     self.terms.and_(self.terms.ge(p, 0), self.terms.lt(p, n))]
                 guard = [*entry, sure, *inside]
-                saved = self.lists.stored, self.lists.covering
-                self.lists.stored, self.lists.covering = {}, self.lists.covering and covering
+                saved = self.lists.stored, self.lists.forgot, self.lists.covering
+                self.lists.stored, self.lists.forgot, self.lists.covering = {}, set(), self.lists.covering and covering
                 self.lists.stack.append(reads)
                 try:
                     with self.sys.guarded(guard, kinds), self.lists.at_heap(heap):
                         self.bind(s.target, self.lists.at(it, p), child)
                         self.block(s.body, child, own.copy())
-                        assert self.lists.stored is not None
-                        memo[p] = _Iteration(self.lists.stored, child, self.lists.heap, reads, guard)
+                        assert self.lists.stored is not None and self.lists.forgot is not None
+                        memo[p] = _Iteration(self.lists.stored, self.lists.forgot, child, self.lists.heap, reads, guard)
                         needed = self.lists.assumptions(len(entry) + 1 + len(inside))
                 finally:
-                    self.lists.stored, self.lists.covering = saved
+                    self.lists.stored, self.lists.forgot, self.lists.covering = saved
                     self.lists.stack.pop()
                 self.lists.once_past(past, guard, needed)
             # whoever asks for this iteration is built from what it read
@@ -726,6 +764,7 @@ class Interpreter:
         self.sys.state(sure)
         self.sys.settled.add(sure)
         self.sys.assume(past)
+        self.forget(set(), ran.forgot & heap.keys(), env)
         for obj, (a, c) in plan.items():
             old = heap[obj]
 
@@ -770,8 +809,7 @@ class Interpreter:
 
         for name in carried | bound:
             before, mine = base.get(name), generic.get(name)
-            if isinstance(mine, Lazy):
-                mine = mine.get()
+
             def later(name: NamedId = name, before: object = before) -> object:
                 return after(name, before)
 
@@ -787,6 +825,14 @@ class Interpreter:
         for obj, old in heap.items():
             if ran.heap.get(obj) is old:
                 # untouched
+                continue
+            if obj in ran.forgot:
+                # forgotten after the loop, where no iteration read it; a list
+                # of rows keeps which rows it holds, so what they held
+                rows = self.lists.rows.get(obj)
+                read = {id(old)} if rows is None else {id(row.first) for row in rows}
+                if any(i in read for i, _ in ran.reads):
+                    return None
                 continue
             stores = ran.stored.get(obj, ())
             if not stores or not _stores_onto(ran.heap[obj], old):

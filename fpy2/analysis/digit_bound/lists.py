@@ -169,6 +169,9 @@ class Lists:
     births: int
     frozen: set[ListObject]
     """Rows of a list of unknown length: not to be stored into."""
+    rows: dict[ListObject, set[ListObject]]
+    """Each parameter that is a list of lists, to the lists it may hold: its
+    rows so far, and what was stored into it."""
     strangers: set[ListObject]
     """Lists that may be any list the program had."""
     hosts: set[ListObject]
@@ -176,6 +179,8 @@ class Lists:
     objects: list[ListObject]
     stored: dict[ListObject, list[tuple[IntTerm, Formula, list[Formula], object]]] | None
     """In a loop body evaluated once: where it stored into each list."""
+    forgot: set[ListObject] | None
+    """In a loop body evaluated once: the lists it forgot."""
     covering: bool
     """Whether what is being evaluated stands for every run of its expressions."""
     depth: int
@@ -209,10 +214,12 @@ class Lists:
         self.heap = {}
         self.births = 0
         self.frozen = set()
+        self.rows = {}
         self.strangers = set()
         self.hosts = set()
         self.objects = []
         self.stored = None
+        self.forgot = None
         self.covering = True
         self.depth = 0
         self.ranges = {}
@@ -327,6 +334,23 @@ class Lists:
             c = v.c
             v.seen = (x, y, Contents(count, lambda j: self.merge(c, self.at(x, j), self.at(y, j)), v.guard))
         return v.seen[2]
+
+    def held(self, v: object) -> set[ListObject] | None:
+        """The list objects *v* holds; `None` where it may hold any."""
+        if isinstance(v, Lazy):
+            v = v.get()
+        if isinstance(v, Unknown):
+            return None
+        if isinstance(v, ListObject):
+            return {v}
+        parts = [v.a, v.b] if isinstance(v, Either) else list(v) if isinstance(v, tuple) else []
+        out: set[ListObject] = set()
+        for x in parts:
+            held = self.held(x)
+            if held is None:
+                return None
+            out |= held
+        return out
 
     def made_since(self, v: object, born: int) -> bool:
         """Does *v* hold a list object made after *born*?"""
@@ -553,6 +577,12 @@ class Lists:
         conds = [c for c, assumed in zip(self.sys.guard, self.sys.assumed, strict=True)
                  if not assumed and c not in there]
         self.heap[lst] = self.patched(old, lambda j: [cond, *conds, self.eq_index(j, k)], lambda j: v)
+        if lst in self.rows:
+            held = self.held(v)
+            if held is None:
+                del self.rows[lst]
+            else:
+                self.rows[lst] |= held
         if self.stored is not None:
             self.stored.setdefault(lst, []).append((k, cond, conds, v))
 

@@ -2636,6 +2636,126 @@ class TestAlignedSumPrecision:
         assert self._sum_bound(f, [self.L32]) > 200
 
 
+class TestNestedLoopsKeepRelations:
+    """A relation the code of one step states holds wherever that code sits:
+    inside other loops, and beside a store the analysis refuses (into a row of
+    a list of lists of unknown length).  Each `y` is an aligned term rounded
+    to an integer, so at most 1; a lost relation leaves it what the formats
+    allow."""
+
+    XS = ListType(RealType(fp.IEEEContext(5, 16, fp.RM.RNE)))
+    ROWS = ListType(ListType(RealType(fp.FP32)))
+    F32 = RealType(fp.FP32)
+
+    @staticmethod
+    def _most(fn, arg_types):
+        """The greatest magnitude of the values bound to `y`."""
+        from fpy2.ast.visitor import DefaultVisitor
+
+        ast = monomorphize(fn, args=arg_types).ast
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+        found = []
+
+        class Ys(DefaultVisitor):
+            def _visit_assign(self, s, ctx):
+                if str(s.target) == 'y':
+                    af = AbstractFormat.from_format(info.by_expr[s.expr])
+                    found.extend(abs(float(b)) for b in (af.pos_bound, af.neg_bound))
+                super()._visit_assign(s, ctx)
+
+        Ys()._visit_function(ast, None)
+        return max(found)
+
+    def test_a_list_made_in_a_nested_loop_reads_back_its_store(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs, c, zs):
+            out = fp.empty(len(zs))
+            for j in range(len(zs)):
+                d = c
+                for i in range(0, len(xs), 4):
+                    es = fp.empty(1)
+                    es[0] = max(fp.logb(xs[i]), -14)
+                    t = (2 ** -es[0]) * xs[i]
+                    with fp.MPFixedContext(-1, fp.RM.RTZ, enable_neg_zero=False):
+                        y = fp.round(t)
+                    d = d + y
+                out[j] = d
+            return out
+
+        assert self._most(f, [self.XS, self.F32, self.XS]) <= 1
+
+    def test_a_refused_store_into_a_row_forgets_only_its_list(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs, out):
+            e = max(fp.logb(xs[0]), -14)
+            row = out[0]
+            row[0] = 0.0
+            t = (2 ** -e) * xs[0]
+            with fp.MPFixedContext(-1, fp.RM.RTZ, enable_neg_zero=False):
+                y = fp.round(t)
+            return y
+
+        assert self._most(f, [self.XS, self.ROWS]) <= 1
+
+    def test_a_loop_storing_through_rows_it_reads_forgets_only_their_list(self):
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs, out, c):
+            r = c
+            for i in range(len(out)):
+                row = out[i]
+                e = max(fp.logb(xs[0]), -14)
+                t = (2 ** -e) * xs[0]
+                with fp.MPFixedContext(-1, fp.RM.RTZ, enable_neg_zero=False):
+                    y = fp.round(t)
+                row[0] = y
+                r = r + y
+            return r
+
+        assert self._most(f, [self.XS, self.ROWS, self.F32]) <= 1
+
+    def test_a_map_loop_forgets_after_it_what_its_body_forgot(self):
+        """The refused store forgets `out`, which no iteration reads: the
+        loop is still a map, so `ys` keeps its elements."""
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs, out):
+            ys = fp.empty(len(xs))
+            for i in range(len(xs)):
+                row = out[i]
+                row[0] = 0.0
+                e = max(fp.logb(xs[i]), -14)
+                t = (2 ** -e) * xs[i]
+                with fp.MPFixedContext(-1, fp.RM.RTZ, enable_neg_zero=False):
+                    ys[i] = fp.round(t)
+            y = ys[0]
+            return y
+
+        assert self._most(f, [self.XS, self.ROWS]) <= 1
+
+    def test_a_nested_map_loop_runs_its_body_once(self, monkeypatch):
+        """What a nested loop leaves in a name is worked out when read, so an
+        enclosing map loop does not run the nested one's last iteration."""
+        from fpy2.analysis.digit_bound.interpret import Interpreter
+
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs):
+            ys = fp.empty(len(xs))
+            for i in range(len(xs)):
+                zs = fp.empty(len(xs))
+                for k in range(len(xs)):
+                    ws = fp.empty(len(xs))
+                    for m in range(len(xs)):
+                        ws[m] = xs[m] * xs[k]
+                    zs[k] = xs[k]
+                ys[i] = xs[i]
+            return ys
+
+        runs = []
+        map_loop = Interpreter.map_loop
+        monkeypatch.setattr(Interpreter, 'map_loop', lambda self, s, *a: runs.append(str(s.target)) or map_loop(self, s, *a))
+        FormatInfer.analyze(monomorphize(f, args=[self.XS]).ast, use_digit_bounds=True)
+        assert runs.count('m') == 1
+
+
 class TestAnchorsAcrossACall:
     """A callee's rounding cancels against a position its *caller* built.
 

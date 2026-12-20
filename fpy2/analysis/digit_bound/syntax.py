@@ -47,15 +47,15 @@ def effects(x: Stmt | Expr) -> bool:
     return isinstance(x, Stmt) and any(effects(y) for _, b in subblocks(x) for y in b.stmts)
 
 
-def stores_into(st: Stmt) -> bool | frozenset[NamedId]:
-    """What *st* can store into: `False` (nothing), the names of the lists it
-    stores into where that is all it can do -- no call stores, and each name
-    it stores through is bound in *st* only to lists made there -- else `True`
-    (any list)."""
+def stores_into(st: Stmt) -> bool | tuple[frozenset[NamedId], frozenset[NamedId]]:
+    """What *st* can store into: `False` (nothing); where no call stores and
+    each name it stores through is bound in *st* only to lists made there or
+    to rows of a list it does not rebind, the names of the lists it stores
+    into (live on entry: another holds a list *st* made) and of the lists
+    into whose rows it stores; else `True` (any list)."""
     if not effects(st):
         return False
     inside = assigned([st])
-    made: set[NamedId] = set()
     into: set[NamedId] = set()
     other = False
 
@@ -66,8 +66,6 @@ def stores_into(st: Stmt) -> bool | frozenset[NamedId]:
             if len(x.indices) > 1:
                 # through a row: some other list
                 other = True
-        if isinstance(x, Assign) and isinstance(x.target, NamedId) and isinstance(x.expr, (Empty, ListExpr, ListComp)):
-            made.add(x.target)
         todo = [e for _, _, e in subexprs(x)]
         while todo:
             e = todo.pop()
@@ -79,19 +77,38 @@ def stores_into(st: Stmt) -> bool | frozenset[NamedId]:
                 walk(y)
 
     walk(st)
-    rebound = {x for x in inside if x in into and x not in made}
-    if other or rebound or any(_rebinds(st, x) for x in made & into):
+    rows: set[NamedId] = set()
+    for x in into & inside:
+        of = _rows(st, x, inside)
+        if of is None:
+            return True
+        rows |= of
+    if other:
         return True
-    return frozenset(into)
+    return frozenset(into & LiveVars.analyze(StmtBlock([st])).live), frozenset(rows)
 
 
-def _rebinds(st: Stmt, name: NamedId) -> bool:
-    """Is *name* bound in *st* to anything but a list made there?"""
+def _rows(st: Stmt, name: NamedId, inside: set[NamedId]) -> set[NamedId] | None:
+    """The lists whose rows *st* binds *name* to, where it binds it only to
+    those -- lists not bound in *st* -- and to lists made there; else `None`."""
+    out: set[NamedId] = set()
     if isinstance(st, Assign) and name in st.target.names():
-        return not (isinstance(st.target, NamedId) and isinstance(st.expr, (Empty, ListExpr, ListComp)))
+        e = st.expr
+        if not isinstance(st.target, NamedId):
+            return None
+        if isinstance(e, ListRef) and isinstance(e.value, Var) and e.value.name not in inside:
+            out.add(e.value.name)
+        elif not isinstance(e, (Empty, ListExpr, ListComp)):
+            return None
     if isinstance(st, ForStmt) and name in st.target.names():
-        return True
-    return any(_rebinds(y, name) for _, b in subblocks(st) for y in b.stmts)
+        return None
+    for _, b in subblocks(st):
+        for y in b.stmts:
+            of = _rows(y, name, inside)
+            if of is None:
+                return None
+            out |= of
+    return out
 
 
 def carries(loop: ForStmt) -> bool:
