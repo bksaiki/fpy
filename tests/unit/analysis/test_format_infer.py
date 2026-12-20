@@ -2765,6 +2765,33 @@ class TestNestedLoopsKeepRelations:
         FormatInfer.analyze(monomorphize(f, args=[self.XS]).ast, use_digit_bounds=True)
         assert runs.count('m') == 1
 
+    def test_a_later_map_loop_stores_into_a_list_a_loop_left(self, monkeypatch):
+        """A list an earlier loop leaves in a name, first worked out inside a
+        later loop storing into it at its own index: the later loop is still a
+        map, starting from what the earlier one's last iteration left."""
+        from fpy2.analysis.digit_bound.interpret import Interpreter
+
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs):
+            ys = fp.empty(len(xs))
+            for i in range(len(xs)):
+                ys = fp.empty(len(xs))
+                ys[0] = xs[i]
+            for k in range(len(xs)):
+                ys[k] = xs[k]
+            return ys
+
+        maps = {}
+        map_loop = Interpreter.map_loop
+
+        def recorded(self, s, *args):
+            maps[str(s.target)] = map_loop(self, s, *args)
+            return maps[str(s.target)]
+
+        monkeypatch.setattr(Interpreter, 'map_loop', recorded)
+        FormatInfer.analyze(monomorphize(f, args=[self.XS]).ast, use_digit_bounds=True)
+        assert maps == {'i': True, 'k': True}
+
 
 class TestAnchorsAcrossACall:
     """A callee's rounding cancels against a position its *caller* built.

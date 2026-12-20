@@ -260,17 +260,29 @@ from them is true.
 - **The knobs** (`UNROLL`, `BUDGET`, `WORK`, `GENERATIONS`, `SUM_UNROLL`, `ARMS`):
   each is keyed on the construct it limits but `WORK`, which counts the whole
   system, so a call's precision depends on what came before it.
+- **Operations with no rule**: `round_at`, `dim`, `size` and a
+  multi-dimensional `empty` abandon their statement.
 
 ## Future optimizations
 
 - Take back what a failed map loop stated (and the elements it named), so a
   failed attempt leaves nothing in the system.
 - Liveness on entry to a statement from the function's own analysis, rather
-  than analysing the statement on its own each time.
+  than analyzing the statement on its own each time.
 - Decide that a loop is not a map loop before evaluating its body where its
   text settles it.
 - Smaller components: a guard every formula of a body mentions joins them
   all, so a query over an inlined kernel sees the whole kernel.
+- Keep the last few models and start each search from the best value they
+  show under the same guard: a satisfiable answer is a run of the whole
+  system.  In the prototype, checks over the designs went from 3,700 to
+  2,700; on the old analysis it halved the checks but saved no time, since
+  reading the models cost what the checks did.
+- Build boolean terms (`and`, `or`, `not`, `implies`, `ite`) through z3's C
+  interface, past its Python layer's per-operand conversion and checks (34%
+  of the prototype's profiled time; 29% of the old analysis's, which would
+  gain alike).  With the previous item, the prototype took 0.76 of the old
+  analysis's time compiling the designs.
 
 ## Status
 

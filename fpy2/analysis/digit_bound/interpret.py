@@ -729,11 +729,12 @@ class Interpreter:
         try:
             with self.lists.nested():
                 ran = self.iteration(loop, g, True)
-            # a list made before the loop, not among those the loop started
-            # with, that the body changed: not one this follows through the loop
-            strays = any(obj not in loop.heap and obj.born <= born and fn is not obj.first
-                         for obj, fn in ran.heap.items())
-            plan = None if strays else self.plan(ran, g, loop.heap)
+            # a list made before the loop that the body reached first (a name
+            # worked out there): one the loop started with, holding what it did
+            for obj in ran.heap:
+                if obj not in loop.heap and obj.born <= born:
+                    loop.heap[obj] = obj.first
+            plan = self.plan(ran, g, loop.heap)
         except NotMap:
             plan = None
         if plan is None:
@@ -783,7 +784,10 @@ class Interpreter:
                 self.lists.stack.pop()
             if loop.end is not None:
                 for obj in self.lists.objects[first:]:
-                    obj.born = min(obj.born, loop.end)
+                    if obj.born > loop.end:
+                        # it came to be at the loop's end, holding what the
+                        # iteration left in it
+                        obj.born, obj.first = loop.end, loop.memo[p].heap.get(obj, obj.first)
             self.lists.once_past(loop.past, guard, needed)
         # whoever asks for this iteration is built from what it read
         self.lists.note_reads(loop.memo[p].reads)
