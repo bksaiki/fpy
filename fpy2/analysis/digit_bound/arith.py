@@ -20,24 +20,31 @@ __all__ = ['Arith', 'Remainder']
 
 
 def _of(r: Num, *operands: Num) -> Num:
-    """*r*, a rule's result from *operands*: as many arms as the most of
-    theirs."""
+    """Give *r* the largest arm count among *operands*."""
     r.arms = max(x.arms for x in operands)
     return r
 
 
-def _print(x: Num) -> Hashable:
-    """What tells one value from another: two numbers with the same print are
-    the same value in every run.  A constant is its value, an integer its
-    term.  Otherwise the positions and kinds do not say it (`x` and `-x`
-    share them): the sign does where it is known, and where it is not, only
-    the number itself is itself."""
+def _value_key(x: Num) -> Hashable:
+    """Value-numbering key: equal keys mean equal values on every run.  A
+    constant by its value, an integer by its term; otherwise positions, kinds
+    and sign, or identity where the sign is unknown (`x` and `-x` share the
+    rest)."""
     if x.q is not None:
         return ('q', x.q)
     if x.val is not None:
         assert x.lim is not None
         return ('i', x.val, *x.lim)
     return ('d', x.msb, x.lsb, x.z, x.fin, x.nan, ('self', id(x)) if x.neg is None else x.neg)
+
+
+class _Rule(Enum):
+    """An exact rule, as a key of what it made."""
+
+    ADD = auto()
+    SUB = auto()
+    MUL = auto()
+    DIV = auto()
 
 
 class Remainder(Enum):
@@ -57,9 +64,8 @@ class Arith:
     sys: System
     terms: TermManager
     _numbered: dict[Hashable, tuple[object, tuple[Num, ...]]]
-    """(rule, operands' prints) -> (result, operands): the same operation on
-    the same values is the same value.  The operands are kept, so the ids a
-    print names stay theirs."""
+    """(rule, operands' keys) -> (result, operands); the operands are kept
+    alive so ids in keys are not reused."""
     _count: int
 
     def __init__(self, sys: System) -> None:
@@ -71,7 +77,7 @@ class Arith:
     def once[R](self, name: Hashable, args: tuple[Num, ...], make: Callable[[], R]) -> R:
         """*make*() the first time this rule meets these operands; that same
         result after."""
-        key = (name, *map(_print, args))
+        key = (name, *map(_value_key, args))
         hit = self._numbered.get(key)
         if hit is None:
             r = make()
@@ -82,7 +88,6 @@ class Arith:
                     _of(made, *args)
             hit = self._numbered[key] = (r, args)
         out, _ = hit
-        # one key, one rule: what it made the first time
         return cast(R, out)
 
     def unique(self) -> Hashable:
@@ -104,7 +109,7 @@ class Arith:
                 return self.sys.integer(a.val - b.val, self.terms.and_(ha, lb), self.terms.and_(la, hb))
             return self.sys.integer(a.val + b.val, self.terms.and_(ha, hb), self.terms.and_(la, lb))
         a, b = self.sys.digits(a), self.sys.digits(b)
-        return self.once('sub' if sub else 'add', (a, b), lambda: self._add(a, b))
+        return self.once(_Rule.SUB if sub else _Rule.ADD, (a, b), lambda: self._add(a, b))
 
     def _add(self, a: Num, b: Num) -> Num:
         fin = self.terms.and_(a.fin, b.fin)
@@ -147,7 +152,7 @@ class Arith:
                     return self.sys.integer(0, self.terms.and_(lo, hi), self.terms.and_(lo, hi))
                 return self.sys.integer(x.val * k.val, *((lo, hi) if k.val > 0 else (hi, lo)))
         a, b = self.sys.digits(a), self.sys.digits(b)
-        return self.once('mul', (a, b), lambda: self._mul(a, b))
+        return self.once(_Rule.MUL, (a, b), lambda: self._mul(a, b))
 
     def _mul(self, a: Num, b: Num) -> Num:
         assert a.z is not None and b.z is not None
@@ -346,7 +351,7 @@ class Arith:
         self.sys.digits(x)
         return self.sys.flag()
 
-    # -- operations whose exact result the context then rounds -------------
+    # -- other operations --------------------------------------------------
 
     def copysign(self, a: Num, b: Num) -> Num:
         """*a*'s magnitude under *b*'s sign."""
@@ -367,7 +372,7 @@ class Arith:
         if a.q is not None and b.q is not None and b.q != 0:
             return self.sys.const(a.q / b.q)
         a, b = self.sys.digits(a), self.sys.digits(b)
-        return self.once('div', (a, b), lambda: self._div(a, b))
+        return self.once(_Rule.DIV, (a, b), lambda: self._div(a, b))
 
     def _div(self, a: Num, b: Num) -> Num:
         assert a.z is not None and b.z is not None
@@ -417,7 +422,8 @@ class Arith:
         if kind != Remainder.MOD:
             self.sys.state(self.terms.implies(left, self.terms.and_(
                 r.fin, self.terms.iff(r.z, a.z),
-                self.terms.implies(self.sys.has_digits(a), self.terms.and_(self.terms.eq(m, am), self.terms.eq(l, al))))))
+                self.terms.implies(self.sys.has_digits(a),
+                                   self.terms.and_(self.terms.eq(m, am), self.terms.eq(l, al))))))
         self.sys.state(self.terms.implies(a.z, self.terms.or_(r.z, nan)))
         both = self.terms.and_(self.sys.has_digits(a), self.sys.has_digits(b), self.sys.has_digits(r))
         self.sys.state(self.terms.implies(both, self.terms.and_(

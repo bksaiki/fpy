@@ -15,6 +15,7 @@ from .solver import (
     Formula,
     Iff,
     Implies,
+    IntVar,
     Ite,
     Node,
     Not,
@@ -25,7 +26,6 @@ from .solver import (
     Status,
     Term,
     _ComponentSolver,
-    _Var,
 )
 
 __all__ = ['Z3Solver']
@@ -44,7 +44,7 @@ class Z3Solver(_ComponentSolver[z3.Solver, z3.ExprRef]):
         super().__init__(timeout_ms, keep_trace)
         self._fns = {}
 
-    def _var(self, v: _Var) -> z3.ExprRef:
+    def _var(self, v: IntVar) -> z3.ExprRef:
         return z3.Int(f'{v.name}#{v.index}')
 
     def _new_literal(self, literal: int) -> z3.ExprRef:

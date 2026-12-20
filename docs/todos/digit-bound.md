@@ -121,7 +121,7 @@ inference's formats contain every value.
 `max(xs)`, `min(xs)` and `any`, `all` relate the result to every element; a
 fact about every element is kept as such (`Elements.every`) and stated at the
 index terms where it can matter (`saturate`): those at which the system reads
-an element it is built from, up to `DEPTH` generations of terms -- the
+an element it is built from, up to `GENERATIONS` generations of terms -- the
 instantiation set of the array property fragment.  An exact `sum`, or one
 rounded onto a grid with no top, is bounded by its widest element plus the
 carries, `ceil(log2 n)`, on a witness, and has digits no finer than its finest
@@ -257,7 +257,7 @@ from them is true.
 - **The loop rule** forgets what the body changes, so a value carried across
   iterations keeps only format inference's facts: a running maximum past
   `UNROLL` iterations gets its format's 24 digits.
-- **The knobs** (`UNROLL`, `BUDGET`, `WORK`, `DEPTH`, `SUM_UNROLL`, `ARMS`):
+- **The knobs** (`UNROLL`, `BUDGET`, `WORK`, `GENERATIONS`, `SUM_UNROLL`, `ARMS`):
   each is keyed on the construct it limits but `WORK`, which counts the whole
   system, so a call's precision depends on what came before it.
 

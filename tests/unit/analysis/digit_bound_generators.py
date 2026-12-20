@@ -540,9 +540,12 @@ def generate(seed: int) -> str:
                 c, t = name('c'), name('t')
                 emit(f'{c} = [x for x in {a}]', f'{t} = {a}[0]', 'for r in range(3):',
                      f'    {t} = sum({c})', f'    {c} = [{elt("x")} for x in {c}]', f'{out} = {c}')
-            case _:
+            case 'call' | 'scalar-add':
+                # a scalar add with no scalar yet is a call
                 emit(f'{out} = fp.empty(4)', 'for i in range(4):',
                      f'    {out}[i] = _g({a}, {a}[i]) + {a}[i]')
+            case kind:
+                raise RuntimeError(f'unreachable: {kind}')
         (scalars if out.startswith('s') else lists).append(out)
     emit(f'return {lists[-1]}')
     return _HEADER.format(ctx=ctx) + '\n'.join(lines) + '\n'

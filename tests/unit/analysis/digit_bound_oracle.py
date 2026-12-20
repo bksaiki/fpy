@@ -10,6 +10,7 @@ import ast as pyast
 import math
 import random
 from collections.abc import Callable, Mapping
+from enum import Enum, auto
 from fractions import Fraction
 from typing import Any, NamedTuple
 
@@ -134,7 +135,7 @@ def _finite(v: Any) -> Float | None:
 
 
 def _leaves(v: Any) -> list[Any]:
-    """A list's innermost elements, which its terms describe; a scalar alone."""
+    """The innermost elements of *v*; a scalar alone; none for a tuple."""
     if isinstance(v, list):
         return [x for e in v for x in _leaves(e)]
     return [] if isinstance(v, tuple) else [v]
@@ -149,27 +150,39 @@ _UNSIZED = 3
 """The length :func:`_inputs` gives a list of unknown length, besides empty."""
 
 
+class _Pick(Enum):
+    """Which value of its format an input takes."""
+
+    BIG = auto()
+    TINY = auto()
+    ZERO = auto()
+    INF = auto()
+    NAN = auto()
+
+
 def _inputs(arg_types: list[Type]) -> list[list[Any]]:
     """Each list with one element at its format's largest magnitude and the
     rest at its smallest, the reverse, and one zero, infinity or NaN -- where
     its format has one -- among the largest, at every position, and the first
     negated; each argument infinite or NaN with the rest at their largest; then
     a few random draws."""
-    def scalar(t: RealType, kind: str) -> Float:
+    def scalar(t: RealType, pick: _Pick) -> Float:
         af = AbstractFormat.from_format(t.fmt.format() if isinstance(t.fmt, Context) else t.fmt)
-        match kind:
-            case 'big':
+        match pick:
+            case _Pick.BIG:
                 return t.fmt.maxval()
-            case 'tiny':
+            case _Pick.TINY:
                 return t.fmt.minval()
-            case 'inf' if af.has_pos_inf:
+            case _Pick.INF if af.has_pos_inf:
                 return Float(isinf=True)
-            case 'nan' if af.has_nan:
+            case _Pick.NAN if af.has_nan:
                 return Float(isnan=True)
-            case 'inf' | 'nan':
+            case _Pick.INF | _Pick.NAN:
                 return t.fmt.maxval()
-            case _:
+            case _Pick.ZERO:
                 return Float.zero()
+            case _:
+                raise RuntimeError(f'unreachable: {pick}')
 
     def length(t: ListType) -> int:
         return _UNSIZED if t.length is None else t.length
@@ -189,12 +202,13 @@ def _inputs(arg_types: list[Type]) -> list[list[Any]]:
             return 1
         return width(t.elt) if isinstance(t.elt, ListType) else length(t)
 
-    def at(p: int, here: str, rest: str) -> Callable[[RealType, int], Float]:
+    def at(p: int, here: _Pick, rest: _Pick) -> Callable[[RealType, int], Float]:
         return lambda e, i: scalar(e, here if i == p else rest)
 
     runs = []
     for p in range(max(map(width, arg_types), default=1)):
-        for here, rest in (('big', 'tiny'), ('tiny', 'big'), ('zero', 'big'), ('inf', 'big'), ('nan', 'big')):
+        for here, rest in ((_Pick.BIG, _Pick.TINY), (_Pick.TINY, _Pick.BIG), (_Pick.ZERO, _Pick.BIG),
+                           (_Pick.INF, _Pick.BIG), (_Pick.NAN, _Pick.BIG)):
             runs.append([fill(t, at(p, here, rest)) if isinstance(t, ListType) else scalar(t, here)
                          for t in arg_types])
     runs.append([neg(a) for a in runs[0]])
@@ -202,8 +216,9 @@ def _inputs(arg_types: list[Type]) -> list[list[Any]]:
         runs.append([[] if isinstance(t, ListType) and t.length is None else a
                      for t, a in zip(arg_types, runs[0], strict=True)])
     for j in range(len(arg_types) if len(arg_types) > 1 else 0):
-        for kind in ('inf', 'nan'):
-            runs.append([fill(t, at(-1, '', kind if a == j else 'big')) for a, t in enumerate(arg_types)])
+        for pick in (_Pick.INF, _Pick.NAN):
+            # every element of argument `j`
+            runs.append([fill(t, at(-1, pick, pick if a == j else _Pick.BIG)) for a, t in enumerate(arg_types)])
     rng = random.Random(0)
 
     def draw(t: RealType, _: int) -> Float:
@@ -239,7 +254,7 @@ def check(
     callee's own analysis where *callees* names one -- or a run that is not a
     model of the system.  Runs *runs*, else adversarial inputs.  The function
     is analyzed *analyses* times in one process and the last is checked, as a
-    compiler does: a cache keyed by a freed term can collide only then."""
+    compiler does, to expose caches keyed by the `id` of a freed object."""
     mono = monomorphize(fn, args=arg_types)
     ast = mono.ast
     with memo.disabled():

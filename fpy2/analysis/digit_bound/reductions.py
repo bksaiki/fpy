@@ -60,7 +60,7 @@ class Reductions:
         lo = self.sys.digits(self.lists.as_num(self.elements.witness(fn)))
         r = self.sys.num('sum')
         assert hi.msb is not None and lo.lsb is not None and r.msb is not None and r.lsb is not None
-        many: Formula = True if isinstance(n, int) else self.terms.ge(n, 2)
+        many = self.terms.ge(n, 2)
         facts = [self.sys.has_digits(hi), self.sys.has_digits(lo), self.terms.ge(r.lsb, lo.lsb)]
         if isinstance(n, int):
             carries = math.ceil(math.log2(n))
@@ -81,11 +81,11 @@ class Reductions:
     def extreme(self, fn: Contents, greatest: bool) -> object:
         """`max(fn)` (or `min`): one of the elements; of integers, no less than
         any."""
-        if isinstance(fn.n, int) and fn.n == 0:
+        if fn.n == 0:
             # of no elements it is an error
             self.sys.assume(False)
             return ANY
-        self.sys.assume(True if isinstance(fn.n, int) else self.terms.gt(fn.n, 0))
+        self.sys.assume(self.terms.gt(fn.n, 0))
         w = self.elements.witness(fn)
         if not isinstance(w, Num) or w.val is None:
             return w
@@ -116,14 +116,14 @@ class Reductions:
     def any_all(self, fn: Contents, any_: bool) -> Formula:
         """`any(fn)`: true only where its witness is, and wherever an element
         is; `all(fn)` the other way around."""
-        if isinstance(fn.n, int) and fn.n == 0:
+        if fn.n == 0:
             return not any_
         w = self.elements.witness(fn)
         b = self.sys.flag()
         if not is_formula(w):
             return b
         wf = as_formula(w)
-        some: Formula = True if isinstance(fn.n, int) else self.terms.gt(fn.n, 0)
+        some = self.terms.gt(fn.n, 0)
         if any_:
             self.sys.hold(self.terms.implies(b, self.terms.and_(some, wf)))
             self.elements.every(fn, lambda v: self.terms.implies(as_formula(v), b) if is_formula(v) else True)

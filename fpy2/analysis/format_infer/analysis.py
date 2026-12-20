@@ -206,12 +206,10 @@ from ..memo import memoized
 from ..partial_eval import PartialEval, PartialEvalAnalysis, base_env
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis, TypeInfer
-from ..value_class import ValueClassAnalysis
 from .format import AbstractableFormat, AbstractFormat, round_bound_out
 
 if TYPE_CHECKING:
-    # digit-bound inference builds on this module's formats; the dependency
-    # only goes the other way at type-check time
+    # digit_bound imports this module: imported lazily to avoid a cycle
     from ..digit_bound.symbolic import DigitBoundParams, DigitBounds
 
 __all__ = [
@@ -3496,7 +3494,6 @@ class FormatInfer:
         fn_fmt: FunctionFormat | None = None,
         digit_bound_params: 'DigitBoundParams | None' = None,
         use_digit_bounds: bool = False,
-        value_classes: ValueClassAnalysis | None = None,
         loop_iter_limit: int = DEFAULT_LOOP_ITER_LIMIT,
         range_set_threshold: int = DEFAULT_RANGE_SET_THRESHOLD,
         set_format_threshold: int = DEFAULT_SET_FORMAT_THRESHOLD,
@@ -3552,8 +3549,6 @@ class FormatInfer:
             digit_bound_params:
                 A caller's analysis and each run of its call to *func*, to
                 continue; see :class:`~fpy2.analysis.digit_bound.DigitBoundParams`.
-            value_classes:
-                Ignored.
 
         Returns:
             A :class:`FormatAnalysis` whose ``by_def``, ``by_expr``,
@@ -3593,7 +3588,7 @@ class FormatInfer:
             from ..digit_bound.symbolic import DigitBoundInfer
             return pass_(DigitBoundInfer.analyze(func, first, digit_bound_params), first)
 
-        # `fn_fmt` may be unhashable; digit-bound inference keeps a mutable store
+        # `fn_fmt` may be unhashable; `DigitBoundParams` holds a live interpreter
         if fn_fmt is not None or use_digit_bounds:
             return compute()
         params = (loop_iter_limit, range_set_threshold, set_format_threshold)

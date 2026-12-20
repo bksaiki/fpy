@@ -26,6 +26,7 @@ __all__ = [
     'Formula',
     'Iff',
     'Implies',
+    'IntVar',
     'Ite',
     'Lit',
     'MeasuredSolver',
@@ -41,9 +42,8 @@ __all__ = [
 ]
 
 
-
 @dataclass(frozen=True)
-class _Var:
+class IntVar:
     """An integer variable.  ``index`` orders terms deterministically, which
     ``id()`` would not."""
 
@@ -107,13 +107,6 @@ class Term:
 
     def __rsub__(self, other: 'Term | int') -> 'Term':
         return (-self) + other
-
-    def rename(self, subst: 'dict[int, Term]') -> 'Term':
-        """This term with every variable *subst* names replaced by its image."""
-        out = Term((), self.const)
-        for v, c in self.coeffs:
-            out = out + subst.get(v.index, Term(((v, 1),), 0)) * c
-        return out
 
     def __mul__(self, k: int) -> 'Term':
         if not isinstance(k, int):
@@ -227,7 +220,7 @@ class Select:
     other: 'Formula'
 
 
-type Atom = _Var | Ite | App
+type Atom = IntVar | Ite | App
 type Node = Ite | App | Pred | Lit | Cmp | And | Or | Not | Implies | Iff | Select
 type Formula = bool | Pred | Lit | Cmp | And | Or | Not | Implies | Iff | Select
 
@@ -256,7 +249,7 @@ class TermManager:
         self._count += 1
         return self._count
 
-    def _node[N: (Ite, App, Pred, Lit, Cmp, And, Or, Not, Implies, Iff, Select)](self, make: Callable[[int], N], *key: object) -> N:
+    def _node[N: Node](self, make: Callable[[int], N], *key: object) -> N:
         """The node *key* names, made by *make* from a fresh index the first
         time; the key leads with the node's kind, so the cast holds."""
         node = self._nodes.get(key)
@@ -265,7 +258,7 @@ class TermManager:
         return cast(N, node)
 
     def var(self, name: str) -> Term:
-        return Term(((_Var(self._next(), name), 1),), 0)
+        return Term(((IntVar(self._next(), name), 1),), 0)
 
     def literal(self) -> int:
         return self._next()
@@ -420,11 +413,13 @@ def _nodes_in(x: Node) -> list[Node]:
     for p in _parts(x):
         match p:
             case Term():
-                out.extend(a for a, _ in p.coeffs if not isinstance(a, _Var))
+                out.extend(a for a, _ in p.coeffs if not isinstance(a, IntVar))
             case bool() | int() | Fn():
                 pass
-            case _:
+            case Pred() | Lit() | Cmp() | And() | Or() | Not() | Implies() | Iff() | Select():
                 out.append(p)
+            case _:
+                raise RuntimeError(f'unreachable: {p}')
     return out
 
 
@@ -433,73 +428,16 @@ BIG = 1 << 20
 stops, reading anything beyond as unbounded."""
 
 
-class Solver(Protocol):
-    """Backend interface.
-
-    Incremental: a system states each formula once, as it is made, and asks
-    many questions of what has accumulated.  Each answer can be relied on in
-    one direction: a refutation is never spurious, and a question a backend
-    cannot decide is answered as though anything were possible.
-    """
-
-    def assume(self, formula: Formula) -> None:
-        """State *formula*.  What is stated only ever narrows."""
-        ...
-
-    def satisfiable(self, assuming: frozenset[int] = frozenset()) -> bool:
-        """Can what was stated hold where the literals *assuming* do?"""
-        ...
-
-    def reaches(self, objective: Term, k: int, assuming: frozenset[int] = frozenset()) -> bool:
-        """Can *objective* reach *k* where the literals *assuming* hold?  One
-        satisfiability check at most."""
-        ...
-
-    def find(
-        self, objective: Term, k: int | None, assuming: frozenset[int] = frozenset(),
-    ) -> int | float | None:
-        """A value *objective* takes where it is at least *k* (where *k* is
-        given) and the literals *assuming* hold: one satisfiability check, and
-        its model.  ``None`` where there is none; ``math.inf`` where undecided,
-        or where the model gives no value."""
-        ...
-
-    def maximize(
-        self, objective: Term, assuming: frozenset[int] = frozenset(),
-        floor: float = -math.inf, ceil: float = math.inf,
-    ) -> int | float:
-        """The greater of *floor* and the greatest value *objective* takes where
-        the literals *assuming* hold: *floor* where nothing is greater, *ceil*
-        once it reaches *ceil* -- or, with no *ceil*, :data:`BIG`."""
-        ...
-
-
-class MeasuredSolver(Solver, Protocol):
-    """A backend that reports what it did, as every one here does: what
-    the sensitivity evaluation reads, and nothing the analysis needs."""
-
-    stats: 'SolverStats'
-    """What the backend has done so far."""
-
-    trace: 'list[QueryRecord]'
-    """Each query the backend answered, in order, where it was built to keep
-    them (``keep_trace``); empty otherwise."""
-
-
 @dataclass
 class SolverStats:
-    """What a backend has done, and the time it took.
-
-    Always kept.  Each update is a counter or a clock read, which a solver
-    check outweighs by orders of magnitude.
-    """
+    """What a backend has done, and the time it took."""
 
     solver_time: float = 0.0
     """Seconds in the backend: stating formulas, which the backends encode
     into live solvers as they arrive, and answering queries."""
     queries: int = 0
-    """Questions asked: calls to :meth:`Solver.satisfiable`, :meth:`Solver.reaches`,
-    :meth:`Solver.find` and :meth:`Solver.maximize`."""
+    """Questions asked: calls to `satisfiable`, `reaches`, `find` and
+    `maximize`."""
     degraded: int = 0
     """Queries with an answer loosened because the backend could not decide: a timeout or an
     unknown."""
@@ -521,6 +459,45 @@ class QueryRecord(NamedTuple):
     """Formulas in the components it was asked of: all the backend saw."""
     seconds: float
     """Time in the backend answering it."""
+
+
+class Solver(Protocol):
+    """Backend interface.
+
+    Incremental: a system states each formula once, as it is made, and asks
+    many questions of what has accumulated.  Each answer can be relied on in
+    one direction: a refutation is never spurious, and a question a backend
+    cannot decide is answered as though anything were possible.
+    """
+
+    def assume(self, formula: Formula) -> None:
+        """State *formula*.  What is stated only ever narrows."""
+        ...
+
+    def satisfiable(self, assuming: frozenset[int] = frozenset()) -> bool:
+        """Can what was stated hold where the literals *assuming* do?"""
+        ...
+
+    def maximize(
+        self, objective: Term, assuming: frozenset[int] = frozenset(),
+        floor: float = -math.inf, ceil: float = math.inf,
+    ) -> int | float:
+        """The greater of *floor* and the greatest value *objective* takes where
+        the literals *assuming* hold: *floor* where nothing is greater, *ceil*
+        once it reaches *ceil* (or :data:`BIG` where *ceil* is infinite)."""
+        ...
+
+
+class MeasuredSolver(Solver, Protocol):
+    """A backend that records statistics and, optionally, a query trace (for
+    evaluation only)."""
+
+    stats: SolverStats
+    """What the backend has done so far."""
+
+    trace: list[QueryRecord]
+    """Each query the backend answered, in order, where it was built to keep
+    them (``keep_trace``); empty otherwise."""
 
 
 class Status(Enum):
@@ -648,8 +625,7 @@ class _ComponentSolver[S, E]:
     stats: SolverStats
 
     keep_trace: bool
-    """Whether each query is kept in :attr:`trace`: only the sensitivity
-    evaluation reads it, so an ordinary compilation does not pay for it."""
+    """Whether to record each query in :attr:`trace`."""
 
     trace: list[QueryRecord]
 
@@ -686,7 +662,7 @@ class _ComponentSolver[S, E]:
 
     _terms: dict[Term, E]
     _nodes: dict[Node, E]
-    _vars: dict[_Var, E]
+    _vars: dict[IntVar, E]
     _literals: dict[int, E]
     """Each term, node, variable and literal encoded, once each."""
 
@@ -729,7 +705,7 @@ class _ComponentSolver[S, E]:
         check, where it has one."""
         raise NotImplementedError
 
-    def _var(self, v: _Var) -> E:
+    def _var(self, v: IntVar) -> E:
         """A new integer constant for *v*."""
         raise NotImplementedError
 
@@ -757,7 +733,7 @@ class _ComponentSolver[S, E]:
         return out
 
     def _atom(self, a: Atom) -> E:
-        if isinstance(a, _Var):
+        if isinstance(a, IntVar):
             out = self._vars.get(a)
             if out is None:
                 out = self._vars[a] = self._var(a)
@@ -813,9 +789,9 @@ class _ComponentSolver[S, E]:
             self._built.pop(other, None)
         return root
 
-    def _term_keys(self, t: Term, stated: bool = True) -> set[int]:
+    def _term_keys(self, t: Term) -> set[int]:
         """*t*'s atoms, each node among them joined."""
-        keys, nodes = self._atoms(t, stated)
+        keys, nodes = self._atoms(t, False)
         for n in nodes:
             self._join(n)
         return keys
@@ -825,7 +801,7 @@ class _ComponentSolver[S, E]:
         variables count toward the statistics."""
         keys, nodes = set(), []
         for a, _ in t.coeffs:
-            if not isinstance(a, _Var):
+            if not isinstance(a, IntVar):
                 nodes.append(a)
             elif stated and a.index not in self._seen:
                 self._seen.add(a.index)
@@ -856,9 +832,11 @@ class _ComponentSolver[S, E]:
                         keys.add(p)
                     case Fn():
                         keys.add(p.index)
-                    case _:
+                    case Pred() | Lit() | Cmp() | And() | Or() | Not() | Implies() | Iff() | Select():
                         keys.add(p.index)
                         todo.append(p)
+                    case _:
+                        raise RuntimeError(f'unreachable: {p}')
             root = self._union(keys)
             if isinstance(x, Lit):
                 self._named.setdefault(root, set()).add(x.literal)
@@ -876,12 +854,8 @@ class _ComponentSolver[S, E]:
         return min(roots, default=-1)
 
     def _solver_for(self, keys: set[int]) -> S:
-        """A solver holding just what can bear on *keys*.
-
-        A formula reaching none of them cannot move an answer about them, so
-        leaving it out is exact, not an approximation -- and most of them
-        reach nothing, so most never need encoding at all.
-        """
+        """The solver for the component of *keys*; other components cannot
+        affect the answer."""
         root = self._root(keys)
         cached = self._built.get(root)
         if cached is not None:
@@ -901,8 +875,7 @@ class _ComponentSolver[S, E]:
             self._join(formula)
             root = self._union({formula.index})
             self._group.setdefault(root, []).append(formula)
-            # the backends are incremental: state it into the live solver
-            # rather than discarding one that has learned from its neighbours
+            # add to the live solver incrementally
             live = self._built.get(root)
             if live is not None:
                 self._add(live, self._formula(formula))
@@ -920,7 +893,9 @@ class _ComponentSolver[S, E]:
             return self._status(self._solver_for(keys), literals) is not Status.UNSAT
 
     def reaches(self, objective: Term, k: int, assuming: frozenset[int] = frozenset()) -> bool:
-        keys = self._term_keys(objective, stated=False)
+        """Can *objective* reach *k* where the literals *assuming* hold?  One
+        satisfiability check at most."""
+        keys = self._term_keys(objective)
         if self._inconsistent:
             return False
         with self._query(keys):
@@ -929,7 +904,11 @@ class _ComponentSolver[S, E]:
     def find(
         self, objective: Term, k: int | None, assuming: frozenset[int] = frozenset(),
     ) -> int | float | None:
-        keys = self._term_keys(objective, stated=False)
+        """A value *objective* takes where it is at least *k* (where *k* is
+        given) and the literals *assuming* hold: one satisfiability check, and
+        its model.  ``None`` where there is none; ``math.inf`` where undecided,
+        or where the model gives no value."""
+        keys = self._term_keys(objective)
         if self._inconsistent:
             return None
         with self._query(keys):
@@ -941,11 +920,16 @@ class _ComponentSolver[S, E]:
     ) -> int | float:
         if floor >= ceil:
             return floor
-        keys = self._term_keys(objective, stated=False)
+        keys = self._term_keys(objective)
         if self._inconsistent:
             return floor
         with self._query(keys):
-            return self._search(self._solver_for(keys), objective, self._assumed(keys, assuming), floor, ceil)
+            return self._maximum(keys, objective, self._assumed(keys, assuming), floor, ceil)
+
+    def _maximum(self, keys: set[int], objective: Term, literals: tuple[int, ...], floor: float, ceil: float,
+                 ) -> int | float:
+        """:meth:`maximize` in the component of *keys*: by bisection."""
+        return self._search(self._solver_for(keys), objective, literals, floor, ceil)
 
     def _assumed(self, keys: set[int], assuming: frozenset[int]) -> tuple[int, ...]:
         """The literals of *assuming* the component of *keys* names."""

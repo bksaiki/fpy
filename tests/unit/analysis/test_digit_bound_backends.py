@@ -5,6 +5,7 @@ statistics, how a system is given one, and its language's terms and formulas.
 
 import math
 from functools import partial
+from typing import Any
 
 import pytest
 
@@ -14,7 +15,7 @@ from fpy2.analysis.digit_bound import (
     default_solver,
     solver_factory,
 )
-from fpy2.analysis.digit_bound.solver import BIG, Formula, Term, TermManager
+from fpy2.analysis.digit_bound.solver import BIG, Formula, Status, Term, TermManager
 from fpy2.analysis.digit_bound.system import System
 
 from .digit_bound_oracle import Undecided
@@ -27,11 +28,16 @@ def _solver(*formulas: Formula) -> Z3Solver:
     return s
 
 
-def _checks(solver: Z3Solver) -> list:
+def _checks(solver: Z3Solver) -> list[tuple[object, ...]]:
     """Every satisfiability check *solver* makes from here on."""
-    made: list = []
+    made: list[tuple[object, ...]] = []
     check = solver._check
-    solver._check = lambda *a: made.append(a) or check(*a)  # type: ignore[method-assign]
+
+    def counted(*args: Any) -> Status:
+        made.append(args)
+        return check(*args)
+
+    solver._check = counted  # type: ignore[method-assign]
     return made
 
 
@@ -124,8 +130,8 @@ class TestSearch:
         assert s.maximize(x) == -math.inf
 
     CASES = (
-        # far below where a probe starts: reading it as unsatisfiable, or as
-        # anything below itself, would be unsound
+        # far below zero: reading it as unsatisfiable, or as anything below
+        # itself, would be unsound
         ('deeply negative', lambda tm, x: ([tm.le(x, -5_000_000)], x), -5_000_000),
         ('large finite', lambda tm, x: ([tm.le(x, 900_000)], x), 900_000),
         ('past BIG', lambda tm, x: ([tm.le(x, BIG + 1)], x), math.inf),
@@ -234,7 +240,7 @@ class TestTermManager:
 
 
 class TestFacts:
-    """Formulas stated into a solver, against z3 directly."""
+    """Each formula kind, stated and queried."""
 
     def test_a_disjunction(self):
         tm = TermManager()

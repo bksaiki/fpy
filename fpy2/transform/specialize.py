@@ -270,19 +270,19 @@ def _is_trivial_bound(f: FormatBound) -> bool:
             return _is_trivial_fmt(f)
 
 
-def _terms(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[tuple[int, ...], ...]] | None:
+def _binding(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[tuple[int, ...], ...]] | None:
     """What a call passes a spec: two calls passing the same share it."""
-    return None if p is None else (p.interpreter, p.args)
+    return None if p is None else (p.interpreter, p.binding)
 
 
 def _bounds_key(sub: FormatAnalysis) -> frozenset[_Bound]:
     """What a caller's analysis derives *inside* a callee, as a set.
 
-    A relation between arguments cannot be keyed directly (see
-    :class:`~fpy2.analysis.digit_bound.DigitBoundParams`), but what it yields
-    can: two callers that bound a callee differently derive different bounds
-    here and so take separate specs.  Sharing one would let whichever caller was analyzed
-    first decide the other's storage.
+    A relation between arguments cannot be keyed directly (arguments are
+    abstract values, comparable only by identity), but what it yields can:
+    two callers that bound a callee differently derive different bounds here
+    and so take separate specs.  Sharing one would let whichever caller was
+    analyzed first decide the other's storage.
 
     Over the *expressions* as well as the definitions: a callee that assigns
     nothing -- ``with ctx: return round(x)`` -- has only its parameters in
@@ -684,9 +684,9 @@ class Specialize:
         *origins* maps each copy an earlier round made to its source
         function, and is extended with this round's.
 
-        *bound_params* is filled, by spec name, with the constraint store
-        and argument terms each callee's caller bound it to; replaying them
-        recovers what a spec analyzed on its own would lose.
+        *bound_params* is filled, by spec name, with each callee's caller's
+        analysis and the runs of its calls; resuming them recovers what a spec
+        analyzed on its own would lose.
         """
         if not isinstance(module, Module):
             raise TypeError(f'expected a `Module`, got {type(module)} for {module}')
@@ -701,8 +701,8 @@ class Specialize:
         arg_types_for: dict[_SpecKey, tuple[Type | None, ...] | None] = {}
         # Per-spec argument values the caller pinned, applied by substitution.
         arg_vals_for: dict[_SpecKey, tuple[_PinnedValue, ...] | None] = {}
-        # Per-spec digit-bound params: one call's terms, assuming what every
-        # call passing them proves.
+        # Per-spec digit-bound params: the runs of the calls passing the same
+        # arguments, assuming what every one proves.
         params_for: dict[_SpecKey, DigitBoundParams] = {}
         # How many specs each relational call's key has split into.
         sites: Counter[_SpecKey] = Counter()
@@ -792,8 +792,8 @@ class Specialize:
                     bounds=_bounds_key(sub_fa),
                 ))
                 # A spec's digit-bound params are its call's relations, which
-                # another call need not satisfy (digit-bound.md, "Calls and returns"):
-                # a spec carrying them serves only calls passing the same terms.
+                # another call need not satisfy (digit-bound.md, "Calls"): a
+                # spec carrying them serves only calls passing the same arguments.
                 db = fa.digit_bound
                 params = None
                 called = db.by_call.get(call) if db is not None else None
@@ -803,7 +803,7 @@ class Specialize:
                 # from them, so it keeps them: a call proving less gets its own.
                 first = params_for.get(callee_key)
                 analyzed = first if callee_key in monos else None
-                if callee_key in seen and _terms(first) != _terms(params):
+                if callee_key in seen and _binding(first) != _binding(params):
                     if plain is None:
                         plain = FormatInfer.analyze(mono)
                     if analyzed is None and _bounds_key(plain.by_call[call]) == callee_key.inst.bounds:
@@ -831,8 +831,8 @@ class Specialize:
                 else:
                     first = params_for.get(callee_key)
                     if first is not None and params is not None:
-                        # the same terms from another call: the spec runs wherever
-                        # either does, so as each, assuming only what both prove
+                        # the same arguments from another call: the spec runs
+                        # wherever either does, as each, assuming only what both prove
                         params_for[callee_key] = replace(first, runs=first.runs + params.runs,
                                                          assume=first.assume & params.assume)
 

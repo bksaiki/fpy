@@ -431,6 +431,11 @@ _NARY_TABLE: dict[type[NaryOp], object] = {
     Empty: ops.empty,
 }
 
+CONTEXT_OPS: tuple[type[NullaryOp] | type[UnaryOp] | type[BinaryOp] | type[TernaryOp], ...] = (
+    *_NULLARY_TABLE, *_UNARY_TABLE, *_BINARY_TABLE, *_TERNARY_TABLE,
+)
+"""The fixed-arity operations evaluated under the active context."""
+
 ###########################################################
 # Eval namespace
 

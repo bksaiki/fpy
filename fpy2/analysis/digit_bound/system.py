@@ -25,12 +25,13 @@ class Unsupported(Exception):
 
 class Unknown(Enum):
     ANY = auto()
-    """A value nothing is known of.  Made into a value of the right type where it is first read, from what
-    format inference has there.  Indexing it gives it again; storing through
-    it forgets every list."""
+    """A value nothing is known of.  Made into a value of the right type where
+    it is first read, from what format inference has there.  Indexing it
+    gives it again; storing through it forgets every list."""
     UNSET = auto()
-    """An element never stored into.  The interpreter stops at any use of one, so where a value is this on
-    some paths, it is as good as what it is on the others."""
+    """An element never stored into.  The interpreter stops at any use of one,
+    so where a value is this on some paths, it is as good as what it is on
+    the others."""
 
 
 ANY = Unknown.ANY
@@ -92,8 +93,8 @@ class System:
     """
 
     RUNGS = (*range(1, 13), 16, 24, 32, 53, 64, 128, 256, 512, 1024, 2048)
-    """The positions an integer's top digit is placed between: the value is
-    not a linear function of it."""
+    """Powers `2**r` bracketing an integer's `msb`, which is not linear in its
+    value."""
 
     terms: TermManager
     solver: Solver
@@ -295,7 +296,8 @@ class System:
         val = value(val)
         if isinstance(val, int) and below is True and above is True:
             return self.const(val)
-        return Num(fin=self.terms.and_(below, above), nan=self.terms.and_(self.terms.not_(below), self.terms.not_(above)),
+        return Num(fin=self.terms.and_(below, above),
+                   nan=self.terms.and_(self.terms.not_(below), self.terms.not_(above)),
                    val=val, lim=(below, above))
 
     def digits(self, x: Num) -> Num:
@@ -318,8 +320,9 @@ class System:
                 inside = self.terms.and_(self.terms.lt(v, 2 ** r), self.terms.gt(v, -2 ** r))
                 self.state(self.terms.and_(self.terms.implies(inside, self.terms.lt(m, r)),
                                            self.terms.implies(self.terms.not_(inside), self.terms.ge(m, r))))
-            self.state(self.terms.implies(self.terms.not_(self.terms.eq(v, 0)),
-                                          self.terms.and_(self.terms.ge(m, 0), self.terms.ge(l, 0), self.terms.le(l, m))))
+            self.state(self.terms.implies(
+                self.terms.not_(self.terms.eq(v, 0)),
+                self.terms.and_(self.terms.ge(m, 0), self.terms.ge(l, 0), self.terms.le(l, m))))
         x.msb, x.lsb = dg
         x.z = self.terms.and_(x.fin, self.terms.eq(v, 0))
         if x.neg is None:

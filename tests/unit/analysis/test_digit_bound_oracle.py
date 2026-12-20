@@ -1084,10 +1084,7 @@ def _declared_overflow(x, y):
     return t + x
 
 
-# -- a covering write under an inner loop ---------------------------------
-
-
-# -- a call site's seed on the callee's result ----------------------------
+# -- a call's result, bounded at its site ---------------------------------
 
 
 @fp.fpy(ctx=fp.REAL)
@@ -1104,7 +1101,7 @@ def _call_format_bound(x, y):
     return m
 
 
-# -- region summaries -----------------------------------------------------
+# -- lists written in loops, then read ------------------------------------
 
 
 @fp.fpy(ctx=fp.REAL)
@@ -1706,7 +1703,7 @@ def _returned_pair_fst(x: fp.Real, y: fp.Real):
 @fp.fpy
 def _pairs_at_index(xs: list[fp.Real]):
     # a comprehension's fields vary with its element: index 2's are not the
-    # representative's
+    # generic element's
     with fp.FP32:
         e = max([fp.logb(x) for x in xs])
     with fp.MPFixedContext(e - 8):
@@ -1739,8 +1736,8 @@ def _returned_pairs_merged(x: fp.Real, y: fp.Real, c: fp.Real):
 
 @fp.fpy(ctx=fp.REAL)
 def _nested_write_two_carries(xs, ys):
-    # `l0`, written in a nested loop, is a summary of values read from `ys`;
-    # each carried value below draws copies over `ys` too
+    # `l0`, written in a nested loop, reads `ys`; so does each carried value
+    # below
     l0 = fp.empty(4)
     for r in range(4):
         for i in range(4):
@@ -1772,7 +1769,7 @@ def _nested_write_two_carries(xs, ys):
 
 @fp.fpy(ctx=fp.REAL)
 def _round_at_constant(xs):
-    # each element on its own grid: index 2's is not the representative's
+    # each element on its own grid: index 2's is not the generic element's
     with fp.MPFixedContext(-200, fp.RM.RTZ):
         r = fp.round(xs[2])
     return r + xs[0]

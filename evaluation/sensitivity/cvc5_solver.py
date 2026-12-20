@@ -3,7 +3,7 @@ A cvc5 backend for digit-bound inference, for comparison with z3.
 
 The same encoding as :class:`~fpy2.analysis.digit_bound.Z3Solver`, through
 cvc5's base API.  cvc5 does not optimize, so every maximum is found by
-bisection, as z3 finds it by default.
+bisection, as :class:`~fpy2.analysis.digit_bound.Z3Solver` does.
 """
 
 import cvc5
@@ -27,7 +27,7 @@ from fpy2.analysis.digit_bound.solver import (
     Status,
     Term,
     _ComponentSolver,
-    _Var,
+    IntVar,
 )
 
 __all__ = ['Cvc5Solver']
@@ -58,7 +58,7 @@ class Cvc5Solver(_ComponentSolver[cvc5.Solver, cvc5.Term]):
         take at least two."""
         return args[0] if len(args) == 1 else self._tm.mkTerm(kind, *args)
 
-    def _var(self, v: _Var) -> cvc5.Term:
+    def _var(self, v: IntVar) -> cvc5.Term:
         return self._tm.mkConst(self._tm.getIntegerSort(), f'{v.name}#{v.index}')
 
     def _new_literal(self, literal: int) -> cvc5.Term:

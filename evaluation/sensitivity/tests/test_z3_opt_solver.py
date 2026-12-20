@@ -1,7 +1,7 @@
 """
 The `z3-opt` backend: each maximum from one `Optimize` check.
 
-    pytest -n 8 evaluation/sensitivity/tests
+    pytest -n 4 evaluation/sensitivity/tests
 """
 
 import math

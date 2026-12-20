@@ -9,7 +9,7 @@ answer is taken as what it does with all of them.  No context class is named.
 """
 
 from collections.abc import Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from fractions import Fraction
 from typing import Literal
@@ -62,11 +62,12 @@ none, `False` where it has no value of that sign."""
 class ToInteger(Enum):
     """How `ceil`, `floor`, `trunc`, `roundint` and `nearbyint` round."""
 
-    DOWN = auto()
-    """Toward zero: no carry."""
-    UP = auto()
-    """Away from where it was: a carry."""
+    NO_CARRY = auto()
+    """Never carries (`trunc`)."""
+    CARRY = auto()
+    """May carry (`ceil`, `floor`, `nearbyint`)."""
     NEAREST = auto()
+    """To nearest (`roundint`): may carry."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -79,10 +80,11 @@ class Fmt:
     least: IntTerm | None
     """The lowest digit position; `None`, none."""
     top: tuple[Top, Top]
-    """The largest positive value's, and the largest negative value's."""
+    """The exponents of the largest positive and largest negative values."""
     carry: bool
     """Whether rounding can carry into the next position."""
     nearest: bool
+    """Whether it rounds to nearest, deterministically."""
     case: dict[Case, Outcome | Float]
     """What becomes of an operand of each case: an outcome, or the value it
     becomes."""
@@ -92,6 +94,8 @@ class Fmt:
     ctx: Context | None = None
     """The context, where it rounds the same way each time: constants are
     rounded by it."""
+    repeatable: bool = False
+    """Whether it rounds the same way each time."""
 
 
 def _ask(ctx: Context, x: Fraction | Float) -> Float | Outcome:
@@ -129,7 +133,8 @@ def probe(
     zero = _ask(ctx, Fraction(0))
     case[Case.ZERO] = Outcome.USUAL if isinstance(zero, Float) and zero.is_zero() else zero
     below = [False, False]
-    sides = ((1, Case.POS_TINY, Case.POS_HUGE, top[0]), (-1, Case.NEG_TINY, Case.NEG_HUGE, top[1]))
+    pos_top, neg_top = top
+    sides = ((1, Case.POS_TINY, Case.POS_HUGE, pos_top), (-1, Case.NEG_TINY, Case.NEG_HUGE, neg_top))
     for i, (sign, tiny, huge, t) in enumerate(sides):
         if t is False:
             continue
@@ -155,7 +160,9 @@ def probe(
         if top[side] is False:
             # no values of this sign: ask about a few
             other = top[1 - side]
-            at = other if isinstance(other, int) and not isinstance(other, bool) else least if least is not None else 0
+            at = _int_top(other)
+            if at is None:
+                at = least if least is not None else 0
             low = (least if least is not None else at) - 3
             got = [_ask(ctx, sign * Fraction(2) ** k) for k in {at - 1, at + 2, low}]
             if all(isinstance(r, Float) and r.isnan for r in got):
@@ -197,16 +204,12 @@ class Rounder:
     terms: TermManager
     arith: Arith
     _fmts: dict[Hashable, Fmt]
-    _repeatable: set[Hashable]
-    """The keys of rules without a context of their own that round the same
-    way each time."""
 
     def __init__(self, arith: Arith) -> None:
         self.sys = arith.sys
         self.terms = arith.sys.terms
         self.arith = arith
         self._fmts = {}
-        self._repeatable = set()
 
     def fmt(self, ctx: Context | None) -> Fmt | None:
         """*ctx* as the rounding rule reads it; `None` where it leaves every
@@ -216,7 +219,9 @@ class Rounder:
         f = self._fmts.get(ctx)
         if f is None:
             prec, least, top = read_format(ctx)
-            if (_int_top(top[0]) is not None and top[1] is None) or (_int_top(top[1]) is not None and top[0] is None):
+            pos_top, neg_top = top
+            if ((_int_top(pos_top) is not None and neg_top is None)
+                    or (_int_top(neg_top) is not None and pos_top is None)):
                 raise Unsupported('a format bounded on one side only')
             rm = ctx.rounding_mode()
             exact = not ctx.is_stochastic()
@@ -225,7 +230,7 @@ class Rounder:
                 ('ctx', len(self._fmts)), prec, least, top,
                 carry=not (exact and rm is RoundingMode.RTZ),
                 nearest=exact and rm in (RoundingMode.RNE, RoundingMode.RNA),
-                case=case, below=below, ctx=ctx if exact else None,
+                case=case, below=below, ctx=ctx if exact else None, repeatable=exact,
             )
         return f
 
@@ -237,10 +242,7 @@ class Rounder:
         if f is None:
             base = self.fmt(ctx)
             assert base is not None
-            f = self._fmts[key] = Fmt(('ctx', len(self._fmts)), base.prec, least, base.top, base.carry,
-                                      base.nearest, base.case, base.below)
-            if base.ctx is not None or base.key in self._repeatable:
-                self._repeatable.add(f.key)
+            f = self._fmts[key] = replace(base, key=('ctx', len(self._fmts)), least=least, ctx=None)
         return f
 
     def to_integer(self, mode: ToInteger) -> Fmt:
@@ -252,10 +254,10 @@ class Rounder:
                 Case.NAN: Float.nan(), Case.POS_INF: Float.inf(False), Case.NEG_INF: Float.inf(True),
                 Case.ZERO: Outcome.USUAL, Case.POS_TINY: Outcome.USUAL, Case.NEG_TINY: Outcome.USUAL,
             }
-            down = mode is ToInteger.DOWN
-            f = self._fmts[key] = Fmt(key, None, 0, (None, None), not down, mode is ToInteger.NEAREST,
-                                      case, (down, down))
-            self._repeatable.add(key)
+            truncates = mode is ToInteger.NO_CARRY
+            f = self._fmts[key] = Fmt(key, prec=None, least=0, top=(None, None), carry=not truncates,
+                                      nearest=mode is ToInteger.NEAREST, case=case, below=(truncates, truncates),
+                                      repeatable=True)
         return f
 
     def of_float(self, f: Float) -> Num:
@@ -279,13 +281,14 @@ class Rounder:
                 return self.sys.num('dead')
             return self.of_float(c)
         x = self.sys.digits(x)
-        again = fmt.ctx is not None or fmt.key in self._repeatable
-        key = ('round', fmt.key, what if again else self.arith.unique())
+        key = ('round', fmt.key, what if fmt.repeatable else self.arith.unique())
         r, ok = self.arith.once(key, (x,), lambda: self._round(x, fmt))
         self.sys.assume(ok)
         return r
 
     def _round(self, x: Num, f: Fmt) -> tuple[Num, Formula]:
+        """*x* rounded under *f*, and where the program goes on (not where the
+        context raises)."""
         if x.neg is None:
             x.neg = self.sys.flag()
         assert x.msb is not None and x.lsb is not None and x.z is not None
@@ -381,8 +384,8 @@ class Rounder:
                 assert c.z is not None
                 if self.sys.has_digits(c) is True:
                     assert c.msb is not None and c.lsb is not None
-                    self.sys.state(self.terms.implies(cond,
-                                                      self.terms.and_(self.terms.eq(m, c.msb), self.terms.eq(l, c.lsb))))
+                    self.sys.state(self.terms.implies(
+                        cond, self.terms.and_(self.terms.eq(m, c.msb), self.terms.eq(l, c.lsb))))
                 fields.append((cond, (c.z, c.fin, c.nan, bool(out.s))))
         _, (z, fin, nan, sign) = fields[-1]
         for cond, (cz, cf, cn, cs) in reversed(fields[:-1]):

@@ -11,7 +11,7 @@ at run time name equal values.  Facts about every element of a list are
 """
 
 import math
-from collections.abc import Callable, Generator, Hashable
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -24,6 +24,7 @@ from .solver import (
     Formula,
     Iff,
     Implies,
+    IntVar,
     Lit,
     Not,
     Or,
@@ -31,25 +32,24 @@ from .solver import (
     Select,
     Term,
     TermManager,
-    _Var,
 )
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
 
-__all__ = ['POISON', 'Contents', 'Effects', 'Either', 'Lazy', 'ListObject', 'Lists', 'NotMap']
+__all__ = ['POISON', 'Contents', 'Effects', 'Either', 'Lazy', 'ListObject', 'Lists', 'NotMap', 'Read']
 
 
 class _Poison(Enum):
     POISON = auto()
-    """In a loop body evaluated once for every iteration: what an earlier
-    iteration left, which the body may not read."""
+    """In a map loop's body: what an earlier iteration left, which the body
+    may not read."""
 
 
 POISON = _Poison.POISON
 
 
 class NotMap(Exception):
-    """The loop body evaluated once for every iteration read what an earlier
-    iteration left: it has to be evaluated some other way."""
+    """A map loop's body read what an earlier iteration left: the loop has to
+    be evaluated some other way."""
 
 
 class ListObject:
@@ -74,6 +74,7 @@ class Either:
     b: object
     guard: list[Formula]
     seen: tuple['Contents', 'Contents', 'Contents'] | None
+    """The merged contents, cached with the arms' contents they merge."""
 
     def __init__(self, c: Formula, a: object, b: object, guard: list[Formula]) -> None:
         self.c = c
@@ -107,7 +108,7 @@ class Contents:
     n: IntTerm
     f: Callable[[IntTerm], object]
     guard: list[Formula]
-    view: 'tuple[Contents, IntTerm] | None' = None
+    window: 'tuple[Contents, IntTerm] | None' = None
     """`(fn, offset)` where this is a window of another list."""
     patch: Patch | None = None
     past: Formula | None = None
@@ -116,28 +117,26 @@ class Contents:
     named: bool = True
     """Whether its elements are named by functions of the index; a range's
     or a window's already are."""
-    memo: dict[Hashable, object] = field(default_factory=dict)
+    memo: dict[IntTerm, object] = field(default_factory=dict)
     kind: ElementKind | None = None
     funcs: tuple[Fn, ...] | None = None
-
-    def unnamed(self) -> 'Contents':
-        self.named = False
-        return self
+    """The element kind, and the uninterpreted functions naming elements
+    (`reify`)."""
 
     def span(self) -> 'tuple[Contents, IntTerm, IntTerm]':
         """The list this is a window of, and the window."""
         fn: Contents = self
         lo: IntTerm = 0
-        while fn.view is not None:
-            fn, off = fn.view
+        while fn.window is not None:
+            fn, off = fn.window
             lo = value(lo + off)
         return fn, lo, value(lo + self.n)
 
 
 @dataclass
 class Effects:
-    """Lists that may have changed: what each of *lists* holds, and what the
-    rows of each of *rows* hold -- it holds the same rows."""
+    """Lists that may have changed: *lists* outright; *rows*, lists of lists
+    whose rows changed but which hold the same rows."""
 
     lists: set[ListObject] = field(default_factory=set)
     rows: set[ListObject] = field(default_factory=set)
@@ -147,23 +146,26 @@ class Lazy:
     """A value computed when first read."""
 
     compute: Callable[[], object]
+    done: bool
     result: object
 
     def __init__(self, compute: Callable[[], object]) -> None:
         self.compute = compute
-        self.result = POISON
+        self.done = False
+        self.result = None
 
     def get(self) -> object:
-        if self.result is POISON:
+        if not self.done:
             v = self.compute()
             while isinstance(v, Lazy):
                 v = v.get()
             self.result = v
+            self.done = True
         return self.result
 
 
-type _Read = tuple[int, Hashable]
-"""A list's contents (by id), and an index's key."""
+type Read = tuple[Contents, IntTerm]
+"""A list's contents, and the index read."""
 
 
 class Lists:
@@ -191,29 +193,27 @@ class Lists:
     hosts: set[ListObject]
     """Lists of the host program: constants."""
     objects: list[ListObject]
-    stored: dict[ListObject, list[tuple[IntTerm, Formula, list[Formula], object]]] | None
-    """In a loop body evaluated once: where it stored into each list."""
+    stored: dict[ListObject, list[tuple[IntTerm, object]]] | None
+    """In a map loop's body: where it stored into each list."""
     forgot: Effects | None
-    """In a loop body evaluated once: what it forgot."""
+    """In a map loop's body: what it forgot."""
     covering: bool
     """Whether what is being evaluated stands for every run of its expressions."""
     depth: int
-    """Nesting of bodies evaluated once for every iteration."""
+    """Nesting of map loops' bodies."""
     ranges: dict[int, tuple[int | float, int | float]]
     """Where an index symbol (by its variable's index) lies, the top excluded."""
     _generics: dict[tuple[IntTerm, int], Term]
     _loose: set[IntTerm]
-    reads: dict[_Read, set[_Read]]
+    reads: dict[Read, set[Read]]
     """Which elements each element is built from."""
-    stack: list[set[_Read]]
+    stack: list[set[Read]]
     """The reads of each element being made, innermost last."""
-    read_at: dict[int, dict[Hashable, IntTerm]]
-    """Where each list's contents (by id) are read."""
-    _contents: dict[int, Contents]
-    """The contents `read_at` and `reads` name, kept so their ids stay theirs."""
-    universe: dict[Hashable, IntTerm]
-    """Every index term read at, by key."""
-    born_at: dict[Hashable, int]
+    read_at: dict[Contents, dict[IntTerm, None]]
+    """Where each list's contents are read, in order (an ordered set)."""
+    universe: set[IntTerm]
+    """Every index term read at."""
+    born_at: dict[IntTerm, int]
     """The generation each index term was first read in: the original
     program's are 0, those a fact about every element was stated at one more
     than the term it was instantiated from."""
@@ -244,8 +244,7 @@ class Lists:
         self.reads = {}
         self.stack = []
         self.read_at = {}
-        self._contents = {}
-        self.universe = {}
+        self.universe = set()
         self.born_at = {}
         self.generation = 0
         self.news = 0
@@ -260,10 +259,10 @@ class Lists:
         hi: int | float = t.const
         for a, c in t.coeffs:
             a_lo, a_hi = (-math.inf, math.inf)
-            if isinstance(a, _Var):
+            if isinstance(a, IntVar):
                 a_lo, a_hi = self.ranges.get(a.index, (-math.inf, math.inf))
-            ends = (c * a_lo, c * (a_hi - 1)) if c > 0 else (c * (a_hi - 1), c * a_lo)
-            lo, hi = lo + ends[0], hi + ends[1]
+            low, high = (c * a_lo, c * (a_hi - 1)) if c > 0 else (c * (a_hi - 1), c * a_lo)
+            lo, hi = lo + low, hi + high
         return lo, hi + 1
 
     def within(self, t: IntTerm, lo: IntTerm, hi: IntTerm) -> bool | None:
@@ -281,13 +280,6 @@ class Lists:
         if isinstance(t, int):
             return {}, t
         return dict(t.coeffs), t.const
-
-    def eq_index(self, j: IntTerm, k: IntTerm) -> Formula:
-        """`j == k`, decided where the two differ by a constant."""
-        a, b = self.affine(j), self.affine(k)
-        if a[0] == b[0]:
-            return a[1] == b[1]
-        return self.terms.eq(j, k)
 
     def generic(self, n: IntTerm) -> Term:
         """The index of a body evaluated once for all *n* of its iterations:
@@ -323,9 +315,8 @@ class Lists:
         return obj
 
     def holds(self, obj: ListObject) -> Contents:
-        """What *obj* holds now.  One made while the lists were looked at as
-        they were at another time is not among them: nothing was stored into
-        it since."""
+        """What *obj* holds now.  An object made under another heap
+        (`at_heap`) is absent here and still holds `first`."""
         fn = self.heap.get(obj)
         return obj.first if fn is None else fn
 
@@ -359,7 +350,11 @@ class Lists:
             return None
         if isinstance(v, ListObject):
             return {v}
-        parts = [v.a, v.b] if isinstance(v, Either) else list(v) if isinstance(v, tuple) else []
+        parts: list[object] = []
+        if isinstance(v, Either):
+            parts = [v.a, v.b]
+        elif isinstance(v, tuple):
+            parts = list(v)
         out: set[ListObject] = set()
         for x in parts:
             held = self.held(x)
@@ -421,8 +416,7 @@ class Lists:
         if isinstance(a, Num) and isinstance(b, Num):
             arms = a.arms + b.arms
             if arms > self.ARMS:
-                # too many for a refutation to walk: let them go, as the loop
-                # rule lets go of what a body assigns
+                # too many arms: join to ANY
                 return ANY
             r = self.sys.merge_nums(c, a, b)
             if r is not a:
@@ -436,12 +430,17 @@ class Lists:
             return Either(c, a, b, list(self.sys.guard))
         raise Unsupported(f'one of a {type(a).__name__} and a {type(b).__name__}')
 
+    def unknown_number(self) -> Num:
+        """A number nothing is known of: format inference's facts go on it
+        where it is read."""
+        return self.loosen(self.sys.num('unk'))
+
     def as_num(self, v: object) -> Num:
         """*v* as a number: one made from nothing where nothing is known of it."""
         if isinstance(v, Num):
             return v
         if isinstance(v, Unknown):
-            return self.loosen(self.sys.num('unk'))
+            return self.unknown_number()
         raise Unsupported(f'not a number: {type(v).__name__}')
 
     # -- reading and storing -----------------------------------------------
@@ -454,18 +453,16 @@ class Lists:
         if self.within(t, 0, fn.n) is False:
             # no run reads it and goes on
             return ANY
-        key: Hashable = t
-        me = (id(fn), key)
-        self._contents[id(fn)] = fn
-        self.read_at.setdefault(id(fn), {})[key] = t
-        if key in fn.memo:
+        me = (fn, t)
+        self.read_at.setdefault(fn, {})[t] = None
+        if t in fn.memo:
             self.note_reads(self.reads[me])
-            return fn.memo[key]
-        self.universe[key] = t
-        self.born_at[key] = min(self.born_at.get(key, self.generation), self.generation)
+            return fn.memo[t]
+        self.universe.add(t)
+        self.born_at[t] = min(self.born_at.get(t, self.generation), self.generation)
         self.news += 1
         if fn.patch is not None:
-            # a change is read back directly where the reader knows whether it happened
+            # read the patched arm directly where `when` is decided
             hit = self.all_true(fn.patch.when(t))
             if hit is not None:
                 mine = self.reads[me] = {me}
@@ -479,18 +476,16 @@ class Lists:
         inside = [] if self.within(t, 0, fn.n) else [self.terms.and_(self.terms.ge(t, 0), self.terms.lt(t, fn.n))]
         mine = self.reads[me] = {me}
         self.stack.append(mine)
-        saved, born = self.covering, self.births
-        self.covering = saved and generic
+        born = self.births
         try:
-            # an element is what it is wherever its list is, whoever asks
-            with self.sys.guarded(fn.guard + inside):
+            # evaluate under the list's guard, not the reader's
+            with self.covers(generic), self.sys.guarded(fn.guard + inside):
                 v = fn.f(t)
                 if not isinstance(t, int) and self.made_since(v, born):
                     raise Unsupported('a list made for each element, at an index that is not known')
-                v = fn.memo[key] = self.reify(fn, t, v)
+                v = fn.memo[t] = self.reify(fn, t, v)
                 needed = self.assumptions(len(fn.guard) + len(inside))
         finally:
-            self.covering = saved
             self.stack.pop()
         self.once_past(fn.past, fn.guard + inside, needed)
         self.note_reads(mine)
@@ -506,7 +501,7 @@ class Lists:
         if past is not None and needed:
             self.sys.state(self.terms.implies(self.terms.and_(*guard, past), self.terms.and_(*needed)))
 
-    def note_reads(self, reads: set[_Read]) -> None:
+    def note_reads(self, reads: set[Read]) -> None:
         """Whatever is being evaluated is built from *reads* too."""
         if self.stack:
             self.stack[-1].update(reads)
@@ -538,14 +533,16 @@ class Lists:
         # only names, so stated outright: nothing else speaks of them
         if kind is ElementKind.BOOL:
             b = as_formula(v)
-            named = self.terms.pred(fn.funcs[0], t)
+            (truth,) = fn.funcs
+            named = self.terms.pred(truth, t)
             self.sys.state(self.terms.iff(named, b))
             return b if isinstance(b, bool) else named
         assert isinstance(v, Num)
         if kind is ElementKind.INT:
             assert v.val is not None and v.lim is not None
-            val = self.terms.app(fn.funcs[0], t)
-            below, above = (self.terms.pred(f, t) for f in fn.funcs[1:])
+            val_f, below_f, above_f = fn.funcs
+            val = self.terms.app(val_f, t)
+            below, above = self.terms.pred(below_f, t), self.terms.pred(above_f, t)
             self.sys.state(self.terms.eq(val, v.val))
             self.sys.state(self.terms.iff(below, v.lim[0]))
             self.sys.state(self.terms.iff(above, v.lim[1]))
@@ -555,8 +552,9 @@ class Lists:
                 r = self.sys.integer(_keep_int(v.val, val), _keep(v.lim[0], below), _keep(v.lim[1], above))
         else:
             assert v.msb is not None and v.lsb is not None and v.z is not None
-            msb, lsb = (self.terms.app(f, t) for f in fn.funcs[:2])
-            z, fin, nan = (self.terms.pred(f, t) for f in fn.funcs[2:])
+            msb_f, lsb_f, z_f, fin_f, nan_f = fn.funcs
+            msb, lsb = self.terms.app(msb_f, t), self.terms.app(lsb_f, t)
+            z, fin, nan = self.terms.pred(z_f, t), self.terms.pred(fin_f, t), self.terms.pred(nan_f, t)
             self.sys.state(self.terms.eq(msb, v.msb))
             self.sys.state(self.terms.eq(lsb, v.lsb))
             self.sys.state(self.terms.iff(z, v.z))
@@ -592,7 +590,7 @@ class Lists:
         # wherever the program goes on)
         conds = [c for c, assumed in zip(self.sys.guard, self.sys.assumed, strict=True)
                  if not assumed and c not in there]
-        self.heap[lst] = self.patched(old, lambda j: [cond, *conds, self.eq_index(j, k)], lambda j: v)
+        self.heap[lst] = self.patched(old, lambda j: [cond, *conds, self.terms.eq(j, k)], lambda j: v)
         if lst in self.rows:
             held = self.held(v)
             if held is None:
@@ -600,7 +598,7 @@ class Lists:
             else:
                 self.rows[lst] |= held
         if self.stored is not None:
-            self.stored.setdefault(lst, []).append((k, cond, conds, v))
+            self.stored.setdefault(lst, []).append((k, v))
 
     def patched(self, old: Contents, when: Callable[[IntTerm], list[Formula]],
                 new: Callable[[IntTerm], object]) -> Contents:
@@ -630,12 +628,54 @@ class Lists:
         return Contents(len(items), f, list(self.sys.guard))
 
     @contextmanager
-    def at_heap(self, heap: dict[ListObject, Contents]) -> Generator[dict[ListObject, Contents]]:
+    def covers(self, covering: bool) -> Generator[None]:
+        """Evaluate standing for every run only where *covering* and what is
+        being evaluated already does."""
+        saved = self.covering
+        self.covering = saved and covering
+        try:
+            yield
+        finally:
+            self.covering = saved
+
+    @contextmanager
+    def at_generation(self, generation: int) -> Generator[None]:
+        """Read as generation *generation* (:attr:`born_at`)."""
+        saved = self.generation
+        self.generation = generation
+        try:
+            yield
+        finally:
+            self.generation = saved
+
+    @contextmanager
+    def nested(self) -> Generator[None]:
+        """Evaluate inside one more map loop's body."""
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth -= 1
+
+    @contextmanager
+    def map_body(self, covering: bool, deferred_at: int | None) -> Generator[None]:
+        """Evaluate a map loop's body: recording where it stores and what it
+        forgets, standing for every run only where *covering*."""
+        saved = self.stored, self.forgot, self.deferred_at
+        self.stored, self.forgot, self.deferred_at = {}, Effects(), deferred_at
+        try:
+            with self.covers(covering):
+                yield
+        finally:
+            self.stored, self.forgot, self.deferred_at = saved
+
+    @contextmanager
+    def at_heap(self, heap: dict[ListObject, Contents]) -> Generator[None]:
         """Evaluate against the lists as *heap* had them -- what something
         evaluated later saw when it ran -- keeping the lists it makes."""
         saved, self.heap = self.heap, dict(heap)
         try:
-            yield self.heap
+            yield
         finally:
             made = {o: fn for o, fn in self.heap.items() if o not in heap}
             self.heap = saved

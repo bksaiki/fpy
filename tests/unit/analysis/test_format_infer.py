@@ -38,7 +38,8 @@ from fpy2.analysis.format_infer.analysis import (
 )
 from fpy2.analysis.alias import ELTS
 from fpy2.analysis.reaching_defs import AssignDef
-from fpy2.ast.fpyast import Empty, FuncDef, IndexedAssign, ListTypeAnn, RealTypeAnn
+from fpy2.ast.fpyast import Empty, Expr, FuncDef, IndexedAssign, ListTypeAnn, RealTypeAnn
+from fpy2.ast.visitor import DefaultVisitor
 from fpy2.number import FixedContext
 from fpy2.number.context.format import Format
 from fpy2.number.context.real import REAL_FORMAT
@@ -2404,7 +2405,6 @@ class TestElementWiseFrames:
         assert self._round_bound(f, [self.L32]).pmax == 24
 
 
-
 class TestFramesOnDesugaredLoops:
     """The same frames, on the form the C++ backend analyzes.
 
@@ -2439,7 +2439,6 @@ class TestFramesOnDesugaredLoops:
             return sum(zs)
 
         assert self._desugared_round(g, [self.L32, self.L32], 'g').pmax == 14
-
 
 
 class TestAlignedSumPrecision:
@@ -2636,12 +2635,27 @@ class TestAlignedSumPrecision:
         assert self._sum_bound(f, [self.L32]) > 200
 
 
+class _Assigned(DefaultVisitor):
+    """The expressions a function assigns to the name *name*."""
+
+    name: str
+    exprs: list[Expr]
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.exprs = []
+
+    def _visit_assign(self, s, ctx):
+        if str(s.target) == self.name:
+            self.exprs.append(s.expr)
+        super()._visit_assign(s, ctx)
+
+
 class TestNestedLoopsKeepRelations:
-    """A relation the code of one step states holds wherever that code sits:
-    inside other loops, and beside a store the analysis refuses (into a row of
-    a list of lists of unknown length).  Each `y` is an aligned term rounded
-    to an integer, so at most 1; a lost relation leaves it what the formats
-    allow."""
+    """Relations survive nesting in loops and a refused store beside them
+    (into a row of a list of lists of unknown length).  Each `y` rounds a
+    value normalized to [1, 2) to an integer, so is at most 1; a lost
+    relation leaves it what the formats allow."""
 
     XS = ListType(RealType(fp.IEEEContext(5, 16, fp.RM.RNE)))
     ROWS = ListType(ListType(RealType(fp.FP32)))
@@ -2650,21 +2664,12 @@ class TestNestedLoopsKeepRelations:
     @staticmethod
     def _most(fn, arg_types):
         """The greatest magnitude of the values bound to `y`."""
-        from fpy2.ast.visitor import DefaultVisitor
-
         ast = monomorphize(fn, args=arg_types).ast
         info = FormatInfer.analyze(ast, use_digit_bounds=True)
-        found = []
-
-        class Ys(DefaultVisitor):
-            def _visit_assign(self, s, ctx):
-                if str(s.target) == 'y':
-                    af = AbstractFormat.from_format(info.by_expr[s.expr])
-                    found.extend(abs(float(b)) for b in (af.pos_bound, af.neg_bound))
-                super()._visit_assign(s, ctx)
-
-        Ys()._visit_function(ast, None)
-        return max(found)
+        ys = _Assigned('y')
+        ys._visit_function(ast, None)
+        afs = [AbstractFormat.from_format(info.by_expr[e]) for e in ys.exprs]
+        return max(abs(float(b)) for af in afs for b in (af.pos_bound, af.neg_bound))
 
     def test_a_list_made_in_a_nested_loop_reads_back_its_store(self):
         @fp.fpy(ctx=fp.REAL)
@@ -2751,7 +2756,12 @@ class TestNestedLoopsKeepRelations:
 
         runs = []
         map_loop = Interpreter.map_loop
-        monkeypatch.setattr(Interpreter, 'map_loop', lambda self, s, *a: runs.append(str(s.target)) or map_loop(self, s, *a))
+
+        def counted(self, s, *args):
+            runs.append(str(s.target))
+            return map_loop(self, s, *args)
+
+        monkeypatch.setattr(Interpreter, 'map_loop', counted)
         FormatInfer.analyze(monomorphize(f, args=[self.XS]).ast, use_digit_bounds=True)
         assert runs.count('m') == 1
 
@@ -2927,7 +2937,6 @@ class TestBoundsThroughAMax:
         assert self._prec(f) == 13
 
 
-
 class TestRoundCarry:
     """Which rounding modes can carry out of the top binade.
 
@@ -2953,7 +2962,6 @@ class TestRoundCarry:
         assert TestSelfAnchoredRounding._round_bound(0, fp.RM.RTO).pmax == 1
         assert TestSelfAnchoredRounding._round_bound(0, fp.RM.RTZ) == \
             SetFormat(frozenset({Fraction(0), NEG_ZERO}))
-
 
 
 class TestSpecialSentinels:

@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from ...ast.fpyast import Call, Expr, FuncDef
-from .interpret import Guard, Heap, Interpreter, Site, View
+from .interpret import Guard, Interpreter, Run, Site, View
 from .solver import Formula
-from .system import IntTerm, System, Unsupported
+from .system import IntTerm, Num, System, Unsupported
 
 __all__ = ['Bounds', 'DigitBoundAnalysis', 'DigitBoundInfer', 'DigitBoundParams', 'DigitBounds']
 
@@ -33,14 +33,10 @@ class Bounds:
     """the value is below ``2 ** (mag + 1)``"""
 
 
-type Run = tuple[list[object], Guard, Heap]
-"""One run of a call: its arguments, guard and lists."""
-
-
 @dataclass(frozen=True)
 class DigitBoundParams:
     """A callee's parameters as a caller bound them: the caller's interpreter,
-    and each run of the call in it, so a specialised copy of the callee
+    and each run of the call in it, so a specialized copy of the callee
     continues the caller's system."""
 
     interpreter: Interpreter
@@ -49,7 +45,7 @@ class DigitBoundParams:
     """What holds wherever the call runs (:meth:`DigitBoundAnalysis.assume_at`)."""
 
     @property
-    def args(self) -> tuple[tuple[int, ...], ...]:
+    def binding(self) -> tuple[tuple[int, ...], ...]:
         """What tells two calls' bindings apart: the arguments of its runs."""
         return tuple(dict.fromkeys(tuple(id(v) for v in args) for args, _, _ in self.runs))
 
@@ -81,8 +77,8 @@ class _Queries:
 
     def maximum(self, obj: IntTerm, where: Formula, floor: float, ceil: float) -> int | float:
         """The greater of *floor* and the greatest value of *obj* where
-        *where* holds, given that *obj* stays within *ceil* there: `-inf`
-        where *where* cannot hold, `inf` where unbounded."""
+        *where* holds, capped at *ceil*: `-inf` where *where* cannot hold,
+        `inf` where unbounded."""
         if floor >= ceil or where is False:
             return floor
         # the facts about every element, at the indices asked about by now
@@ -92,13 +88,17 @@ class _Queries:
             return floor if obj <= floor or not self.sys.solver.satisfiable(assuming) else obj
         return self.sys.solver.maximize(obj, assuming, floor, ceil)
 
-    def _runs(self, node: Expr, view: View) -> list | None:
+    def _runs(self, node: Expr, view: View) -> list[tuple[Num, Guard]] | None:
         """The evaluations of *node* that stand for its runs; `None` where
         nothing is said of it: never evaluated, or in a statement that was
         abandoned."""
         at = self.interpreter.site(node, view)
-        if at in self.interpreter.void or (isinstance(at, tuple) and at[0] in self.interpreter.void):
+        if at in self.interpreter.void:
             return None
+        if isinstance(at, tuple):
+            view_id, _ = at
+            if view_id in self.interpreter.void_views:
+                return None
         return self.interpreter.inst.of.get(at) or None
 
     def bounds(self, node: Expr, view: View) -> tuple[int | float, int | float, int | float] | None:
@@ -106,13 +106,15 @@ class _Queries:
         in any run; `None` where nothing is said of it."""
         insts = self._runs(node, view)
         if insts is None or all(r.msb is None for r, _ in insts):
-            # an integer followed exactly on every run, whose range format
-            # inference has
+            # nothing said, or an integer on every run (format inference has
+            # its range)
             return None
         at = self.interpreter.site(node, view)
         hit = self._cache.get(at)
-        if hit is not None and hit[0] == len(insts):
-            return hit[1]
+        if hit is not None:
+            count, out = hit
+            if count == len(insts):
+                return out
         known = self.interpreter.formats.get(at)
         top = math.inf if known is None or known.hi is None else known.hi
         low = math.inf if known is None or known.grid is None else -known.grid
@@ -120,7 +122,8 @@ class _Queries:
         prec: int | float = -math.inf
         mag: int | float = -math.inf
         nexp: int | float = -math.inf
-        for r, guard in [(self.sys.digits(r), guard) for r, guard in insts]:
+        for r, guard in insts:
+            r = self.sys.digits(r)
             d = self.sys.has_digits(r)
             if d is False:
                 continue
@@ -131,9 +134,9 @@ class _Queries:
                 continue
             nexp = self.maximum(-r.lsb, where, nexp, low)
             prec = self.maximum(r.msb - r.lsb + 1, where, prec, min(most, mag + nexp + 1))
-        out = (max(prec, 0), -nexp, mag)
-        self._cache[at] = (len(insts), out)
-        return out
+        found = (max(prec, 0), -nexp, mag)
+        self._cache[at] = (len(insts), found)
+        return found
 
     def always_finite(self, node: Expr, view: View) -> bool:
         """Is *node* finite in every run of it?"""
@@ -157,11 +160,11 @@ class DigitBoundAnalysis:
     view: View
     params: DigitBoundParams | None
     error: str | None
-    """Why there are no bounds: a rule missing where nothing could be said."""
+    """Why the analysis failed; `None` on success."""
     interpreter: Interpreter
     _answers: dict[int, _Queries]
     """The queries of each interpreter it answers from, by id: this one, and
-    those of calls analysed apart, all held by its root."""
+    those of calls analyzed apart, all held by its root."""
 
     def __init__(self, func: FuncDef, view: View, params: DigitBoundParams | None = None) -> None:
         self.func = func
@@ -172,8 +175,6 @@ class DigitBoundAnalysis:
         self.interpreter = Interpreter() if params is None else params.interpreter
         try:
             if params is not None:
-                # the callee once more in the caller's system, as each run of
-                # the call: what it computes is related to what its caller did
                 self.interpreter.resume(func, func.env, view, params.runs)
             else:
                 self.interpreter.run(func, func.env, self.interpreter.parameters(func, view), view)
@@ -186,7 +187,7 @@ class DigitBoundAnalysis:
 
     def _ran(self, view: View) -> Interpreter:
         """The interpreter that ran *view*: this one, or one a callee was
-        analysed apart in."""
+        analyzed apart in."""
         mine = self.interpreter.root.owner.get(id(view))
         return self.interpreter if mine is None else mine[0]
 
@@ -228,8 +229,8 @@ class _Called:
     res: DigitBoundAnalysis
     view: View
     params: DigitBoundParams | None
-    """What a specialised copy of the callee continues: `None` where some run
-    was analysed apart, as the copy then is."""
+    """What a specialized copy of the callee continues: `None` where some run
+    was analyzed apart, as the copy then is."""
 
     def __init__(self, res: DigitBoundAnalysis, view: View, call: Call, outer: View) -> None:
         self.res = res

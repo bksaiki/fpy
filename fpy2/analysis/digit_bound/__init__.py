@@ -1,5 +1,5 @@
-"""Digit-bound inference: how many binades separate a value from the position
-it is rounded at, which is the precision of the resulting fixed-point value.
+"""Digit-bound inference: relational bounds on the digits of values rounded
+at run-time positions.
 
 Bounded symbolic execution over a solver: :mod:`symbolic` is what format
 inference reads, :mod:`interpret` the interpreter (:mod:`syntax` what a

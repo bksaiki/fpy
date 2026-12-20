@@ -27,17 +27,10 @@ class Z3OptSolver(Z3Solver):
         super().__init__(timeout_ms, keep_trace)
         self._opt = {}
 
-    def maximize(
-        self, objective: Term, assuming: frozenset[int] = frozenset(),
-        floor: float = -math.inf, ceil: float = math.inf,
-    ) -> int | float:
-        if floor >= ceil:
-            return floor
-        keys = self._term_keys(objective, stated=False)
-        if self._inconsistent:
-            return floor
-        with self._query(keys):
-            return self._optimum(self._optimizer(keys), objective, self._assumed(keys, assuming), floor, ceil)
+    def _maximum(self, keys: set[int], objective: Term, literals: tuple[int, ...], floor: float, ceil: float,
+                 ) -> int | float:
+        """By one Optimize check."""
+        return self._optimum(self._optimizer(keys), objective, literals, floor, ceil)
 
     def _optimizer(self, keys: set[int]) -> z3.Optimize:
         root = self._root(keys)
@@ -57,7 +50,8 @@ class Z3OptSolver(Z3Solver):
         self, opt: z3.Optimize, objective: Term, literals: tuple[int, ...], floor: float, ceil: float,
     ) -> int | float:
         """As :meth:`_search` answers: *floor* where nothing is greater, *ceil*
-        once the maximum reaches it, or :data:`BIG` with no *ceil*."""
+        once the maximum reaches it (or :data:`BIG` where *ceil* is
+        infinite)."""
         top = int(ceil) if not math.isinf(ceil) else BIG
         opt.push()
         try:

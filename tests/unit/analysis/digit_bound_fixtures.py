@@ -1,6 +1,6 @@
 """
-Programs digit-bound inference has been unsound or faulty on, and rewrites of
-one kernel whose bound should survive each: fixtures for
+Regression programs for digit-bound inference, and rewrites of one kernel
+whose bound should survive each: fixtures for
 :func:`.digit_bound_oracle.check`.
 """
 
@@ -45,7 +45,7 @@ class Fixture(NamedTuple):
     """How many analyses in one process it takes."""
 
 
-# -- unsound or faulty in a prototype ------------------------------------
+# -- regressions ---------------------------------------------------------
 
 @fp.fpy(ctx=fp.REAL)
 def either_shift(xs, ys):

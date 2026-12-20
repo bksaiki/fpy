@@ -438,8 +438,8 @@ if not FULL:
     _OP_CONTEXTS = _OP_CONTEXTS[::2]
 
 _TO_INTEGER = {
-    'ceil': (ToInteger.UP, ops.ceil), 'floor': (ToInteger.UP, ops.floor), 'trunc': (ToInteger.DOWN, ops.trunc),
-    'roundint': (ToInteger.NEAREST, ops.roundint), 'nearbyint': (ToInteger.UP, ops.nearbyint),
+    'ceil': (ToInteger.CARRY, ops.ceil), 'floor': (ToInteger.CARRY, ops.floor), 'trunc': (ToInteger.NO_CARRY, ops.trunc),
+    'roundint': (ToInteger.NEAREST, ops.roundint), 'nearbyint': (ToInteger.CARRY, ops.nearbyint),
 }
 
 
