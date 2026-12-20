@@ -1,7 +1,7 @@
 """
 Programs digit-bound inference has been unsound or faulty on, and rewrites of
 one kernel whose bound should survive each: fixtures for
-:func:`.digit_bound_oracle.check_bounds`.
+:func:`.digit_bound_oracle.check`.
 """
 
 # FPy programs: an unused result is what a fixture is about
@@ -849,19 +849,6 @@ def index_loops(xs, ys):
 
 
 @fp.fpy(ctx=fp.REAL)
-def range2(xs, ys):
-    n = len(xs)
-    prods = [x * y for x, y in zip(xs, ys)]
-    es = [fp.logb(p) for p in prods]
-    e = max(es)
-    ts = fp.empty(n)
-    with fp.MPFixedContext(e - 10, fp.RM.RTZ):
-        for i in range(0, n):
-            ts[i] = fp.round(prods[i])
-    return sum(ts)
-
-
-@fp.fpy(ctx=fp.REAL)
 def reversed_read(xs, ys):
     n = len(xs)
     prods = [x * y for x, y in zip(xs, ys)]
@@ -1053,7 +1040,7 @@ def shifted(xs, ys):
 
 
 REWRITES = {f.name: f for f in (
-    base, index_loops, range2, reversed_read, running_max, running_max_index, max_of_halves,
+    base, index_loops, reversed_read, running_max, running_max_index, max_of_halves,
     explicit_max, inline_logb, sum_of_exps, strided, round_recomputed, while_round, helper_call,
     copy_list, two_pass_inplace, swapped_pair, shifted,
 )}

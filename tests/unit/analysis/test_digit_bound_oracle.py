@@ -1,7 +1,7 @@
 """
-Digit-bound inference against runs: the bounds it gives
-(:func:`.digit_bound_oracle.check_bounds`) over shapes, regressions, fixtures
-and generated programs; and the precision the analysis should reach.
+Digit-bound inference against runs (:func:`.digit_bound_oracle.check`) over
+shapes, regressions, fixtures and generated programs; and the precision the
+analysis should reach.
 """
 
 # FPy programs: an unused read is what some shapes test, and `all` takes a list
@@ -13,17 +13,26 @@ from pathlib import Path
 import pytest
 
 import fpy2 as fp
-from fpy2.analysis import FormatAnalysis, FormatInfer
-from fpy2.analysis.digit_bound import DigitBoundInfer, Z3Solver, solver_factory
+from fpy2.analysis import FormatAnalysis, FormatInfer, memo
+from fpy2.analysis.digit_bound import (
+    DigitBoundParams,
+    DigitBounds,
+    Z3Solver,
+    solver_factory,
+)
+from fpy2.analysis.digit_bound.interpret import Interpreter
+from fpy2.analysis.digit_bound.system import Unsupported
 from fpy2.analysis.format_infer import AbstractFormat
 from fpy2.analysis.format_infer.analysis import Special
-from fpy2.ast.fpyast import ReturnStmt, Round
+from fpy2.ast.fpyast import Round
+from fpy2.module import Module
 from fpy2.strategies import monomorphize
+from fpy2.transform import Specialize
 from fpy2.types import ListType, RealType
 
 from .digit_bound_fixtures import FIXTURES, REWRITES
-from .digit_bound_generators import mixed, pair_inputs, pairs
-from .digit_bound_oracle import L4, check_bounds, generate, load
+from .digit_bound_generators import generate, load, mixed, pair_inputs, pairs
+from .digit_bound_oracle import L4, Undecided, check
 
 # -- the shapes ----------------------------------------------------------
 
@@ -75,18 +84,6 @@ def _reversed_write(xs):
 
 
 @fp.fpy(ctx=fp.REAL)
-def _inner_write(xs):
-    out = fp.empty(4)
-    for i in range(4):
-        for j in range(4):
-            out[i] = xs[j]
-    rs = fp.empty(4)
-    for i in range(4):
-        rs[i] = out[i] + xs[i]
-    return rs
-
-
-@fp.fpy(ctx=fp.REAL)
 def _product(xs, ys):
     zs = [x * y for x in xs for y in ys]
     a = zs[1]
@@ -104,16 +101,6 @@ def _outer_max(xs):
         with fp.MPFixedContext(e - 12, fp.RM.RTZ):
             out[j] = fp.round(t)
     return out
-
-
-@fp.fpy(ctx=fp.REAL)
-def _fused(xs, ys):
-    prods = [x * y for x, y in zip(xs, ys)]
-    es = [fp.logb(p) for p in prods]
-    e = max(es)
-    with fp.MPFixedContext(e - 10, fp.RM.RTZ):
-        ts = [fp.round(p) for p in prods]
-    return sum(ts)
 
 
 @fp.fpy(ctx=fp.REAL)
@@ -542,13 +529,6 @@ def _sum_of_one_fixed(xs):
 
 
 @fp.fpy(ctx=fp.REAL)
-def _sum_of_one_float(xs):
-    with fp.MPFloatContext(2):
-        s = sum(xs)
-    return s
-
-
-@fp.fpy(ctx=fp.REAL)
 def _bounded_fixed(x):
     c = fp.digits(31, -4, 2)
     with fp.FixedContext(True, 0, 16):
@@ -565,15 +545,6 @@ def _symbolic_float(xs):
     return y
 
 
-_STOCHASTIC = fp.MPFloatContext(2, fp.RM.RTZ, 8)
-
-
-@fp.fpy(ctx=fp.REAL)
-def _stochastic(x):
-    c = fp.digits(31, -4, 2)
-    with _STOCHASTIC:
-        y = abs(c)
-    return y
 
 
 @fp.fpy(ctx=fp.REAL)
@@ -915,16 +886,6 @@ def _first(zs):
     return zs[0] * 2
 
 @fp.fpy(ctx=fp.REAL)
-def _covered_to_callee(xs):
-    out = fp.empty(4)
-    rs = fp.empty(4)
-    for i in range(4):
-        out[i] = xs[i] * 1024
-        r = _first(out)
-        rs[i] = r + xs[i]
-    return rs
-
-@fp.fpy(ctx=fp.REAL)
 def _covered_to_callee_rounded(xs):
     out = fp.empty(4)
     rs = fp.empty(4)
@@ -1124,22 +1085,6 @@ def _declared_overflow(x, y):
 
 
 # -- a covering write under an inner loop ---------------------------------
-
-
-@fp.fpy(ctx=fp.REAL)
-def _inner_cover(xs, ys):
-    out = [x * 0 for x in xs]
-    for i in range(len(out)):
-        acc = fp.digits(1, -140, 2)
-        for j in range(len(ys)):
-            p = acc
-            out[i] = ys[j] * 2
-            t = out[i]
-            e = fp.logb(t)
-            with fp.MPFixedContext(e - 10, fp.RM.RTZ):
-                r = fp.round(p)
-            acc = t
-    return out
 
 
 # -- a call site's seed on the callee's result ----------------------------
@@ -1847,10 +1792,8 @@ SHAPES = {
     'paired-sums': (_paired_sums, _fp32s(2)),
     'carried': (_carried, [L4]),
     'reversed-write': (_reversed_write, [L4]),
-    'inner-write': (_inner_write, [L4]),
     'product': (_product, [ListType(RealType(fp.FP32), 2), ListType(RealType(fp.FP16), 2)]),
     'outer-max': (_outer_max, [L4]),
-    'fused': (_fused, [L4, L4]),
     'affine': (_affine, [L4]),
     'covering': (_covering, [L4]),
     'nested-inner-index': (_nested_inner_index, [L4]),
@@ -1885,10 +1828,8 @@ SHAPES = {
     'sum-fixed-raz': (_sum_fixed_raz, [L4]),
     'sum-float-raz': (_sum_float_raz, _fp32s(8)),
     'sum-of-one-fixed': (_sum_of_one_fixed, _fp32s(1)),
-    'sum-of-one-float': (_sum_of_one_float, _fp32s(1)),
     'bounded-fixed': (_bounded_fixed, _F32),
     'symbolic-float': (_symbolic_float, _fp32s(2)),
-    'stochastic': (_stochastic, _F32),
     'underflow-mul': (_underflow_mul, _F32),
     'underflow-round': (_underflow_round, _F32),
     'underflow-exp2': (_underflow_exp2, _F32),
@@ -1916,7 +1857,6 @@ SHAPES = {
     'zip-literal-in-loop': (_zip_literal_in_loop, [L4]),
     'phi-literal-in-loop': (_phi_literal_in_loop, [L4]),
     'zip-filled-in-loop': (_zip_filled_in_loop, [L4]),
-    'covered-to-callee': (_covered_to_callee, [L4]),
     'covered-to-callee-rounded': (_covered_to_callee_rounded, [L4]),
     'nested-carry': (_nested_carry, [L4, L4]),
     'nested-const': (_nested_const, [L4, L4]),
@@ -1934,7 +1874,6 @@ SHAPES = {
     'declared-float': (_declared_float, [L4]),
     'declared-fixed': (_declared_fixed, [*_F32, *_F32]),
     'declared-overflow': (_declared_overflow, [RealType(fp.FP16), RealType(fp.FP16)]),
-    'inner-cover': (_inner_cover, [L4, L4]),
     'call-format-bound': (_call_format_bound, [*_F32, *_F32]),
     'row-alias': (_row_alias, [_L2x4]),
     'row-iterated': (_row_iterated, [_L2x4]),
@@ -1987,27 +1926,18 @@ SHAPES = {
     'guard-on-its-path': (_guard_on_its_path, [RealType(fp.FP64)]),
     'evens': (_evens, _fp32s(8)),
     'evens-counted': (_evens_counted, _fp32s(8)),
+    'finite-on-one-arm': (_finite_on_one_arm, _F32 * 3),
 }
 
-FORMATS = {
-    # the precision a run reaches at the shape's one rounding
-    'return-in-loop': 101,      # [2**100, 2**-10, ...]
-    'returns-merged': 21,       # [2**-149, 1 + 2**-20, 1, 1]
+RUNS = {
+    # a shape, and a run the adversarial inputs miss
+    'return-in-loop': [[2.0 ** 100, 2.0 ** -10, 2.0 ** -10, 2.0 ** -10]],   # 101 digits at the rounding
+    'returns-merged': [[2.0 ** -149, 1 + 2.0 ** -20, 1, 1]],                # 21 digits
+    'finite-on-one-arm': [[2.0 ** -149, 2.0 ** 100, -1]],                  # the fact holds only on its arm
 }
 
 
-@pytest.mark.parametrize('name', list(FORMATS))
-def test_a_rounding_bound_holds(name: str) -> None:
-    fn, arg_types = SHAPES[name]
-    seen = FORMATS[name]
-    ast = monomorphize(fn, args=arg_types).ast
-    info = FormatInfer.analyze(ast)
-    db = DigitBoundInfer.analyze(ast, info)
-    (bounds,) = [db.bounds(e) for e in info.by_expr if isinstance(e, Round)]
-    assert bounds is None or bounds.prec >= seen
-
-
-SEEDS = int(os.environ.get('DIGIT_BOUND_SEEDS', '32'))
+SEEDS = int(os.environ.get('DIGIT_BOUND_SEEDS', '16'))
 """How many generated programs of each kind the suite runs; more with
 `DIGIT_BOUND_SEEDS`."""
 
@@ -2015,38 +1945,112 @@ SEEDS = int(os.environ.get('DIGIT_BOUND_SEEDS', '32'))
 # -- the bounds against runs ---------------------------------------------
 
 @pytest.mark.parametrize('shape', list(SHAPES))
-def test_a_shape_stays_within_its_bounds(shape: str) -> None:
+def test_a_shape_agrees_with_its_runs(shape: str) -> None:
     fn, arg_types = SHAPES[shape]
-    assert check_bounds(fn, arg_types) == []
+    assert check(fn, arg_types) == []
+
+
+@pytest.mark.parametrize('name', list(RUNS))
+def test_a_pinned_run_agrees(name: str) -> None:
+    fn, arg_types = SHAPES[name]
+    assert check(fn, arg_types, RUNS[name]) == []
 
 
 @pytest.mark.parametrize('name', list(FIXTURES))
-def test_a_fixture_stays_within_its_bounds(name: str) -> None:
+def test_a_fixture_agrees_with_its_runs(name: str) -> None:
     fx = FIXTURES[name]
-    assert check_bounds(fx.fn, fx.arg_types, fx.runs, analyses=fx.analyses) == []
-
-
-def test_a_fact_holds_only_where_its_value_runs() -> None:
-    assert check_bounds(_finite_on_one_arm, _F32 * 3, [[2.0 ** -149, 2.0 ** 100, -1]]) == []
+    assert check(fx.fn, fx.arg_types, fx.runs, analyses=fx.analyses) == []
 
 
 @pytest.mark.parametrize('seed', range(SEEDS))
-def test_a_generated_program_stays_within_its_bounds(seed: int, tmp_path: Path) -> None:
+def test_a_generated_program_agrees_with_its_runs(seed: int, tmp_path: Path) -> None:
     fn = load(generate(seed), tmp_path / f'gen{seed}.py')
-    assert check_bounds(fn, [L4, L4]) == []
+    assert check(fn, [L4, L4]) == []
 
 
 @pytest.mark.parametrize('seed', range(SEEDS))
-def test_a_mixed_program_stays_within_its_bounds(seed: int, tmp_path: Path) -> None:
+def test_a_mixed_program_agrees_with_its_runs(seed: int, tmp_path: Path) -> None:
     fn = load(mixed(seed), tmp_path / f'mixed{seed}.py')
-    assert check_bounds(fn, [L4, L4, ListType(L4, 2)]) == []
+    assert check(fn, [L4, L4, ListType(L4, 2)]) == []
 
 
 @pytest.mark.parametrize('seed', range(SEEDS))
-def test_a_pairs_program_stays_within_its_bounds(seed: int, tmp_path: Path) -> None:
+def test_a_pairs_program_agrees_with_its_runs(seed: int, tmp_path: Path) -> None:
     fn = load(pairs(seed), tmp_path / f'pairs{seed}.py')
     r = RealType(fp.FP32)
-    assert check_bounds(fn, [L4, ListType(r, None), r, r], pair_inputs(seed)) == []
+    assert check(fn, [L4, ListType(r, None), r, r], pair_inputs(seed)) == []
+
+
+# -- paths the defaults leave unreached -----------------------------------
+
+_FOR_LOOPS = ('carried', 'gather-counter', 'iterate-written', 'running-max', 'return-in-loop', 'nested-carry')
+
+_LOOP_RULE = [
+    *(pytest.param(shape, 2, Interpreter.BUDGET, id=f'{shape}-past-the-unroll') for shape in (*_FOR_LOOPS, 'while-carried')),
+    *(pytest.param(shape, Interpreter.UNROLL, 0, id=f'{shape}-past-the-budget') for shape in _FOR_LOOPS),
+]
+
+
+@pytest.mark.parametrize('shape, unroll, budget', _LOOP_RULE)
+def test_the_loop_rule_agrees_with_its_runs(shape: str, unroll: int, budget: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loops taken by the loop rule from the start, or after one iteration
+    unrolled."""
+    monkeypatch.setattr(Interpreter, 'UNROLL', unroll)
+    monkeypatch.setattr(Interpreter, 'BUDGET', budget)
+    fn, arg_types = SHAPES[shape]
+    assert check(fn, arg_types) == []
+
+
+_CALLS = ('callee-in-loop', 'callee-writes', 'covered-to-callee-rounded', 'returned-pairs-merged', 'guard-on-its-path')
+
+
+@pytest.mark.parametrize('shape', _CALLS)
+def test_a_call_analysed_apart_agrees_with_its_runs(shape: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Interpreter, 'WORK', -1)
+    fn, arg_types = SHAPES[shape]
+    assert check(fn, arg_types) == []
+
+
+@pytest.mark.parametrize('shape', _CALLS)
+def test_a_specialised_callee_agrees_with_its_runs(shape: str) -> None:
+    """A copy of the callee Specialize makes, analyzed continuing its caller's
+    system."""
+    fn, arg_types = SHAPES[shape]
+    mod = Module()
+    mod.add(fn, ctx=fp.REAL, arg_types=arg_types)
+    params: dict[str, DigitBoundParams] = {}
+    out = Specialize.apply(mod, size_key=True, bound_params=params)
+    callees: dict[str, DigitBounds] = {}
+    for f in out.functions():
+        if f.name in params:
+            db = FormatInfer.analyze(f.ast, use_digit_bounds=True, digit_bound_params=params[f.name]).digit_bound
+            assert db is not None
+            callees[f.name] = db
+    assert callees
+    (entry,) = out.public()
+    assert check(entry, arg_types, callees=callees) == []
+
+
+@pytest.mark.parametrize('shape', ('carried', 'callee-in-loop', 'abs-arm', 'universal-across-iterations'))
+def test_an_undecided_solver_only_loosens(shape: str) -> None:
+    fn, arg_types = SHAPES[shape]
+    with solver_factory(Undecided):
+        assert check(fn, arg_types) == []
+
+
+def test_a_failed_analysis_leaves_the_formats(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: object) -> None:
+        raise Unsupported('no rule')
+
+    fn, arg_types = SHAPES['abs-arm']
+    ast = monomorphize(fn, args=arg_types).ast
+    with memo.disabled():
+        plain = FormatInfer.analyze(ast)
+        monkeypatch.setattr(Interpreter, 'run', fail)
+        info = FormatInfer.analyze(ast, use_digit_bounds=True)
+    assert info.digit_bound is not None and info.digit_bound.error == 'no rule'
+    assert all(info.digit_bound.bounds(e) is None for e in info.by_expr)
+    assert info.by_expr == plain.by_expr
 
 
 # -- precision targets ---------------------------------------------------
@@ -2069,7 +2073,6 @@ def test_a_rewrite_keeps_the_bound(name: str) -> None:
 TARGETS = [
     # shape, expression, bound: what a straight-line equivalent reaches
     ('selections', 'max(a, b)', 'prec', 11),            # `a + b` in its place
-    ('selections', 'min(a, b)', 'prec', 11),
     ('int-max', 'fp.round(y)', 'prec', 4),              # `d = i + 3 - i` in its place
     ('running-max', 'fp.round(x)', 'prec', 9),          # `max([logb(x) for x in xs])` in its place
     ('running-min', 'fp.round(m)', 'prec', 10),         # `min([logb(x) for x in xs])` in its place

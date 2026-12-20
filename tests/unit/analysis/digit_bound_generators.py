@@ -1,7 +1,8 @@
 """
-Generators of programs for :func:`.digit_bound_oracle.check_bounds`, each the
-source of a module defining `f`:
+Generators of programs for :func:`.digit_bound_oracle.check`, each the source
+of a module defining `f` (:func:`load` loads one):
 
+- :func:`generate`: a few blocks drawn from the shapes the analysis covers;
 - :func:`mixed`: an effect inside every control construct -- lists changed
   through aliases, in branches, in operands evaluated on some runs only, in
   loops, in helpers that return early, in statements with no rule -- then a
@@ -10,8 +11,13 @@ source of a module defining `f`:
   loop leaves that are first read elsewhere, run on :func:`pair_inputs`.
 """
 
+import importlib.util
 import random
+import sys
 from collections.abc import Callable
+from pathlib import Path
+
+import fpy2 as fp
 
 from .digit_bound_oracle import Arg
 
@@ -366,3 +372,190 @@ def pair_inputs(seed: int, runs: int = 14) -> list[list[Arg]]:
     with_inf = grid + [float('inf'), float('-inf')] * 3
     return [[[rng.choice(with_inf) for _ in range(4)], [rng.choice(grid) for _ in range(rng.randrange(0, 4))],
              rng.choice(grid), rng.choice(grid)] for _ in range(runs)]
+
+
+_ELT = ('{}', '{} * 2', '{} * 1024', '2 ** (-fp.logb({}))')
+"""What an element becomes."""
+
+_CTXS = ('fp.REAL', 'fp.REAL', 'fp.FP32', 'fp.FP16', 'fp.MPFixedContext(-40, fp.RM.RNE)')
+"""What `f` is declared under."""
+
+_HEADER = '''\
+import fpy2 as fp
+
+
+@fp.fpy(ctx=fp.REAL)
+def _g(zs, y):
+    e0 = fp.logb(zs[0])
+    with fp.MPFixedContext(e0 - 10, fp.RM.RTZ):
+        r = fp.round(y * 2)
+    return r
+
+
+@fp.fpy(ctx={ctx})
+def f(xs, ys):
+'''
+
+KINDS = (
+    'map', 'zip', 'product-read', 'cover', 'reverse', 'inner-cover-past', 'outer-repeat',
+    'carried', 'rounded-cover', 'inner-rounding', 'aggregate', 'part-max', 'gather',
+    'scalar-add', 'call', 'while-carried', 'while-written', 'while-rounding', 'with-map',
+    'with-sum', 'nested', 'nested-store', 'inner-cover-read', 'row-alias', 'row-iterated',
+    'row-shared', 'partial-in-loop', 'diagonal-outer', 'diagonal-part', 'carried-sum',
+)
+"""The blocks :func:`generate` draws from."""
+
+def generate(seed: int) -> str:
+    """The source of a module defining `f(xs, ys)`, two lists of four, under a
+    drawn context: a few blocks drawn from :data:`KINDS`."""
+    rng = random.Random(seed)
+    ctx = rng.choice(_CTXS)
+    lists, scalars, lines = ['xs', 'ys'], [], []
+
+    def name(base: str) -> str:
+        return f'{base}{len(lines)}'
+
+    def elt(x: str) -> str:
+        return rng.choice(_ELT).format(x)
+
+    def emit(*block: str) -> None:
+        lines.extend('    ' + ln for b in block for ln in b.split('\n'))
+
+    for _ in range(rng.randint(2, 4)):
+        a, b = rng.choice(lists), rng.choice(lists)
+        k = rng.choice((4, 10, 24))
+        out = name('l')
+        match rng.choice(KINDS):
+            case 'map':
+                emit(f'{out} = [{elt("x")} for x in {a}]')
+            case 'zip':
+                emit(f'{out} = [x * y for x, y in zip({a}, {b})]')
+            case 'product-read':
+                out, zs = name('s'), name('zs')
+                emit(f'{zs} = [x * y for x in {a} for y in {b}]', f'{out} = {zs}[{rng.randrange(16)}]')
+            case 'cover':
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):',
+                     f'    {out}[i] = {a}[i] {rng.choice("+-*")} {b}[i]')
+            case 'reverse':
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):', '    with fp.INTEGER:',
+                     '        k = 3 - i', f'    {out}[k] = {elt(f"{a}[i]")}')
+            case 'inner-cover-past':
+                # read past the inner loop that wrote it
+                t = name('t')
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):', '    for j in range(4):',
+                     f'        {out}[i] = {a}[j] * {b}[i]', f'    {t} = {out}[i]', f'    e = fp.logb({t})',
+                     f'    with fp.MPFixedContext(e - {k}, fp.RM.RTZ):', f'        w = fp.round({a}[i])')
+            case 'outer-repeat':
+                emit(f'{out} = fp.empty(4)', 'for r in range(4):', '    for i in range(4):',
+                     f'        {out}[i] = {a}[i] * {b}[r]')
+            case 'carried':
+                acc = name('acc')
+                emit(f'{acc} = {a}[0]', f'{out} = fp.empty(4)', 'for i in range(4):',
+                     f'    prev = {acc}', f'    y = {elt(f"{a}[i]")}', '    e = fp.logb(y)',
+                     f'    with fp.MPFixedContext(e - {k}, fp.RM.RTZ):',
+                     f'        {out}[i] = fp.round(prev)', f'    {acc} = y')
+                scalars.append(acc)
+            case 'rounded-cover':
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):', f'    e = fp.logb({a}[i])',
+                     f'    with fp.MPFixedContext(e - {k}, fp.RM.RTZ):',
+                     f'        {out}[i] = fp.round({b}[i])')
+            case 'inner-rounding':
+                emit(f'{out} = fp.empty(4)', 'for j in range(4):', f'    e = fp.logb({a}[j])',
+                     f'    w = {a}[j]', '    for i in range(4):',
+                     f'        with fp.MPFixedContext(e - {k}, fp.RM.RTZ):',
+                     f'            w = fp.round({b}[i])', f'    {out}[j] = w')
+            case 'aggregate':
+                out = name('s')
+                agg = rng.choice(('max', 'min', 'sum'))
+                emit(f'{out} = {agg}({a})', f'{name("e")} = max([fp.logb(x) for x in {a}])')
+            case 'part-max':
+                out = name('s')
+                emit(f'{out} = max([{a}[t] for t in range(1, 3)])')
+            case 'gather':
+                out, g = name('s'), name('g')
+                emit(f'{g} = fp.empty(3)', 'k = 0', 'for t in range(1, 4):',
+                     f'    {g}[k] = {elt(f"{a}[t]")}', '    with fp.INTEGER:', '        k = k + 1',
+                     f'{out} = max({g})')
+            case 'scalar-add' if scalars:
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):',
+                     f'    {out}[i] = {a}[i] + {rng.choice(scalars)}')
+            case 'while-carried':
+                out = name('s')
+                emit(f'{out} = {a}[0]', 'k = 0', 'while k < 3:', f'    {out} = {elt(out)}',
+                     '    with fp.INTEGER:', '        k = k + 1')
+            case 'while-written':
+                emit(f'{out} = [x for x in {a}]', 'k = 0', 'while k < 4:',
+                     f'    {out}[k] = {elt(f"{b}[k]")}', '    with fp.INTEGER:', '        k = k + 1')
+            case 'while-rounding':
+                out, t = name('s'), name('t')
+                emit(f'{t} = {a}[0]', f'{out} = {a}[0]', 'k = 0', 'while k < 4:', f'    e = fp.logb({b}[k])',
+                     f'    with fp.MPFixedContext(e - {k}, fp.RM.RTZ):', f'        {out} = fp.round({t})',
+                     f'    {t} = {b}[k]', '    with fp.INTEGER:', '        k = k + 1')
+            case 'with-map':
+                inner = rng.choice(('fp.FP32', 'fp.FP16', f'fp.MPFixedContext(-{k}, fp.RM.RTZ)'))
+                emit(f'with {inner}:', f'    {out} = [{elt("x")} for x in {a}]')
+            case 'with-sum':
+                out = name('s')
+                emit(f'with {rng.choice(("fp.FP32", "fp.FP16"))}:', f'    {out} = sum({a})')
+            case 'nested':
+                # rows built fresh, read through the outer list and a row
+                xss, row = name('xss'), name('row')
+                emit(f'{xss} = [[{elt("x")} for x in {a}], [{elt("y")} for y in {b}]]',
+                     f'{row} = {xss}[{rng.randrange(2)}]',
+                     f'{out} = [{row}[i] + {xss}[1][i] for i in range(4)]')
+            case 'nested-store':
+                xss = name('xss')
+                emit(f'{xss} = [[x for x in {a}], [y for y in {b}]]', 'for i in range(4):',
+                     f'    {xss}[0][i] = {elt(f"{b}[i]")}', f'{out} = [x for x in {xss}[0]]')
+            case 'inner-cover-read':
+                acc, t = name('acc'), name('t')
+                emit(f'{out} = [x * 0 for x in {a}]', 'for i in range(4):', f'    {acc} = fp.digits(1, -140, 2)',
+                     '    for j in range(4):', f'        p = {acc}', f'        {out}[i] = {elt(f"{b}[j]")}',
+                     f'        {t} = {out}[i]', f'        e = fp.logb({t})',
+                     f'        with fp.MPFixedContext(e - {k}, fp.RM.RTZ):', '            r = fp.round(p)',
+                     f'        {acc} = {t}')
+            case 'row-alias':
+                xss, row = name('xss'), name('row')
+                emit(f'{xss} = [[x for x in {a}], [y for y in {b}]]', f'{row} = {xss}[0]',
+                     f'{row}[{rng.randrange(4)}] = {elt(f"{b}[0]")}', f'{out} = [x for x in {xss}[0]]')
+            case 'row-iterated':
+                xss, row = name('xss'), name('row')
+                emit(f'{xss} = [[x for x in {a}], [y for y in {b}]]', f'for {row} in {xss}:',
+                     f'    {row}[1] = {elt(f"{row}[0]")}', f'{out} = [x for x in {xss}[0]]')
+            case 'row-shared':
+                c, xss = name('c'), name('xss')
+                emit(f'{c} = [x for x in {a}]', f'{xss} = [{c}, {c}]',
+                     f'{c}[1] = {elt(f"{b}[0]")}', f'{out} = [x for x in {xss}[1]]')
+            case 'partial-in-loop':
+                v = name('v')
+                emit(f'{out} = [{elt("x")} for x in {a}]', 'for t in range(4):',
+                     f'    {v} = {out}[{rng.randrange(1, 4)}]', f'    {out}[0] = {elt(f"{b}[t]")}')
+            case 'diagonal-outer':
+                emit(f'{out} = [x for x in {a}]', 'for r in range(2):', '    for i in range(4):',
+                     f'        {out}[i] = {elt(f"{out}[i]")}')
+            case 'diagonal-part':
+                emit(f'{out} = [x for x in {a}]', f'for i in range({rng.randrange(1, 4)}):',
+                     f'    {out}[i] = {elt(f"{out}[i]")}')
+            case 'carried-sum':
+                c, t = name('c'), name('t')
+                emit(f'{c} = [x for x in {a}]', f'{t} = {a}[0]', 'for r in range(3):',
+                     f'    {t} = sum({c})', f'    {c} = [{elt("x")} for x in {c}]', f'{out} = {c}')
+            case _:
+                emit(f'{out} = fp.empty(4)', 'for i in range(4):',
+                     f'    {out}[i] = _g({a}, {a}[i]) + {a}[i]')
+        (scalars if out.startswith('s') else lists).append(out)
+    emit(f'return {lists[-1]}')
+    return _HEADER.format(ctx=ctx) + '\n'.join(lines) + '\n'
+
+
+def load(source: str, path: Path) -> fp.Function:
+    """`f` of the module *source*, written to *path*: the decorator reads a
+    function's source from its file."""
+    path.write_text(source)
+    name = f'_digit_bound_gen_{abs(hash(path))}'
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module.f

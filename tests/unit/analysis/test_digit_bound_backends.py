@@ -17,6 +17,8 @@ from fpy2.analysis.digit_bound import (
 from fpy2.analysis.digit_bound.solver import Fact, Formula, Term, TermManager
 from fpy2.analysis.digit_bound.system import System
 
+from .digit_bound_oracle import Undecided
+
 
 def _assume(s: Z3Solver, *formulas: Formula, guard: tuple[int, ...] = ()) -> None:
     for f in formulas:
@@ -501,3 +503,16 @@ class TestSearch:
         tm = TermManager()
         facts, obj = build(tm, tm.var('x'))
         assert self._solver(*facts).maximize([obj]) == [want]
+
+
+class TestUndecided:
+    """A backend that cannot decide refutes nothing."""
+
+    def test_every_answer_is_the_loosest(self):
+        tm, s = TermManager(), Undecided()
+        x = tm.var('x')
+        # a disjunction, which propagation does not read
+        _assume(s, tm.or_(tm.le(x, 3), tm.le(x, 2)))
+        assert s.reaches(x, 4)
+        assert s.find(x, 4) == math.inf
+        assert s.stats.degraded == 2

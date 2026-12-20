@@ -497,29 +497,84 @@ gets 12: the gather loop's counter is not related to the index), and
 itself rounded at a run-time grid, so the statement is abandoned (the old
 analysis took the index as exact).
 
-### Phase 8 - Rewrite the support code for the new analysis
+### Phase 8 - Clean up as a fresh implementation
 
-With the old implementation gone, scan the final analysis and everything
-built around the old one, and rewrite what the simpler model makes
-unnecessary or awkward.  Candidates, each kept only if it still earns its
-place:
+Review the analysis and its tests as if written fresh: no answer changes
+(every bound and every compiled design the same as after Phase 7).  Four
+commits.  Each unit test is kept only if it can catch a bug, tests
+something no other test does, and exercises a feature of the analysis.
 
-- the solver interface: `Constraint`/`Rel.LE_MAX` beside `Fact`, the old
-  store's guard literals beside formulas, interval propagation (`_Bounds`),
-  `establish` and held literals, components;
-- the format-inference side: the `FixedView`/`FormatView` protocols (which
-  readings the new analysis takes), `DigitBoundParams`, `Terms`, and what is
-  left of the round loop;
-- the consumers' reads (`Specialize`'s keys and binding, Triton's
-  `_within`), and the tests' helpers (`digit_bound_oracle.check`, which reads
-  the store).
+#### 8a - Tests
 
-Separate because it changes no answer: every bound and every compiled design
-the same as after Phase 7.  It starts after the prototype's author has
-reviewed the open items against Phase 7's implementation, so it rewrites
-against settled answers.
+No source changes.  First the regression net for what no test reaches: the
+loop rule forced (`UNROLL`, `BUDGET` lowered) with a precision target;
+calls analysed apart (`WORK = 0`); a specialised callee's soundness
+(`resume`); a solver that cannot decide; an analysis that fails outright;
+and rule precision (with constant operands, one result shape).  Then cut
+what duplicates or tests nothing of the analysis: `fma` (it is
+`plus(mul(a, b), c)`), duplicate shapes, the `interpreter_agrees` tests,
+the digit-bound flag where results do not depend on it; one harness checks
+both bounds and models, so each program is analysed once; pinned runs
+become `FIXTURES`; `digit_bound_oracle.py` loses the binder tracking that
+served `check`.  The backends tests of `maximize` wait for 8b, which
+replaces it.
 
-`python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`
+**Done.**  `digit_bound_oracle.check` runs each program once and checks both
+bounds and models (`test_digit_bound_model.py` deleted); a probe claiming a
+wrong exponent on straight-line code fails it.  `generate` and `load` moved to
+`digit_bound_generators.py`; 16 seeds by default.  New: the loop rule past
+`UNROLL` (7 loops) and past `BUDGET` after one iteration (6 `for` loops; a
+`while` never checks the budget), calls apart (`WORK = -1`), Specialize's
+copies checked against their own analyses (`check(callees=)`), an undecided
+backend (solver and end to end), and a failed analysis leaving the formats.
+Each new test was probed to reach its path.  Cut: shapes `inner-write`,
+`covered-to-callee`, `inner-cover` (subsets of others), `fused` (= rewrite
+`base`), `stochastic` (= fixture `at-random`), `sum-of-one-float`; rewrite
+`range2`; target `selections:min`; rules `fma`, three of six comparisons,
+two of four contexts for an operation then its rounding (all with
+`DIGIT_BOUND_RULES=full`); in `test_format_infer.py` the six interpreter-only
+counterweights, the baseline beside `BoundsThroughAMax`, two of three
+desugared frames, the inline C++ variants, the gathered aligned sum, one
+rescale and one overflow-lowering parameter, and the digit-bound flag where
+results do not depend on it (`NegationOfZero`, `AValueThatCanOnlyBeZero`,
+`_RUNS`).  Kept against the review: the literal-in-loop and list-merge
+variants (different interpreter paths), the rounding shapes (the
+interpreter's `rounds` shortcut, which the rules tests do not reach), the
+pinned runs in `test_format_infer.py` (they check format inference's meet).
+Not added: a precision target through the loop rule (running-max falls back
+to format inference's 24 digits, a limitation, not a feature), and rule
+precision with constant operands (trivial for folded rules, false for the
+approximate ones; `carries` and the targets pin rule precision end to end).
+`tests/unit/analysis`: 1691 passed.
+
+#### 8b - The solver interface
+
+The analysis asks `assume`, `reaches` and `find`; the maximum search it
+runs is `symbolic._Queries.maximum`, while `Solver.maximize` (`_bisect`,
+`above=`, `confirmed`) is unused.  One search, `Solver.maximize(objective,
+assuming, floor, ceil)`, and `Solver.satisfiable(assuming)` in place of the
+witness variable.  Delete `Constraint`/`Rel.LE_MAX`, `establish` and held
+literals, and `Fact.guard`.  `evaluation/sensitivity`'s z3-opt backend
+overrides the new `maximize`; cvc5 encodes formulas (it encoded only
+`Constraint`, so could not run the new analysis); `compile_times.py` drops
+`confirmed`.
+
+#### 8c - The rules
+
+`arith.py`, `rounding.py`: a `terms` attribute for the ~115
+`self.sys.terms.` chains; one `CompareOp` switch; `interpret._kept` and
+`rounding.plain_specials` merged; `num_of` and `Lists.as_num` merged.
+
+#### 8d - Structure
+
+Split `Lists` (index terms and the heap; values and `merge`; facts about
+every element and `saturate`; the reductions beside the rules); the
+syntactic helpers out of `interpret.py`, reusing `live_vars`; `symbolic.py`
+(`DigitBoundParams.store` -> `interpreter`, `_Lazy` -> `cached_property`);
+no local aliases; "store" out of docstrings.
+
+`python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`,
+and after 8b and 8d the same C++ on the 58 designs.
 
 ### After the last phase
 

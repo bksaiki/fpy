@@ -180,3 +180,4 @@ tests/unit/backend/cpp/test_unbox_runtime.py
 # Miscellaneous
 output/
 *.pdf
+tests/unit/analysis/digit_bound_oracle.py

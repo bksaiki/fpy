@@ -297,6 +297,11 @@ class Case(NamedTuple):
     boolean: bool = False
 
 
+_COMPARES = (CompareOp.GE, CompareOp.LE, CompareOp.EQ)
+"""A sample of the comparisons: at least or below, strict or not, and against
+zero."""
+
+
 def _rem(kind: Remainder) -> Rule:
     return lambda k, x, y: k.arith.rem(x, y, kind)
 
@@ -318,14 +323,11 @@ EXACT: dict[str, Case] = {
     'max': Case(lambda k, x, y: k.arith.extremum([x, y], True), lambda x, y: _extremum(x, y, True), 2),
     'min': Case(lambda k, x, y: k.arith.extremum([x, y], False), lambda x, y: _extremum(x, y, False), 2),
     **{f'compare-{op.name}': Case(lambda k, x, y, op=op: k.arith.compare(op, x, y), _compares(op), 2, boolean=True)
-       for op in CompareOp},
+       for op in (CompareOp if FULL else _COMPARES)},
     'isfinite': Case(lambda k, x: k.arith.is_finite(x), lambda x: ops.isfinite(x, ctx=WIDE), 1, boolean=True),
     'isnan': Case(lambda k, x: k.arith.is_nan(x), lambda x: ops.isnan(x, ctx=WIDE), 1, boolean=True),
     'isinf': Case(lambda k, x: k.arith.is_inf(x), lambda x: ops.isinf(x, ctx=WIDE), 1, boolean=True),
     'signbit': Case(lambda k, x: k.arith.sign_bit(x), lambda x: ops.signbit(x, ctx=WIDE), 1, boolean=True),
-    'fma': Case(lambda k, x, y, z: k.arith.fma(x, y, z), lambda x, y, z: ops.fma(x, y, z, ctx=WIDE), 3,
-                [_f(q) for q in (1, -3, Fraction(5, 4), 6)] + (SPECIAL if FULL else SPECIAL[1:]),
-                (Entry.UNKNOWN, Entry.CONSTANT)),
 }
 
 
@@ -432,6 +434,8 @@ _OP_CONTEXTS = [
     MPBFixedContext(-1, RealFloat.from_int(5), RoundingMode.RTP, OverflowMode.SATURATE, enable_nan=True, enable_inf=True),
     MPFloatContext(3, RoundingMode.RTN),
 ]
+if not FULL:
+    _OP_CONTEXTS = _OP_CONTEXTS[::2]
 
 _TO_INTEGER = {
     'ceil': (ToInteger.UP, ops.ceil), 'floor': (ToInteger.UP, ops.floor), 'trunc': (ToInteger.DOWN, ops.trunc),
