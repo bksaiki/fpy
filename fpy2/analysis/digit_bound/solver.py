@@ -80,7 +80,8 @@ class Term:
     const: int
 
     @staticmethod
-    def _build(coeffs: 'dict[Atom, int]', const: int) -> 'Term':
+    def from_coeffs(coeffs: 'dict[Atom, int]', const: int) -> 'Term':
+        """`sum(c * x) + const`, in the canonical order."""
         items = sorted(
             ((v, c) for v, c in coeffs.items() if c != 0),
             key=lambda kv: kv[0].index,
@@ -95,7 +96,7 @@ class Term:
         coeffs = dict(self.coeffs)
         for v, c in other.coeffs:
             coeffs[v] = coeffs.get(v, 0) + c
-        return Term._build(coeffs, self.const + other.const)
+        return Term.from_coeffs(coeffs, self.const + other.const)
 
     __radd__ = __add__
 
@@ -111,7 +112,7 @@ class Term:
     def __mul__(self, k: int) -> 'Term':
         if not isinstance(k, int):
             return NotImplemented
-        return Term._build({v: c * k for v, c in self.coeffs}, self.const * k)
+        return Term.from_coeffs({v: c * k for v, c in self.coeffs}, self.const * k)
 
     __rmul__ = __mul__
 

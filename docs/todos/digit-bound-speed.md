@@ -173,6 +173,13 @@ Then z3's work and the paired timing on the five designs, against Phase 1.
 
 ### Phase 3 - Candidate indices by coefficients
 
+**Done**, without the cache of built index terms: since a `Term` is
+canonical, each index term is one `Term.from_coeffs` (formerly the private
+`_build`) call, 0.16 s against 0.10 s with the cache -- 0.2% of compile, not
+worth the state.  Beside `main`'s `candidates` in one process, the same
+candidates in the same order on all 176 calls, 0.43 -> 0.13 s.  Generated
+code identical on all 58 designs, with the same formula counts.
+
 `fpy2/analysis/digit_bound/elements.py`: `candidates` as above; the cache of
 built index terms on `Elements`.
 

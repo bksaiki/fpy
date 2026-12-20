@@ -105,19 +105,21 @@ class Elements:
         for other, u in self.lists.reads[fn, ref]:
             if u not in self.lists.universe:
                 continue
-            u_coeffs, _ = self.lists.affine(u)
+            u_coeffs, u_const = self.lists.affine(u)
             a = u_coeffs.get(s)
             if not a:
                 continue
             for v in self.lists.read_at.get(other, {}):
-                # `a*j = v - (u - a*s)`
-                cs, c = self.lists.affine(value(v - u + Term(((s, 1),), 0) * a))
+                # `a*j = v - (u - a*s)`, on coefficients
+                cs, c = self.lists.affine(v)
+                for x, k in u_coeffs.items():
+                    if x != s:
+                        cs[x] = cs.get(x, 0) - k
+                cs = {x: k for x, k in cs.items() if k}
+                c -= u_const
                 if c % a or any(x % a for x in cs.values()):
                     continue
-                t: IntTerm = c // a
-                for x, k in cs.items():
-                    t = Term(((x, 1),), 0) * (k // a) + t
-                t = value(t)
+                t = value(Term.from_coeffs({x: k // a for x, k in cs.items()}, c // a))
                 if t in out or (len(cs) > 1 and t not in self.lists.universe):
                     # known, or a mix of unrelated indices
                     continue
