@@ -270,7 +270,7 @@ def _is_trivial_bound(f: FormatBound) -> bool:
             return _is_trivial_fmt(f)
 
 
-def _terms(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[int, ...]] | None:
+def _terms(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[tuple[int, ...], ...]] | None:
     """What a call passes a spec: two calls passing the same share it."""
     return None if p is None else (p.interpreter, p.args)
 
@@ -832,8 +832,9 @@ class Specialize:
                     first = params_for.get(callee_key)
                     if first is not None and params is not None:
                         # the same terms from another call: the spec runs wherever
-                        # either does, so it assumes only what both prove
-                        params_for[callee_key] = replace(first, assume=first.assume & params.assume)
+                        # either does, so as each, assuming only what both prove
+                        params_for[callee_key] = replace(first, runs=first.runs + params.runs,
+                                                         assume=first.assume & params.assume)
 
             call_targets[key] = site_map
             callees_of[key] = local_callees

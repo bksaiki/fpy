@@ -1275,6 +1275,115 @@ def _row_store_in_map(xs, out):
             ys[i] = fp.round((2 ** -e) * xs[i])
     return ys[0] + out[0][0]
 
+
+# -- lists a statement or loop changes, read after ---
+
+_FP32 = RealType(fp.FP32)
+_I = RealType(fp.SINT8)
+
+
+@fp.fpy(ctx=fp.REAL)
+def _deferred_list_abandoned(xs, z):
+    ys = [z, z]
+    for i in range(4):
+        ys = [z, z]
+        ys[0] = xs[i]
+    t = xs[ys[0] * 0 + 1]
+    u = ys[0]
+    with fp.MPFixedContext(fp.logb(z) - 3, fp.RM.RTZ):
+        v = fp.round(u)
+    return v
+
+
+@fp.fpy(ctx=fp.REAL)
+def _deferred_list_stored(xs, z):
+    ys = [z, z]
+    for i in range(4):
+        ys = [xs[i] * 0 + 1, xs[i] * 0 + 1]
+    for k in range(2):
+        ys[k] = z
+    with fp.MPFixedContext(fp.logb(z) - 3, fp.RM.RTZ):
+        t = fp.round(ys[0] * ys[1])
+    return t
+
+
+@fp.fpy(ctx=fp.REAL)
+def _aliased_row_stored(xss, yss, i, j, z):
+    xss[0] = yss[i]
+    a = yss[j][0]
+    acc = 0
+    for _ in range(i):
+        y = xss[0]
+        y[0] = z
+        acc = acc + 1
+    b = yss[j][0]
+    with fp.MPFixedContext(fp.logb(a) - 3, fp.RM.RTZ):
+        t = fp.round(b)
+    return t
+
+
+@fp.fpy(ctx=fp.REAL)
+def _rows_replaced_in_map(xss, xs, z, m):
+    r = xss[0]
+    for i in range(2):
+        xss[i] = [xs[i], xs[i], xs[i], xs[i]]
+        acc = 0
+        for k in range(m):
+            y = xss[i]
+            y[0] = z
+            acc = acc + 1
+    xss[0][0] = z
+    t = r[0]
+    with fp.MPFixedContext(fp.logb(z) - 3, fp.RM.RTZ):
+        u = fp.round(t)
+    return u
+
+
+@fp.fpy(ctx=fp.REAL)
+def _unknown_row_stored(yss, zs, ws, i):
+    acc = 0
+    for k in range(i):
+        zs = ws
+        acc = acc + 1
+    yss[0] = zs
+    r = yss[i]
+    return r[0]
+
+
+@fp.fpy(ctx=fp.REAL)
+def _unknown_row_in_map(xss, ws, z, m):
+    for i in range(2):
+        acc = 0
+        q = ws
+        for k in range(m):
+            y = xss[i]
+            y[0] = z
+            q = ws
+            acc = acc + 1
+        xss[i] = q
+    return xss[0][0]
+
+
+@fp.fpy(ctx=fp.REAL)
+def _shared_spec_inner(x):
+    with fp.MPFixedContext(-30, fp.RM.RTZ):
+        t = fp.round(x + 1048576)
+    return t * 0
+
+
+@fp.fpy(ctx=fp.REAL)
+def _shared_spec_outer(x):
+    return _shared_spec_inner(x)
+
+
+@fp.fpy(ctx=fp.REAL)
+def _shared_spec(x):
+    if fp.logb(x) == 3:
+        a = _shared_spec_outer(x)
+    else:
+        a = _shared_spec_outer(x)
+    return a
+
 # -- shapes held to a precision -------------------------------------------
 
 
@@ -1936,6 +2045,13 @@ SHAPES = {
     'refused-row-store': (_refused_row_store, [_XS, _ROWS]),
     'row-store-in-loop': (_row_store_in_loop, [_XS, _ROWS, RealType(fp.FP32)]),
     'row-store-in-map': (_row_store_in_map, [_XS, _ROWS]),
+    'deferred-list-abandoned': (_deferred_list_abandoned, [L4, _FP32]),
+    'deferred-list-stored': (_deferred_list_stored, [L4, _FP32]),
+    'aliased-row-stored': (_aliased_row_stored, [ListType(L4, 2), ListType(L4), _I, _I, _FP32]),
+    'rows-replaced-in-map': (_rows_replaced_in_map, [ListType(L4, 2), L4, _FP32, _I]),
+    'unknown-row-stored': (_unknown_row_stored, [ListType(ListType(_FP32)), ListType(_FP32), ListType(_FP32), _I]),
+    'unknown-row-in-map': (_unknown_row_in_map, [ListType(ListType(_FP32), 2), ListType(_FP32), _FP32, _I]),
+    'shared-spec': (_shared_spec, [_FP32]),
     'returned-alias': (_returned_alias, [L4]),
     'row-read': (_row_read, [L4]),
     'summary-pair': (_summary_pair, [L4, L4]),
@@ -2057,7 +2173,8 @@ def test_the_loop_rule_agrees_with_its_runs(shape: str, unroll: int, budget: int
     assert check(fn, arg_types) == []
 
 
-_CALLS = ('callee-in-loop', 'callee-writes', 'covered-to-callee-rounded', 'returned-pairs-merged', 'guard-on-its-path')
+_CALLS = ('callee-in-loop', 'callee-writes', 'covered-to-callee-rounded', 'returned-pairs-merged', 'guard-on-its-path',
+          'shared-spec')
 
 
 @pytest.mark.parametrize('shape', _CALLS)

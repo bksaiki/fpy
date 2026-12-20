@@ -49,9 +49,9 @@ class DigitBoundParams:
     """What holds wherever the call runs (:meth:`DigitBoundAnalysis.assume_at`)."""
 
     @property
-    def args(self) -> tuple[int, ...]:
-        """What tells two calls' bindings apart."""
-        return tuple(id(v) for args, _, _ in self.runs for v in args)
+    def args(self) -> tuple[tuple[int, ...], ...]:
+        """What tells two calls' bindings apart: the arguments of its runs."""
+        return tuple(dict.fromkeys(tuple(id(v) for v in args) for args, _, _ in self.runs))
 
 
 class _Queries:

@@ -371,10 +371,11 @@ class TestParamTermsFollowTheParametersTheyBindTo:
         # `unused` is dead and goes, so the spec is down to two parameters
         assert len(specs[helpers[0]].ast.args) == 2
         for name, params in bound_params.items():
-            assert len(params.args) == len(specs[name].ast.args), (
-                f'{name}: {len(params.args)} terms for '
-                f'{len(specs[name].ast.args)} parameters'
-            )
+            for args, _, _ in params.runs:
+                assert len(args) == len(specs[name].ast.args), (
+                    f'{name}: {len(args)} terms for '
+                    f'{len(specs[name].ast.args)} parameters'
+                )
 
 
 class TestCallersThatBoundACalleeDifferentlyDoNotShare:

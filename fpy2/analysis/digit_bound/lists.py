@@ -53,9 +53,10 @@ class NotMap(Exception):
 
 
 class ListObject:
-    """A list object.  `born` orders objects by when they were made; `first`
-    is what it held then: what it holds wherever nothing was stored into it
-    since."""
+    """A list object.  `born` orders objects by when they came to be in the
+    program -- one made when a deferred name is worked out, where the name
+    was bound; `first` is what it held then: what it holds wherever nothing
+    was stored into it since."""
 
     born: int
     first: 'Contents'
@@ -176,11 +177,15 @@ class Lists:
     terms: TermManager
     heap: dict[ListObject, Contents]
     births: int
+    deferred_at: int | None
+    """While a deferred name is worked out: when it was bound."""
     frozen: set[ListObject]
     """Rows of a list of unknown length: not to be stored into."""
     rows: dict[ListObject, set[ListObject]]
     """Each parameter that is a list of lists, to the lists it may hold: its
     rows so far, and what was stored into it."""
+    holds_any: set[ListObject]
+    """Lists of lists into which a list nothing is known of was stored."""
     strangers: set[ListObject]
     """Lists that may be any list the program had."""
     hosts: set[ListObject]
@@ -222,8 +227,10 @@ class Lists:
         self.terms = self.sys.terms
         self.heap = {}
         self.births = 0
+        self.deferred_at = None
         self.frozen = set()
         self.rows = {}
+        self.holds_any = set()
         self.strangers = set()
         self.hosts = set()
         self.objects = []
@@ -589,7 +596,7 @@ class Lists:
         if lst in self.rows:
             held = self.held(v)
             if held is None:
-                del self.rows[lst]
+                self.holds_any.add(lst)
             else:
                 self.rows[lst] |= held
         if self.stored is not None:

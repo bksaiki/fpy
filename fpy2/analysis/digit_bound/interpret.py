@@ -415,7 +415,9 @@ class Interpreter:
             self.skipped.append((s, str(why)))
             self.undo(mark)
             self.sys.cut(depth)
-            self.lists.heap = heap
+            # keeping the lists made since: a name worked out then holds one
+            made = {obj: fn for obj, fn in self.lists.heap.items() if obj not in heap}
+            self.lists.heap = heap | made
             self.forget(assigned([s]), self.stored(s, entry), env)
             self.void_stmt(s, frame.view)
             env[Exit.GO], env[Exit.RET] = go, ret
@@ -466,29 +468,35 @@ class Interpreter:
             return into
         names, of = into
         objs: set[ListObject] = set()
-        outer: list[ListObject] = []
+        outer: set[ListObject] = set()
         for name in names & env.keys():
             v = env[name]
             v = v.get() if isinstance(v, Lazy) else v
             if not isinstance(v, ListObject) or v in self.lists.strangers:
                 return True
             objs.add(v)
-            if v in self.lists.frozen:
-                # a row of a list of unknown length may be any row of it
-                of_v = [obj for obj, rows in self.lists.rows.items() if v in rows]
-                if not of_v:
-                    return True
-                outer += of_v
         for name in of:
             # a row of this list: any of its rows
             v = env.get(name)
             v = v.get() if isinstance(v, Lazy) else v
             if not isinstance(v, ListObject) or v not in self.lists.rows:
                 return True
-            outer.append(v)
-        for obj in outer:
-            objs |= self.lists.rows[obj]
-        return Effects(objs, set(outer))
+            outer.add(v)
+        while True:
+            for obj in outer:
+                if obj in self.lists.holds_any:
+                    return True
+                objs |= self.lists.rows[obj]
+            # a row of a list of unknown length may be any row of it
+            more: set[ListObject] = set()
+            for v in objs & self.lists.frozen:
+                parents = {obj for obj, rows in self.lists.rows.items() if v in rows}
+                if not parents:
+                    return True
+                more |= parents
+            if more <= outer:
+                return Effects(objs, outer)
+            outer |= more
 
     def void_stmt(self, s: Stmt, view: View) -> None:
         """Nothing is said of the expressions in *s*, nor of those in what it
@@ -721,10 +729,14 @@ class Interpreter:
         sure = self.sys.flag()
         # the program got past the loop: every iteration ran
         past = self.sys.flag()
+        # once the loop has ended: when, for the lists an iteration asked for
+        # then makes
+        end: int | None = None
 
         def body(p: IntTerm, covering: bool = False) -> _Iteration:
             """Iteration *p*."""
             if p not in memo:
+                first, deferred = len(self.lists.objects), self.lists.deferred_at
                 child: Env = dict(base)
                 reads: set[tuple[int, Hashable]] = set()
                 for name in carried:
@@ -734,6 +746,7 @@ class Interpreter:
                 guard = [*entry, sure, *inside]
                 saved = self.lists.stored, self.lists.forgot, self.lists.covering
                 self.lists.stored, self.lists.forgot, self.lists.covering = {}, Effects(), self.lists.covering and covering
+                self.lists.deferred_at = end if end is not None else deferred
                 self.lists.stack.append(reads)
                 try:
                     with self.sys.guarded(guard, kinds), self.lists.at_heap(heap):
@@ -744,7 +757,11 @@ class Interpreter:
                         needed = self.lists.assumptions(len(entry) + 1 + len(inside))
                 finally:
                     self.lists.stored, self.lists.forgot, self.lists.covering = saved
+                    self.lists.deferred_at = deferred
                     self.lists.stack.pop()
+                if end is not None:
+                    for obj in self.lists.objects[first:]:
+                        obj.born = min(obj.born, end)
                 self.lists.once_past(past, guard, needed)
             # whoever asks for this iteration is built from what it read
             self.lists.note_reads(memo[p].reads)
@@ -767,6 +784,7 @@ class Interpreter:
             del self.elements.facts[facts:]
             self.sys.state(self.terms.not_(sure))
             return False
+        end = self.lists.births if self.lists.deferred_at is None else self.lists.deferred_at
         self.sys.state(sure)
         self.sys.settled.add(sure)
         self.sys.assume(past)
@@ -835,6 +853,9 @@ class Interpreter:
             if obj in ran.forgot.lists | ran.forgot.rows:
                 # forgotten after the loop, where no iteration read it: what it
                 # held, or what its rows held where it holds the same rows
+                # (nothing was stored into it)
+                if obj not in ran.forgot.lists and obj in ran.stored:
+                    return None
                 read = {id(old)} if obj in ran.forgot.lists else {id(row.first) for row in self.lists.rows[obj]}
                 if any(i in read for i, _ in ran.reads):
                     return None

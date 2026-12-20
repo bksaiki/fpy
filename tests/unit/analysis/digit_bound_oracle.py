@@ -169,7 +169,7 @@ def _inputs(arg_types: list[Type]) -> list[list[Any]]:
             case 'inf' | 'nan':
                 return t.fmt.maxval()
             case _:
-                return t.fmt.zero()
+                return Float.zero()
 
     def length(t: ListType) -> int:
         return _UNSIZED if t.length is None else t.length
