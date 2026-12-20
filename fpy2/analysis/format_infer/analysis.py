@@ -212,7 +212,7 @@ from .format import AbstractableFormat, AbstractFormat, round_bound_out
 if TYPE_CHECKING:
     # digit-bound inference builds on this module's formats; the dependency
     # only goes the other way at type-check time
-    from ..digit_bound.symbolic import DigitBounds, Params
+    from ..digit_bound.symbolic import DigitBoundParams, DigitBounds
 
 __all__ = [
     'FormatAnalysis',
@@ -3463,10 +3463,6 @@ class FormatInfer:
             print(d.name, '->', fmt)
     """
 
-    REFINE_ROUND_LIMIT = 8
-    """Rounds with digit bounds :meth:`analyze` runs at most.  Each is sound,
-    so stopping early only costs precision."""
-
     DEFAULT_LOOP_ITER_LIMIT = 10
     """
     Default number of body+join iterations a loop fixpoint runs before
@@ -3498,7 +3494,7 @@ class FormatInfer:
         func: FuncDef,
         *,
         fn_fmt: FunctionFormat | None = None,
-        digit_bound_params: 'Params | None' = None,
+        digit_bound_params: 'DigitBoundParams | None' = None,
         use_digit_bounds: bool = False,
         value_classes: ValueClassAnalysis | None = None,
         loop_iter_limit: int = DEFAULT_LOOP_ITER_LIMIT,
@@ -3550,16 +3546,14 @@ class FormatInfer:
                 bounded :class:`AbstractFormat`.  Bounds the combinatorial
                 growth of repeated set operations.
             use_digit_bounds:
-                Run digit-bound inference alongside, and tighten each format
-                with what it proves, round after round until neither learns
-                anything more (at most :attr:`REFINE_ROUND_LIMIT`).
+                Run digit-bound inference after a first pass, and tighten
+                each format with what it proves in a second.
                 *digit_bound_params* is ignored without it.
             digit_bound_params:
                 A caller's analysis and each run of its call to *func*, to
-                continue; see :class:`~fpy2.analysis.digit_bound.symbolic.Params`.
+                continue; see :class:`~fpy2.analysis.digit_bound.DigitBoundParams`.
             value_classes:
-                *func*'s value classes, for digit-bound inference to assume
-                what they prove; computed there when absent.
+                Ignored.
 
         Returns:
             A :class:`FormatAnalysis` whose ``by_def``, ``by_expr``,
@@ -3592,19 +3586,12 @@ class FormatInfer:
                     ceiling=ceiling,
                 ).analyze()
 
-            # each round meets the last one's formats and the digit bounds, then
-            # hands its own back (`refine`)
+            # the second pass meets the first's formats and the digit bounds
             first = pass_(None)
             if not use_digit_bounds:
                 return first
-            from ..digit_bound.symbolic import SymbolicDigitBound
-            db = SymbolicDigitBound.analyze(func, first, digit_bound_params, value_classes)
-            cur = pass_(db, first)
-            for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
-                if not db.refine(cur):
-                    break
-                cur = pass_(db, cur)
-            return cur
+            from ..digit_bound.symbolic import DigitBoundInfer
+            return pass_(DigitBoundInfer.analyze(func, first, digit_bound_params), first)
 
         # `fn_fmt` may be unhashable; digit-bound inference keeps a mutable store
         if fn_fmt is not None or use_digit_bounds:

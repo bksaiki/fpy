@@ -1,15 +1,9 @@
 """
-Soundness checkers for digit-bound inference, and a generator of small
-programs to aim them at.
+A soundness checker for digit-bound inference, and a generator of small
+programs to aim it at.
 
-:func:`check` runs a program on adversarial inputs and holds every finite value
-it computes against what the store claims of it: alone, and paired with each
-other value at the same point, in its loop body or around it.  Most
-unsoundness the store can harbor reaches no inferred format, so this looks at
-the store itself (`docs/todos/digit-bound.md`, section 5).
-
-:func:`check_bounds` holds every value against the public
-`DigitBoundAnalysis.bounds`, whatever implementation is behind it.
+:func:`check_bounds` runs a program and holds every value it computes against
+`DigitBoundAnalysis.bounds`.
 """
 
 import ast as pyast
@@ -17,7 +11,6 @@ import importlib.util
 import math
 import random
 import sys
-from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from fractions import Fraction
 from pathlib import Path
@@ -25,7 +18,7 @@ from typing import Any, NamedTuple
 
 import fpy2 as fp
 from fpy2.analysis import FormatInfer, memo
-from fpy2.analysis.digit_bound import DigitBoundAnalysis, DigitBoundInfer, Term, Terms
+from fpy2.analysis.digit_bound import DigitBounds
 from fpy2.analysis.format_infer import AbstractFormat
 from fpy2.ast.fpyast import Call, Expr, ForStmt, FuncDef, ListComp, WhileStmt
 from fpy2.ast.visitor import DefaultVisitor
@@ -42,7 +35,6 @@ _Binder = tuple[int, ...]
 the calls it was reached through; a `while` has clause `-1`, its iterations
 not counted."""
 
-_Point = tuple[int, ...]
 """A run, and the iteration of each binder around a value."""
 
 _MARK = '__fpy_mark'
@@ -97,7 +89,7 @@ class _Site(NamedTuple):
     it, and the binders around it, the call's included."""
 
     e: Expr
-    db: DigitBoundAnalysis
+    db: DigitBounds
     binders: tuple[_Binder, ...]
 
 
@@ -109,7 +101,7 @@ class _Counting(BytecodeCompiler):
 
     counts: dict[_Binder, int]
     sites: list[_Site]
-    _db: DigitBoundAnalysis
+    _db: DigitBounds
     _call: tuple[int, ...]
     _around: tuple[_Binder, ...]
     _enclosing: _Enclosing
@@ -117,7 +109,7 @@ class _Counting(BytecodeCompiler):
 
     def __init__(
         self, func: FuncDef, env: ForeignEnv, hook: Callable[[int, Any], Any],
-        db: DigitBoundAnalysis, *, parent: '_Counting | None' = None,
+        db: DigitBounds, *, parent: '_Counting | None' = None,
         call: tuple[int, ...] = (), around: tuple[_Binder, ...] = (),
     ) -> None:
         super().__init__(func, env, hook=hook)
@@ -262,158 +254,6 @@ def _inputs(arg_types: list[Type], seed: int = 0) -> list[list[Any]]:
     return runs
 
 
-def _readings(t: Terms) -> list[tuple[str, Term, Callable[[Float], int | None]]]:
-    """What the store names of a site, and how to read each off a value: `E`
-    and `G` of a non-zero one, `V` of an integer."""
-    out = [('E', t.msb, lambda v: _digits(v)[0] if v.is_nonzero() else None)]
-    if t.lsb is not None:
-        out.append(('G', t.lsb, lambda v: _digits(v)[1] if v.is_nonzero() else None))
-    if t.value is not None:
-        out.append(('V', t.value, lambda v: int(v) if v.is_integer() else None))
-    return out
-
-
-_GROUPS = 3
-"""How many literal sets each term is asked under, those observing the most
-first: a bound on the cost, at the price of a violation that only a stronger set
-with a smaller observation shows."""
-
-_PAIRS = {('E', 'E'), ('E', 'G'), ('E', 'V'), ('V', 'E')}
-"""What a pair is checked on: `E` against `E`, `G` and `V`, and `V` against
-`E` -- a rounding position is built from `V`.  `G` is only bounded below."""
-
-
-def check(fn: fp.Function, arg_types: list[Type]) -> list[str]:
-    """Every claim of the store a run of *fn* contradicts."""
-    mono = monomorphize(fn, args=arg_types)
-    ast = mono.ast
-    db = DigitBoundInfer.analyze(ast, FormatInfer.analyze(ast))
-    # site -> point -> the finite values observed there, each element of a list
-    seen: dict[int, dict[_Point, list[Float]]] = defaultdict(lambda: defaultdict(list))
-    # the points where a site was also not finite, and the sites holding lists
-    partial: set[tuple[int, _Point]] = set()
-    lists: set[int] = set()
-    compiler: _Counting
-    now = 0
-
-    def observe(i: int, v: Any) -> Any:
-        at = (now, *(compiler.counts.get(k, -1) for k in compiler.sites[i].binders))
-        vs = _leaves(v)
-        xs = [x for x in map(_finite, vs) if x is not None]
-        seen[i][at].extend(xs)
-        if len(xs) < len(vs):
-            partial.add((i, at))
-        if isinstance(v, list):
-            lists.add(i)
-        return v
-
-    compiler = _Counting(ast, mono.env, observe, db)
-    run = compiler.compile()
-    ctx = get_default_interpreter()._func_ctx(ast, fp.REAL)
-    for k, args in enumerate(_inputs(arg_types)):
-        now = k
-        try:
-            run(*[to_value(a) for a in args], __ctx__=ctx)
-        except Exception:  # noqa: BLE001, S112 -- what it computed before stopping still counts
-            continue
-
-    store, bad = db.store, []
-    sites = []
-    for i in seen:
-        site = compiler.sites[i]
-        t = site.db.by_expr.get(site.e)
-        if t is not None and t.msb is not None:
-            sites.append((i, site, t, any(b[-1] == -1 for b in site.binders)))
-    # each value observed makes its own literals true at its point: it is
-    # finite, and non-zero where it was -- every element, for a list
-    own: dict[tuple[int, _Point], frozenset[int]] = {}
-    observed: dict[tuple[tuple[_Binder, ...], _Point], set[int]] = defaultdict(set)
-    for i, site, t, loose in sites:
-        for k, vs in seen[i].items():
-            if not vs or (i, k) in partial:
-                continue
-            lits = set(store.high(t.msb))
-            if (all if i in lists else any)(v.is_nonzero() for v in vs):
-                lits.update(store.not_neg_inf(t.msb))
-            if t.value is not None and all(v.is_integer() for v in vs):
-                lits.update((*store.high(t.value), *store.not_neg_inf(t.value)))
-            own[i, k] = frozenset(lits)
-            # a `while`'s iterations are not counted, so its values are one
-            # point to their own claims only
-            if not loose:
-                observed[site.binders, k] |= lits
-
-    def holding(k: _Point, binders: tuple[_Binder, ...], *at: _Site) -> frozenset[int]:
-        """The literals true at point *k* under *binders*: what each value
-        observed there or around it makes true, and what `assume_at` gives each
-        of *at*."""
-        out = set().union(*(a.db.assume_at(a.e) for a in at))
-        for m in range(len(binders) + 1):
-            out |= observed.get((binders[:m], k[:m + 1]), set())
-        return frozenset(out)
-
-    obs = {(i, name): {k: xs for k, vs in seen[i].items()
-                       if (xs := [x for v in vs if (x := read(v)) is not None])}
-           for i, _, t, _ in sites for name, _, read in _readings(t)}
-
-    # each term the store bounds, what was observed of it under each set of
-    # literals, and where -- one question per term and literals, however many
-    # sites share the variables
-    claims: dict[Term, dict[frozenset[int], tuple[int, str]]] = {}
-
-    def claim(t: Term, d: int, lits: frozenset[int], where: str) -> None:
-        groups = claims.setdefault(t, {})
-        if lits not in groups or d > groups[lits][0]:
-            groups[lits] = (d, where)
-
-    for i, site, t, _ in sites:
-        where = site.e.format()
-        for name, term, _ in _readings(t):
-            for k, xs in obs[i, name].items():
-                lits = holding(k, site.binders, site) | own.get((i, k), frozenset())
-                if name != 'G':
-                    claim(term, max(xs), lits, f'{name}({where})')
-                claim(-term, -min(xs), lits, f'-{name}({where})')
-        # the query itself: its precision, which no pair reads
-        if t.lsb is not None:
-            for k, vs in seen[i].items():
-                ps = [e - g for v in vs if v.is_nonzero() for e, g in (_digits(v),)]
-                if ps:
-                    lits = holding(k, site.binders, site) | own.get((i, k), frozenset())
-                    claim(t.msb - t.lsb, max(ps), lits, f'P({where})')
-
-    # pairs at one point: in one body, or one around the other.  Not a list's:
-    # its terms are an element's, which another site may name at its own index
-    for i, sa, ta, la in sites:
-        for j, sb, tb, lb in sites:
-            if i == j or la or lb or i in lists or j in lists:
-                continue
-            ba, bb = sa.binders, sb.binders
-            deep, shallow = (ba, bb) if len(ba) >= len(bb) else (bb, ba)
-            if deep[:len(shallow)] != shallow:
-                continue
-            n = len(shallow) + 1
-            for na, ra, _ in _readings(ta):
-                for nb, rb, _ in _readings(tb):
-                    if (na, nb) not in _PAIRS:
-                        continue
-                    xa, xb = obs[i, na], obs[j, nb]
-                    for kd, ds in (xa if deep is ba else xb).items():
-                        other = (xb if deep is ba else xa).get(kd[:n])
-                        if other is not None:
-                            pa, pb = (ds, other) if deep is ba else (other, ds)
-                            claim(ra - rb, max(x - y for x in pa for y in pb),
-                                  holding(kd, deep, sa, sb), f'{na}({sa.e.format()}) - {nb}({sb.e.format()})')
-
-    # the literal sets observing the most, at most `_GROUPS` per term
-    for t, groups in claims.items():
-        ranked = sorted(groups.items(), key=lambda g: -g[1][0])[:_GROUPS]
-        for lits, (d, where) in ranked:
-            if not store.reaches([(t, d)], lits):
-                bad.append(f'{where} = {d}, above every bound')
-    return list(dict.fromkeys(bad))
-
-
 # -- the bounds against runs ----------------------------------------------
 
 type Arg = float | int | Fraction | list[Arg]
@@ -508,11 +348,7 @@ KINDS = (
 )
 """The blocks :func:`generate` draws from."""
 
-PENDING: dict[str, str] = {}
-"""Blocks drawing a known failure, by what fixes it: left out until then."""
-
-
-def generate(seed: int, kinds: Iterable[str] = tuple(k for k in KINDS if k not in PENDING)) -> str:
+def generate(seed: int, kinds: Iterable[str] = KINDS) -> str:
     """The source of a module defining `f(xs, ys)`, two lists of four, under a
     drawn context: a few blocks drawn from *kinds*, the shapes the store's
     rules cover."""

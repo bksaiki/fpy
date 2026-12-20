@@ -11,16 +11,30 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ...ast.fpyast import Call, Expr, FuncDef
-from .infer import Bounds
 from .interpret import Guard, Heap, Interpreter, Site, View
 from .solver import Fact, Formula, Term
 from .system import IntTerm, Unsupported
 
-__all__ = ['DigitBounds', 'Params', 'SymbolicAnalysis', 'SymbolicDigitBound']
+__all__ = ['Bounds', 'DigitBoundAnalysis', 'DigitBoundInfer', 'DigitBoundParams', 'DigitBounds']
 
 _BIG = 1 << 20
 """Past any digit position a format reaches: the top a search without a cap
 closes in from."""
+
+
+@dataclass(frozen=True)
+class Bounds:
+    """What digit-bound inference says of a value.  Turning these into a
+    :class:`Format` is the format domain's business."""
+
+    prec: int | float
+    """significant digits, never more than *exp* and *mag* leave room for"""
+
+    exp: int | float
+    """position of the least significant digit"""
+
+    mag: int | float
+    """the value is below ``2 ** (mag + 1)``"""
 
 
 type Run = tuple[list[object], Guard, Heap]
@@ -28,7 +42,7 @@ type Run = tuple[list[object], Guard, Heap]
 
 
 @dataclass(frozen=True)
-class Params:
+class DigitBoundParams:
     """A callee's parameters as a caller bound them: the caller's interpreter,
     and each run of the call in it, so a specialised copy of the callee
     continues the caller's system."""
@@ -36,7 +50,7 @@ class Params:
     store: Interpreter
     runs: tuple[Run, ...] = field(compare=False)
     assume: frozenset[int] = frozenset()
-    """What holds wherever the call runs (:meth:`SymbolicAnalysis.assume_at`)."""
+    """What holds wherever the call runs (:meth:`DigitBoundAnalysis.assume_at`)."""
 
     @property
     def args(self) -> tuple[int, ...]:
@@ -171,12 +185,12 @@ class _Queries:
         return True
 
 
-class SymbolicAnalysis:
+class DigitBoundAnalysis:
     """What format inference reads of digit-bound inference."""
 
     func: FuncDef
     view: View
-    params: Params | None
+    params: DigitBoundParams | None
     error: str | None
     """Why there are no bounds: a rule missing where nothing could be said."""
     interpreter: Interpreter
@@ -185,7 +199,7 @@ class SymbolicAnalysis:
     """The queries of each interpreter it answers from, by id: this one, and
     those of calls analysed apart, all held by its root."""
 
-    def __init__(self, func: FuncDef, view: View, params: Params | None = None) -> None:
+    def __init__(self, func: FuncDef, view: View, params: DigitBoundParams | None = None) -> None:
         self.func = func
         self.view = view
         self.params = params
@@ -201,7 +215,7 @@ class SymbolicAnalysis:
         except Unsupported as why:
             self.error = str(why)
 
-    def resume(self, params: Params) -> None:
+    def resume(self, params: DigitBoundParams) -> None:
         """The callee once more in the caller's system, as each run of the
         call: what it computes is related to what its caller did."""
         self.interpreter.resume(self.func, self.func.env, self.view, params.runs)
@@ -234,10 +248,6 @@ class SymbolicAnalysis:
             # so said only where it is never an infinity or a NaN either
             return Bounds(0, 0, 0) if q.always_finite(e, at) else None
         return Bounds(min(prec, mag - exp + 1), exp, mag)
-
-    def refine(self, view: View) -> bool:
-        """One round: later views of format inference are not read."""
-        return False
 
     def assume_at(self, e: Expr, view: View | None = None) -> frozenset[int]:
         """What holds wherever the call *e* runs, as a set to compare."""
@@ -275,14 +285,14 @@ class _Called:
     """A callee's analysis at one call site: the caller's, read at the
     callee's own sites."""
 
-    res: SymbolicAnalysis
+    res: DigitBoundAnalysis
     view: View
     by_call: dict[Call, '_Called']
-    params: Params | None
+    params: DigitBoundParams | None
     """What a specialised copy of the callee continues: `None` where some run
     was analysed apart, as the copy then is."""
 
-    def __init__(self, res: SymbolicAnalysis, view: View, call: Call, outer: View) -> None:
+    def __init__(self, res: DigitBoundAnalysis, view: View, call: Call, outer: View) -> None:
         self.res = res
         self.view = view
         self.by_call = _Lazy(lambda: {c: _Called(res, sub, c, view) for c, sub in view.by_call.items()})
@@ -290,7 +300,7 @@ class _Called:
         if res._ran(view) is not caller:
             self.params = None
         else:
-            self.params = Params(caller, tuple(caller.inst.calls.get(caller.site(call, outer), ())))
+            self.params = DigitBoundParams(caller, tuple(caller.inst.calls.get(caller.site(call, outer), ())))
 
     def bounds(self, e: Expr) -> Bounds | None:
         return self.res.bounds(e, self.view)
@@ -298,18 +308,15 @@ class _Called:
     def assume_at(self, e: Expr) -> frozenset[int]:
         return self.res.assume_at(e, self.view)
 
-    def refine(self, view: View) -> bool:
-        return False
 
-
-type DigitBounds = SymbolicAnalysis | _Called
+type DigitBounds = DigitBoundAnalysis | _Called
 """Digit bounds of a function: on its own, or at a call site."""
 
 
-class SymbolicDigitBound:
+class DigitBoundInfer:
     """Digit-bound inference by symbolic execution."""
 
     @staticmethod
-    def analyze(func: FuncDef, view: View, params: Params | None = None, classes: object = None) -> SymbolicAnalysis:
-        return SymbolicAnalysis(func, view, params)
+    def analyze(func: FuncDef, view: View, params: DigitBoundParams | None = None) -> DigitBoundAnalysis:
+        return DigitBoundAnalysis(func, view, params)
 

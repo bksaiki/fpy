@@ -17,8 +17,8 @@ import pytest
 
 import fpy2 as fp
 from fpy2.analysis import FormatInfer, memo
+from fpy2.analysis.digit_bound import DigitBoundAnalysis
 from fpy2.analysis.digit_bound.solver import Fact, Formula
-from fpy2.analysis.digit_bound.symbolic import SymbolicAnalysis
 from fpy2.analysis.digit_bound.system import Num, System
 from fpy2.ast.fpyast import Expr, ForStmt, FuncDef, ListComp, WhileStmt
 from fpy2.ast.visitor import DefaultVisitor
@@ -113,7 +113,7 @@ def not_models(fn: fp.Function, arg_types: list[Type], runs: list[list[Arg]] | N
     mono = monomorphize(fn, args=arg_types)
     ast = mono.ast
     with memo.disabled():
-        res = SymbolicAnalysis(ast, FormatInfer.analyze(ast))
+        res = DigitBoundAnalysis(ast, FormatInfer.analyze(ast))
     if res.error is not None:
         return []
     interpreter = res.interpreter

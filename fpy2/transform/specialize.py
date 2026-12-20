@@ -30,8 +30,8 @@ from ..analysis.array_size import (
 )
 from ..analysis.call_graph import CallGraph
 from ..analysis.define_use import AssignDef, DefineUse
+from ..analysis.digit_bound import DigitBoundParams
 from ..analysis.digit_bound.interpret import Interpreter
-from ..analysis.digit_bound.symbolic import Params
 from ..analysis.format_infer import (
     FormatAnalysis,
     FormatBound,
@@ -270,7 +270,7 @@ def _is_trivial_bound(f: FormatBound) -> bool:
             return _is_trivial_fmt(f)
 
 
-def _terms(p: Params | None) -> tuple[Interpreter, tuple[int, ...]] | None:
+def _terms(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[int, ...]] | None:
     """What a call passes a spec: two calls passing the same share it."""
     return None if p is None else (p.store, p.args)
 
@@ -279,9 +279,9 @@ def _bounds_key(sub: FormatAnalysis) -> frozenset[_Bound]:
     """What a caller's analysis derives *inside* a callee, as a set.
 
     A relation between arguments cannot be keyed directly (see
-    :class:`~fpy2.analysis.digit_bound.symbolic.Params`), but what it yields can: two callers that
-    bound a callee differently derive different bounds here and so take
-    separate specs.  Sharing one would let whichever caller was analyzed
+    :class:`~fpy2.analysis.digit_bound.DigitBoundParams`), but what it yields
+    can: two callers that bound a callee differently derive different bounds
+    here and so take separate specs.  Sharing one would let whichever caller was analyzed
     first decide the other's storage.
 
     Over the *expressions* as well as the definitions: a callee that assigns
@@ -511,7 +511,7 @@ class _DropCallArgs(DefaultTransformVisitor):
 
 def _drop_dead_args(
     module: Module,
-    bound_params: dict[str, Params] | None = None,
+    bound_params: dict[str, DigitBoundParams] | None = None,
 ) -> Module:
     """Drop parameters no private spec's body uses any more.
 
@@ -614,7 +614,7 @@ class Specialize:
         module: Module,
         *,
         size_key: bool = False,
-        bound_params: dict[str, Params] | None = None,
+        bound_params: dict[str, DigitBoundParams] | None = None,
         use_digit_bounds: bool = True,
     ) -> Module:
         """Specialize *module*, to a fixpoint.
@@ -667,7 +667,7 @@ class Specialize:
         origins: dict[FuncDef, FuncDef],
         *,
         size_key: bool = False,
-        bound_params: dict[str, Params] | None = None,
+        bound_params: dict[str, DigitBoundParams] | None = None,
         use_digit_bounds: bool = True,
     ) -> tuple[Module, _Shape]:
         """One expansion of *module*, and the shape of what it produced.
@@ -703,7 +703,7 @@ class Specialize:
         arg_vals_for: dict[_SpecKey, tuple[_PinnedValue, ...] | None] = {}
         # Per-spec digit-bound params: one call's terms, assuming what every
         # call passing them proves.
-        params_for: dict[_SpecKey, Params] = {}
+        params_for: dict[_SpecKey, DigitBoundParams] = {}
         # How many specs each relational call's key has split into.
         sites: Counter[_SpecKey] = Counter()
 
@@ -748,7 +748,7 @@ class Specialize:
             # for its own calls carries the caller's relations one level on
             relational = use_digit_bounds and bool(calls)
             fa = FormatInfer.analyze(
-                mono, use_digit_bounds=relational, value_classes=classes,
+                mono, use_digit_bounds=relational,
                 digit_bound_params=params_for.get(key) if relational else None)
             pe = fa.partial_eval
             # the caller without relations, for a call another already reached

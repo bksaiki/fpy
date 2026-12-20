@@ -467,6 +467,36 @@ rule test that is not already an oracle shape, and the store's tests in
 
 `python -m pytest -n 4 tests/unit/analysis`
 
+**Done.**  `infer.py`, `store.py` and `spaces.py` are deleted (`Bounds` moved to `symbolic.py`),
+and with the old names free the new analysis takes them: `DigitBoundInfer`,
+`DigitBoundAnalysis`, `DigitBoundParams`.  Format inference runs it in one
+round (`REFINE_ROUND_LIMIT` and `refine` gone; the second pass still meets the
+first's formats).  The `--digit-bound` option, its `conftest.py`, the
+`classes` parameter, and the oracle's store checker (`check`, its two tests)
+are gone.
+
+`evaluation/sensitivity/tests/test_z3_opt_solver.py` and the solver tests in
+`test_digit_bound_backends.py` built their constraints with `DigitBoundStore`;
+both now state `Fact`s on a `TermManager` (the store's cache and term settling
+had tests of their own, which went with it).  Kept for `evaluation/`:
+`FormatInfer.analyze`'s `value_classes` parameter, now ignored
+(`observe.py` passes it), and `Constraint`/`Rel`/`establish`, which only
+`z3_solver.py`'s encoding, the tests and the cvc5 backend use (Phase 8).
+`evaluation/sensitivity/README.md` still names the store's cache and
+`test_digit_bound.py`.  `_Counting`'s loop-binder tracking in
+`digit_bound_oracle.py` served only `check`: Phase 8.
+
+`test_digit_bound.py`'s tests: the store's, index spaces', the old walk's and
+`refine`'s go; solver behaviours not covered elsewhere (`TestTerm`, bisection
+corners, `above=`, propagated bounds) move to `test_digit_bound_backends.py`;
+programs not yet shapes become eight `SHAPES`, and 30 precision claims a
+`TARGETS` table in `test_digit_bound_oracle.py`.  Two claims are not met:
+a strided part after `CompToLoop` (24 digits where the comprehension form
+gets 12: the gather loop's counter is not related to the index), and
+`ys[k] = round(xs[k + 1])` under `MPFixedContext(e - 12)`, where `k + 1` is
+itself rounded at a run-time grid, so the statement is abandoned (the old
+analysis took the index as exact).
+
 ### Phase 8 - Rewrite the support code for the new analysis
 
 With the old implementation gone, scan the final analysis and everything
@@ -543,7 +573,9 @@ solver interface stays (Phase 2).  But `evaluation/sensitivity`'s z3-opt and
 cvc5 backends encode only the old store's constraint forms; on the new
 analysis's constraints they can only degrade (`inf`, by the protocol), so the
 solver comparison runs but measures nothing until they are extended.
-Provisional: a separate change to `evaluation/`, after Phase 6.
+Provisional: a separate change to `evaluation/`, after Phase 6.  It also
+lets `FormatInfer.analyze`'s ignored `value_classes` go (`observe.py` passes
+it), and fixes `sensitivity/README.md`'s mentions of the store (Phase 7).
 
 ### Does going through the interface cost time?
 

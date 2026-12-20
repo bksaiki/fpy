@@ -1,6 +1,6 @@
 """
 Unit tests for the digit-bound solver: its answers, its statistics, how a
-store is given one, and its language's terms and formulas.
+system is given one, and its language's terms and formulas.
 """
 
 import math
@@ -9,18 +9,40 @@ from functools import partial
 import pytest
 
 from fpy2.analysis.digit_bound import (
-    DigitBoundStore,
     SolverStats,
     Z3Solver,
+    default_solver,
     solver_factory,
 )
-from fpy2.analysis.digit_bound.solver import Fact, TermManager
+from fpy2.analysis.digit_bound.solver import Fact, Formula, Term, TermManager
+from fpy2.analysis.digit_bound.system import System
 
-from .test_digit_bound import TestFusedSum
+
+def _assume(s: Z3Solver, *formulas: Formula, guard: tuple[int, ...] = ()) -> None:
+    for f in formulas:
+        s.assume(Fact(f, guard))
 
 
-def _store() -> DigitBoundStore:
-    return DigitBoundStore(solver=Z3Solver())
+def _fused_sum(tm: TermManager, s: Z3Solver, F: int) -> dict[str, Term]:
+    """``nv.t_fdpa``'s constraints, symbolic in `F`."""
+    v = {n: tm.var(n) for n in ('la', 'lb', 'lc', 'ea', 'eb', 'e_c', 'es', 'e_max', 'n', 'lp')}
+    _assume(s, tm.le(v['la'], 15), tm.le(v['lb'], 15),        # exact_logb on FP16
+            tm.le(v['lc'], 127),                              # ... and on FP32
+            tm.le(v['la'], v['ea']), tm.le(v['lb'], v['eb']),  # exponent(x,emin) >= logb x
+            tm.le(v['lc'], v['e_c']),
+            tm.le(v['lp'], v['la'] + v['lb'] + 1),            # logb(a*b) <= la + lb + 1
+            tm.eq(v['es'], v['ea'] + v['eb']),                # the comprehension body
+            tm.ge(v['e_max'], v['es']), tm.ge(v['e_max'], v['e_c']),  # max(max(es), e_c)
+            tm.eq(v['n'], v['e_max'] - F - 1))                # the call-site argument
+    return v
+
+
+def _guarded_max(tm: TermManager, s: Z3Solver) -> tuple[Term, Term, int]:
+    """`x <= max(y, y + 5)` with `y <= 3`, and `x <= 2` under a literal."""
+    x, y, g = tm.var('x'), tm.var('y'), tm.literal()
+    _assume(s, tm.le(y, 3), tm.or_(tm.le(x, y), tm.le(x, y + 5)))
+    _assume(s, tm.le(x, 2), guard=(g,))
+    return x, y, g
 
 
 def _checks(solver) -> list:
@@ -41,174 +63,123 @@ class _Compacting(Z3Solver):
 
 
 class TestAnswers:
-    """The answers, on the shapes the store builds."""
+    """The answers, on the shapes the analysis builds."""
 
     def test_an_uncompacted_model_answers_alike(self):
         """`model.compact` is off for speed; the values read are the same."""
         answers = []
         for make in (Z3Solver, _Compacting):
-            with solver_factory(make):
-                s, v = TestFusedSum._store(24)
-                answers.append((s.prec(v['lp'], v['n'] + 1), s.prec(v['lc'], v['n'] + 1)))
+            tm, s = TermManager(), make()
+            v = _fused_sum(tm, s, 24)
+            answers.append(tuple(s.maximize([v['lp'] - v['n'], v['lc'] - v['n']])))
         assert answers[0] == answers[1] == (26, 25)
 
     def test_a_guard_binds_only_when_assumed(self):
-        s = _store()
-        x = s.var('x')
-        s.le(x, 10)
-        g = s.literal()
-        s.le(x, 3, guard=(g,))
-        assert s.maximum(x) == 10
-        assert s.maximum(x, frozenset({g})) == 3
+        tm, s = TermManager(), Z3Solver()
+        x, g = tm.var('x'), tm.literal()
+        _assume(s, tm.le(x, 10))
+        _assume(s, tm.le(x, 3), guard=(g,))
+        assert s.maximize([x]) == [10]
+        assert s.maximize([x], frozenset({g})) == [3]
 
     def test_a_guarded_max(self):
         """A `max` and a guard on one component, asked both ways around."""
-        s = _store()
-        x, y = s.var('x'), s.var('y')
-        s.le(y, 3)
-        s.le_max(x, [y, y + 5])
-        g = s.literal()
-        s.le(x, 2, guard=(g,))
-        assert s.maximum(x) == 8
-        assert s.maximum(x, frozenset({g})) == 2
-        assert s.maximum(x) == 8      # the literal is released after its query
+        tm, s = TermManager(), Z3Solver()
+        x, _, g = _guarded_max(tm, s)
+        assert s.maximize([x]) == [8]
+        assert s.maximize([x], frozenset({g})) == [2]
+        assert s.maximize([x]) == [8]      # the literal is released after its query
 
     def test_a_constant_term(self):
-        s = _store()
-        a = s.var('a')
-        s.le(a, 1)
-        assert s.maximum(a - a + 7) == 7
+        tm, s = TermManager(), Z3Solver()
+        a = tm.var('a')
+        _assume(s, tm.le(a, 1))
+        assert s.maximize([a - a + 7]) == [7]
 
     def test_the_fused_sum(self):
         for F in (13, 24, 35):
-            s, v = TestFusedSum._store(F)
-            s = _rebuilt(s)
-            assert s.prec(v['lp'], v['n'] + 1) == F + 2
-            assert s.prec(v['lc'], v['n'] + 1) == F + 1
+            tm, s = TermManager(), Z3Solver()
+            v = _fused_sum(tm, s, F)
+            assert s.maximize([v['lp'] - v['n'], v['lc'] - v['n']]) == [F + 2, F + 1]
 
     def test_a_decision_agrees_with_the_maximum(self):
-        s = _store()
-        x, y = s.var('x'), s.var('y')
-        s.le(y, 3)
-        s.le_max(x, [y, y + 5])
-        g = s.literal()
-        s.le(x, 2, guard=(g,))
+        tm, s = TermManager(), Z3Solver()
+        x, y, g = _guarded_max(tm, s)
         for term, k, lits in ((x, 8, ()), (x, 9, ()), (x, 2, (g,)), (x, 3, (g,)),
                               (x - y, 5, ()), (x - y, 6, ())):
-            assert s.reaches([(term, k)], frozenset(lits)) == (
-                s.maximum(term, frozenset(lits)) >= k), (term, k, lits)
+            (most,) = s.maximize([term], frozenset(lits))
+            assert s.reaches(term, k, frozenset(lits)) == (most >= k), (term, k, lits)
 
     def test_a_variable_nothing_constrains_reaches_anything(self):
-        """Asked of the backend directly: the store settles a free term
-        itself, so only a caller past it meets a component with nothing in
-        it."""
-        s = _store()
-        x = s.var('x')
-        assert s._solver.reaches(x, 10**6) is True
-        assert s._solver.reaches(x - x + 3, 4) is False
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        assert s.reaches(x, 10**6) is True
+        assert s.reaches(x - x + 3, 4) is False
 
     def test_an_unrelated_large_constant_costs_nothing(self):
         """A component's bounds come from its own constants: one far away
         must not widen another's search, or its box."""
-        s = _store()
-        x, big = s.var('x'), s.var('big')
-        s.le(big, 1 << 50)
-        s.ge(big, -(1 << 50))
-        s.le(x, 5)
-        assert s.maximum(x) == 5
-
-
-def _rebuilt(store: DigitBoundStore) -> DigitBoundStore:
-    """*store*'s constraints, restated into a store over a fresh solver."""
-    out = DigitBoundStore(solver=Z3Solver())
-    out._vars = store._vars
-    for c in store._constraints:
-        out._add(c)
-    return out
+        tm, s = TermManager(), Z3Solver()
+        x, big = tm.var('x'), tm.var('big')
+        _assume(s, tm.le(big, 1 << 50), tm.ge(big, -(1 << 50)), tm.le(x, 5))
+        assert s.maximize([x]) == [5]
 
 
 class TestStatistics:
     """The solver counts what it was told and what it was asked."""
 
     def test_stating_constraints_is_timed(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        x, y = s.var('x'), s.var('y')
-        g = s.literal()
-        s.le(x, 3)
-        s.eq(y, x)
-        s.le_max(x, [y, 4], guard=(g,))
-        st = solver.stats
-        assert st.queries == 0
-        assert st.solver_time > 0     # stating them is timed too
+        tm, s = TermManager(), Z3Solver()
+        _guarded_max(tm, s)
+        assert s.stats.queries == 0
+        assert s.stats.solver_time > 0     # stating them is timed too
 
     def test_queries_are_counted_and_timed(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        x = s.var('x')
-        s.le(x, 3)
-        s.maximum(x)
-        s.maximums([x + 1, x + 2])
-        st = solver.stats
-        assert st.queries == 2
-        assert st.solver_time > 0
-        assert st.degraded == 0
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        _assume(s, tm.le(x, 3))
+        s.maximize([x])
+        s.maximize([x + 1, x + 2])
+        assert s.stats.queries == 2
+        assert s.stats.solver_time > 0
+        assert s.stats.degraded == 0
 
     def test_each_query_is_traced(self):
-        solver = Z3Solver(keep_trace=True)
-        s = DigitBoundStore(solver=solver)
-        x, y, z = s.var('x'), s.var('y'), s.var('z')
-        s.le(x, 3)
-        s.le(y, x)
-        s.le(z, 9)
-        s.maximum(y)
-        s.maximum(z)
-        trace = solver.trace
+        tm, s = TermManager(), Z3Solver(keep_trace=True)
+        x, y, z = tm.var('x'), tm.var('y'), tm.var('z')
+        _assume(s, tm.le(x, 3), tm.le(y, x), tm.le(z, 9))
+        s.maximize([y])
+        s.maximize([z])
         # each query sees only its own component: {x, y}, then {z}
-        assert [q.constraints for q in trace] == [2, 1]
-        assert sum(q.seconds for q in trace) <= solver.stats.solver_time
+        assert [q.constraints for q in s.trace] == [2, 1]
+        assert sum(q.seconds for q in s.trace) <= s.stats.solver_time
 
     def test_a_query_leaves_components_apart(self):
-        solver = Z3Solver(keep_trace=True)
-        s = DigitBoundStore(solver=solver)
-        x, y, z = s.var('x'), s.var('y'), s.var('z')
-        s.le(x, 3)
-        s.le(y, x)
-        s.le(z, 9)
-        assert s.maximums([y, z]) == [3, 9]
-        s.maximum(z + 1)
-        trace = solver.trace
+        tm, s = TermManager(), Z3Solver(keep_trace=True)
+        x, y, z = tm.var('x'), tm.var('y'), tm.var('z')
+        _assume(s, tm.le(x, 3), tm.le(y, x), tm.le(z, 9))
+        assert s.maximize([y, z]) == [3, 9]
+        s.maximize([z + 1])
         # the query saw both components, and left them apart
-        assert [q.constraints for q in trace] == [3, 1]
+        assert [q.constraints for q in s.trace] == [3, 1]
 
     def test_queries_are_traced_only_when_asked(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        x = s.var('x')
-        s.le(x, 3)
-        s.maximum(x)
-        s.reaches([(x, 9)])
-        assert solver.stats.queries == 2
-        assert solver.trace == []
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        _assume(s, tm.le(x, 3))
+        s.maximize([x])
+        s.reaches(x, 9)
+        assert s.stats.queries == 2
+        assert s.trace == []
 
     def test_a_decision_is_one_query(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        x = s.var('x')
-        s.le(x, 3)
-        checks = _checks(solver)
-        assert s.reaches([(x, 3)])
-        assert solver.stats.queries == 1
+        tm, s = TermManager(), Z3Solver()
+        x = tm.var('x')
+        _assume(s, tm.le(x, 3))
+        checks = _checks(s)
+        assert s.reaches(x, 3)
+        assert s.stats.queries == 1
         assert len(checks) == 1
-
-    def test_a_cached_answer_does_not_reach_the_solver(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        x = s.var('x')
-        s.le(x, 3)
-        s.maximum(x)
-        s.maximum(x)
-        assert solver.stats.queries == 1
 
 
 class TestStatsSum:
@@ -223,34 +194,30 @@ class TestStatsSum:
 class TestChoosingABackend:
 
     def test_z3_by_default(self):
-        assert isinstance(DigitBoundStore()._solver, Z3Solver)
+        assert isinstance(System().solver, Z3Solver)
 
     def test_a_block_chooses_and_keeps_its_solvers(self):
         make = partial(Z3Solver, timeout_ms=5)
         with solver_factory(make) as solvers:
-            a, b = DigitBoundStore(), DigitBoundStore()
-        assert solvers == [a._solver, b._solver]
-        assert a._solver.timeout_ms == 5
+            a, b = System(), System()
+        assert solvers == [a.solver, b.solver]
+        assert isinstance(a.solver, Z3Solver) and a.solver.timeout_ms == 5
         # and only inside it
-        assert DigitBoundStore()._solver.timeout_ms != 5
+        assert default_solver().timeout_ms != 5
 
     def test_a_handed_solver_wins(self):
         solver = Z3Solver()
         with solver_factory(Z3Solver) as solvers:
-            s = DigitBoundStore(solver=solver)
-        assert s._solver is solver
+            sys = System(solver)
+        assert sys.solver is solver
         assert solvers == []
 
 
-def _tradeoff(s: DigitBoundStore):
+def _tradeoff(tm: TermManager, s: Z3Solver) -> list[Term]:
     """Two variables whose extremes are never attained together: `msb` reaches
     10 only where `lsb >= 2`, and `lsb` reaches -5 only where `msb <= 3`."""
-    msb, lsb = s.var('msb'), s.var('lsb')
-    s.ge(msb, 0)
-    s.le(msb, 10)
-    s.ge(lsb, -5)
-    s.le(lsb, 5)
-    s.le(msb - lsb, 8)
+    msb, lsb = tm.var('msb'), tm.var('lsb')
+    _assume(s, tm.ge(msb, 0), tm.le(msb, 10), tm.ge(lsb, -5), tm.le(lsb, 5), tm.le(msb - lsb, 8))
     return [msb - lsb + 1, -lsb, msb]
 
 
@@ -258,48 +225,36 @@ class TestMaximizeAll:
     """Several objectives asked together, each answered as if alone."""
 
     def test_each_is_its_own_maximum(self):
-        s = _store()
-        terms = _tradeoff(s)
-        assert s.maximums(terms) == [9, 5, 10]
-        alone = _store()
-        assert [alone.maximum(t) for t in _tradeoff(alone)] == [9, 5, 10]
+        tm, s = TermManager(), Z3Solver()
+        terms = _tradeoff(tm, s)
+        assert s.maximize(terms) == [9, 5, 10]
+        tm, alone = TermManager(), Z3Solver()
+        assert [alone.maximize([t])[0] for t in _tradeoff(tm, alone)] == [9, 5, 10]
 
     def test_an_unsatisfiable_system_bounds_every_one_below(self):
-        s = _store()
-        terms = _tradeoff(s)
-        s.le(terms[2], -1)
-        assert s.maximums(terms) == [-math.inf] * 3
+        tm, s = TermManager(), Z3Solver()
+        terms = _tradeoff(tm, s)
+        _assume(s, tm.le(terms[2], -1))
+        assert s.maximize(terms) == [-math.inf] * 3
 
     def test_they_are_one_query(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        s.maximums(_tradeoff(s))
-        assert solver.stats.queries == 1
-
-    def test_settled_terms_do_not_reach_the_solver(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        terms = _tradeoff(s)
-        s.maximum(terms[2])
-        free = s.var('free')
-        assert s.maximums([*terms, free, terms[0]]) == [9, 5, 10, math.inf, 9]
-        # `msb` alone, then the other two together
-        assert solver.stats.queries == 2
+        tm, s = TermManager(), Z3Solver()
+        s.maximize(_tradeoff(tm, s))
+        assert s.stats.queries == 1
 
     def test_bisection_searches_each_in_turn(self):
-        solver = Z3Solver()
-        s = DigitBoundStore(solver=solver)
-        checks = _checks(solver)
-        assert s.maximums(_tradeoff(s)) == [9, 5, 10]
-        assert solver.stats.queries == 1
+        tm, s = TermManager(), Z3Solver()
+        terms = _tradeoff(tm, s)
+        checks = _checks(s)
+        assert s.maximize(terms) == [9, 5, 10]
+        assert s.stats.queries == 1
         assert len(checks) > 3   # several checks per objective
 
     def test_an_unbounded_objective_is_inf(self):
-        s = _store()
-        x, y = s.var('x'), s.var('y')
-        s.le(x, 3)
-        s.ge(y, 0)
-        assert s.maximums([x, y, -y]) == [3, math.inf, 0]
+        tm, s = TermManager(), Z3Solver()
+        x, y = tm.var('x'), tm.var('y')
+        _assume(s, tm.le(x, 3), tm.ge(y, 0))
+        assert s.maximize([x, y, -y]) == [3, math.inf, 0]
 
 
 class TestTermManager:
@@ -448,3 +403,101 @@ class TestFacts:
         found = s.find(x, 5)
         assert found is not None and 5 <= found <= 7
         assert s.find(x, 8) is None
+
+
+class TestTerm:
+    """Affine arithmetic: ``==`` is structural, never a constraint."""
+
+    def test_arithmetic_collects_coefficients(self):
+        tm = TermManager()
+        a, b = tm.var('a'), tm.var('b')
+        assert a + a == a * 2
+        assert a + b - b == a
+        assert 3 - a == -a + 3
+        # ordered by creation, not by `id()`
+        assert b + a == a + b
+
+
+class TestSearch:
+    """A maximum starts from the bound propagation gives it, or a proven one
+    handed in, and bisects from there; a decision past either needs no check."""
+
+    @staticmethod
+    def _solver(*facts: Formula) -> Z3Solver:
+        s = Z3Solver()
+        for f in facts:
+            s.assume(Fact(f))
+        return s
+
+    def test_an_exact_propagated_bound_costs_one_check(self):
+        tm = TermManager()
+        x, y = tm.var('x'), tm.var('y')
+        s = self._solver(tm.le(x, 10), tm.le(y, x - 2))
+        assert s.maximize([y]) == [8]
+        assert (s.stats.checks, s.stats.confirmed) == (1, 1)
+
+    def test_a_refutation_past_a_propagated_bound_costs_none(self):
+        tm = TermManager()
+        x = tm.var('x')
+        s = self._solver(tm.le(x, 10))
+        assert s.reaches(x, 11) is False
+        assert s.stats.checks == 0
+
+    def test_a_guarded_bound_propagates_where_its_literal_holds(self):
+        tm = TermManager()
+        x, y, g = tm.var('x'), tm.var('y'), tm.literal()
+        s = self._solver(tm.le(x, 10), tm.le(y, x))
+        s.assume(Fact(tm.le(x, 3), guard=(g,)))
+        assert s.maximize([y]) == [10]
+        assert s.maximize([y], frozenset({g})) == [3]
+        s.establish(g)
+        assert s.maximize([y]) == [3]
+        assert s.stats.confirmed == 3
+
+    def test_an_unbounded_objective_costs_two_checks(self):
+        tm = TermManager()
+        x, y = tm.var('x'), tm.var('y')
+        s = self._solver(tm.ge(x, 0), tm.le(y, 2 ** 400))
+        assert s.maximize([x]) == [math.inf]
+        assert s.stats.checks == 2
+
+    def test_an_unsatisfiable_cycle_stops(self):
+        tm = TermManager()
+        x, y = tm.var('x'), tm.var('y')
+        s = self._solver(tm.le(x, 100), tm.le(y, x - 1), tm.le(x, y - 1))
+        assert s.maximize([x]) == [-math.inf]
+
+    @staticmethod
+    def _tradeoff(tm: TermManager) -> tuple[Z3Solver, Term, Term]:
+        """`x <= 5`, which propagation alone puts at 10."""
+        x, y = tm.var('x'), tm.var('y')
+        s = TestSearch._solver(tm.le(x + y, 10), tm.le(x, y), tm.ge(x, 0), tm.ge(y, 0))
+        return s, x, y
+
+    def test_an_exact_bound_handed_in_costs_one_check(self):
+        s, x, _ = self._tradeoff(TermManager())
+        assert s.maximize([x], above=[5]) == [5]
+        assert (s.stats.checks, s.stats.confirmed) == (1, 1)
+
+    def test_a_loose_bound_handed_in_gives_the_same_answer(self):
+        tm = TermManager()
+        s, x, y = self._tradeoff(tm)
+        s.assume(Fact(tm.le(x + y, 6)))
+        assert s.maximize([x], above=[5]) == [3]
+        assert s.stats.confirmed == 0
+
+    CASES = (
+        # far below where a probe starts: reading it as unsatisfiable, or as
+        # anything below itself, would be unsound
+        ('deeply negative', lambda tm, x: ([tm.le(x, -5_000_000)], x), -5_000_000),
+        ('large finite', lambda tm, x: ([tm.le(x, 9_000_000)], x), 9_000_000),
+        # a coefficient need not be a unit, and the ceiling must reach past one
+        ('scaled objective', lambda tm, x: ([tm.le(x, 1), tm.ge(x, 0)], x * 100), 100),
+        ('scaled constraint', lambda tm, x: ([tm.le(x * 7, 70), tm.ge(x, 0)], x), 10),
+    )
+
+    @pytest.mark.parametrize('name,build,want', CASES, ids=[c[0] for c in CASES])
+    def test_bisection_finds_the_maximum(self, name, build, want):
+        tm = TermManager()
+        facts, obj = build(tm, tm.var('x'))
+        assert self._solver(*facts).maximize([obj]) == [want]
