@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 import fpy2 as fp
 from fpy2.analysis import FormatInfer, memo
 from fpy2.analysis.digit_bound import DigitBoundAnalysis, DigitBounds, Z3Solver
-from fpy2.analysis.digit_bound.solver import Fact, Formula, Status
+from fpy2.analysis.digit_bound.solver import Formula, Status
 from fpy2.analysis.digit_bound.system import Num, System
 from fpy2.analysis.format_infer import AbstractFormat
 from fpy2.ast.fpyast import Call, Expr, ForStmt, FuncDef, ListComp, WhileStmt
@@ -320,9 +320,9 @@ def _not_models(db: DigitBoundAnalysis, ast: FuncDef, finished: list[dict[Expr, 
     in_loops._visit_function(ast, None)
 
     def holds(claim: Formula) -> bool:
-        g, w = system.terms.literal(), system.fresh('witness')
-        system.solver.assume(Fact(system.terms.and_(claim, system.terms.eq(w, 0)), guard=(g,)))
-        return claim is not False and system.solver.reaches(w, 0, frozenset({g}))
+        g = system.terms.literal()
+        system.solver.assume(system.terms.implies(system.terms.lit(g), claim))
+        return claim is not False and system.solver.satisfiable(frozenset({g}))
 
     bad = []
     for values in finished:

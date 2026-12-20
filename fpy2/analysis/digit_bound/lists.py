@@ -6,10 +6,8 @@ what it holds is `heap[obj]`, its `Contents`: a function from an index to an
 element.  A store replaces what the object holds, so every name for it reads
 the new element.  Elements are made when first read, at whatever index term,
 and named by uninterpreted functions of the index, so two index terms equal
-at run time name equal values.
-
-A fact about every element of a list is kept as such and stated at the index
-terms where it can matter (`saturate`).
+at run time name equal values.  Facts about every element of a list are
+:mod:`elements`'s; the rules for a list as a whole, :mod:`reductions`'.
 """
 
 import math
@@ -18,8 +16,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from .arith import Arith
-from .rounding import Fmt, Rounder, plain_specials
 from .solver import (
     And,
     Atom,
@@ -34,6 +30,7 @@ from .solver import (
     Pred,
     Select,
     Term,
+    TermManager,
     _Var,
 )
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
@@ -155,16 +152,6 @@ class Lazy:
         return self.result
 
 
-@dataclass
-class _Fact:
-    index: int
-    fn: Contents
-    lo: IntTerm
-    hi: IntTerm
-    guard: list[Formula]
-    fact: Callable[[object], Formula]
-
-
 type _Read = tuple[int, Hashable]
 """A list's contents (by id), and an index's key."""
 
@@ -172,18 +159,12 @@ type _Read = tuple[int, Hashable]
 class Lists:
     """Lists, and the values that may hold them, over a :class:`System`."""
 
-    DEPTH = 2
-    """Generations of index terms a "for every index" fact is stated at."""
-    SUM_UNROLL = 1024
-    """A sum whose every partial sum is rounded is followed up to this many
-    elements."""
     ARMS = 16
     """A merge of branches with more arms than this (:attr:`Num.arms`) is
     joined: a value of which only what format inference has is known."""
 
     sys: System
-    arith: Arith
-    rounder: Rounder
+    terms: TermManager
     heap: dict[ListObject, Contents]
     births: int
     frozen: set[ListObject]
@@ -206,22 +187,25 @@ class Lists:
     reads: dict[_Read, set[_Read]]
     """Which elements each element is built from."""
     stack: list[set[_Read]]
+    """The reads of each element being made, innermost last."""
     read_at: dict[int, dict[Hashable, IntTerm]]
     """Where each list's contents (by id) are read."""
     _contents: dict[int, Contents]
     """The contents `read_at` and `reads` name, kept so their ids stay theirs."""
     universe: dict[Hashable, IntTerm]
-    gen: dict[Hashable, int]
-    cur_gen: int
-    facts: list[_Fact]
-    _done: set[tuple[int, Hashable]]
+    """Every index term read at, by key."""
+    born_at: dict[Hashable, int]
+    """The generation each index term was first read in: the original
+    program's are 0, those a fact about every element was stated at one more
+    than the term it was instantiated from."""
+    generation: int
+    """The generation of what is being read."""
     news: int
-    _saturated: int
+    """Reads and facts about every element so far: what saturation waits on."""
 
-    def __init__(self, arith: Arith, rounder: Rounder) -> None:
-        self.sys = arith.sys
-        self.arith = arith
-        self.rounder = rounder
+    def __init__(self, sys: System) -> None:
+        self.sys = sys
+        self.terms = self.sys.terms
         self.heap = {}
         self.births = 0
         self.frozen = set()
@@ -239,12 +223,9 @@ class Lists:
         self.read_at = {}
         self._contents = {}
         self.universe = {}
-        self.gen = {}
-        self.cur_gen = 0
-        self.facts = []
-        self._done = set()
+        self.born_at = {}
+        self.generation = 0
         self.news = 0
-        self._saturated = -1
 
     # -- index terms -------------------------------------------------------
 
@@ -255,7 +236,9 @@ class Lists:
         lo: int | float = t.const
         hi: int | float = t.const
         for a, c in t.coeffs:
-            a_lo, a_hi = self.ranges.get(a.index, (-math.inf, math.inf)) if isinstance(a, _Var) else (-math.inf, math.inf)
+            a_lo, a_hi = (-math.inf, math.inf)
+            if isinstance(a, _Var):
+                a_lo, a_hi = self.ranges.get(a.index, (-math.inf, math.inf))
             ends = (c * a_lo, c * (a_hi - 1)) if c > 0 else (c * (a_hi - 1), c * a_lo)
             lo, hi = lo + ends[0], hi + ends[1]
         return lo, hi + 1
@@ -281,7 +264,7 @@ class Lists:
         a, b = self.affine(j), self.affine(k)
         if a[0] == b[0]:
             return a[1] == b[1]
-        return self.sys.terms.eq(j, k)
+        return self.terms.eq(j, k)
 
     def generic(self, n: IntTerm) -> Term:
         """The index of a body evaluated once for all *n* of its iterations:
@@ -294,7 +277,7 @@ class Lists:
             ((atom, _),) = g.coeffs
             if isinstance(n, int):
                 # there is such an iteration: `n` is not 0
-                self.sys.state(self.sys.terms.and_(self.sys.terms.ge(g, 0), self.sys.terms.lt(g, n)))
+                self.sys.state(self.terms.and_(self.terms.ge(g, 0), self.terms.lt(g, n)))
                 self.ranges[atom.index] = (0, n)
             else:
                 self.ranges[atom.index] = (0, math.inf)
@@ -332,7 +315,7 @@ class Lists:
         if isinstance(v, Unknown):
             # a list nothing is known of: not even its length
             n = self.symbol('len', 0, math.inf)
-            self.sys.state(self.sys.terms.ge(n, 0))
+            self.sys.state(self.terms.ge(n, 0))
             return Contents(n, lambda j: ANY, [])
         if isinstance(v, ListObject):
             return self.holds(v)
@@ -372,8 +355,7 @@ class Lists:
 
     def merge(self, c: Formula, a: object, b: object) -> object:
         """`a if c else b`."""
-        sys = self.sys
-        known = sys.truth(c)
+        known = self.sys.truth(c)
         if known is not None:
             return a if known else b
         if isinstance(a, Lazy):
@@ -394,7 +376,7 @@ class Lists:
             if not (isinstance(other, Num) or is_formula(other)):
                 return ANY
             # a value nothing is known of there, the known one elsewhere
-            some = self.loosen(sys.num('any')) if isinstance(other, Num) else sys.flag()
+            some = self.loosen(self.sys.num('any')) if isinstance(other, Num) else self.sys.flag()
             return self.loosen(self.merge(c, some if a is ANY else a, some if b is ANY else b))
         if isinstance(a, Num) and isinstance(b, Num):
             arms = a.arms + b.arms
@@ -402,30 +384,30 @@ class Lists:
                 # too many for a refutation to walk: let them go, as the loop
                 # rule lets go of what a body assigns
                 return ANY
-            r = sys.merge_nums(c, a, b)
+            r = self.sys.merge_nums(c, a, b)
             if r is not a:
                 r.arms = arms
             return r
         if is_formula(a) and is_formula(b):
-            return sys.terms.select(c, as_formula(a), as_formula(b))
+            return self.terms.select(c, as_formula(a), as_formula(b))
         if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
             return tuple(self.merge(c, x, y) for x, y in zip(a, b, strict=True))
         if isinstance(a, (ListObject, Either)) and isinstance(b, (ListObject, Either)):
-            return Either(c, a, b, list(sys.guard))
+            return Either(c, a, b, list(self.sys.guard))
         raise Unsupported(f'one of a {type(a).__name__} and a {type(b).__name__}')
 
     def as_num(self, v: object) -> Num:
+        """*v* as a number: one made from nothing where nothing is known of it."""
         if isinstance(v, Num):
             return v
         if isinstance(v, Unknown):
-            return self.sys.num('any')
+            return self.loosen(self.sys.num('unk'))
         raise Unsupported(f'not a number: {type(v).__name__}')
 
     # -- reading and storing -----------------------------------------------
 
     def at(self, lst: object, t: IntTerm, generic: bool = False) -> object:
         """Element *t* of the list *lst*."""
-        sys = self.sys
         if isinstance(lst, Unknown):
             return ANY
         fn = self.content(lst)
@@ -440,7 +422,7 @@ class Lists:
             self.note_reads(self.reads[me])
             return fn.memo[key]
         self.universe[key] = t
-        self.gen[key] = min(self.gen.get(key, self.cur_gen), self.cur_gen)
+        self.born_at[key] = min(self.born_at.get(key, self.generation), self.generation)
         self.news += 1
         if fn.patch is not None:
             # a change is read back directly where the reader knows whether it happened
@@ -454,14 +436,14 @@ class Lists:
                     self.stack.pop()
                 self.note_reads(mine)
                 return v
-        inside = [] if self.within(t, 0, fn.n) else [sys.terms.and_(sys.terms.ge(t, 0), sys.terms.lt(t, fn.n))]
+        inside = [] if self.within(t, 0, fn.n) else [self.terms.and_(self.terms.ge(t, 0), self.terms.lt(t, fn.n))]
         mine = self.reads[me] = {me}
         self.stack.append(mine)
         saved, born = self.covering, self.births
         self.covering = saved and generic
         try:
             # an element is what it is wherever its list is, whoever asks
-            with sys.guarded(fn.guard + inside):
+            with self.sys.guarded(fn.guard + inside):
                 v = fn.f(t)
                 if not isinstance(t, int) and self.made_since(v, born):
                     raise Unsupported('a list made for each element, at an index that is not known')
@@ -476,15 +458,13 @@ class Lists:
 
     def assumptions(self, depth: int) -> list[Formula]:
         """What was assumed since the guard was *depth* long."""
-        sys = self.sys
-        return [c for c, assumed in zip(sys.guard[depth:], sys.assumed[depth:], strict=True) if assumed]
+        return [c for c, assumed in zip(self.sys.guard[depth:], self.sys.assumed[depth:], strict=True) if assumed]
 
     def once_past(self, past: Formula | None, guard: list[Formula], needed: list[Formula]) -> None:
         """Making one element (or one iteration) needed *needed* to go on:
         they hold once the program is *past* making them all."""
         if past is not None and needed:
-            sys = self.sys
-            sys.state(sys.terms.implies(sys.terms.and_(*guard, past), sys.terms.and_(*needed)))
+            self.sys.state(self.terms.implies(self.terms.and_(*guard, past), self.terms.and_(*needed)))
 
     def note_reads(self, reads: set[_Read]) -> None:
         """Whatever is being evaluated is built from *reads* too."""
@@ -514,34 +494,34 @@ class Lists:
             booleans = {ElementKind.NUM: (False, False, True, True, True), ElementKind.INT: (False, True, True),
                         ElementKind.BOOL: (True,)}[kind]
             fn.kind = kind
-            fn.funcs = tuple(self.sys.terms.function(f'element{i}', 1, b) for i, b in enumerate(booleans))
+            fn.funcs = tuple(self.terms.function(f'element{i}', 1, b) for i, b in enumerate(booleans))
         # only names, so stated outright: nothing else speaks of them
         if kind is ElementKind.BOOL:
             b = as_formula(v)
-            named = self.sys.terms.pred(fn.funcs[0], t)
-            self.sys.state(self.sys.terms.iff(named, b))
+            named = self.terms.pred(fn.funcs[0], t)
+            self.sys.state(self.terms.iff(named, b))
             return b if isinstance(b, bool) else named
         assert isinstance(v, Num)
         if kind is ElementKind.INT:
             assert v.val is not None and v.lim is not None
-            val = self.sys.terms.app(fn.funcs[0], t)
-            below, above = (self.sys.terms.pred(f, t) for f in fn.funcs[1:])
-            self.sys.state(self.sys.terms.eq(val, v.val))
-            self.sys.state(self.sys.terms.iff(below, v.lim[0]))
-            self.sys.state(self.sys.terms.iff(above, v.lim[1]))
+            val = self.terms.app(fn.funcs[0], t)
+            below, above = (self.terms.pred(f, t) for f in fn.funcs[1:])
+            self.sys.state(self.terms.eq(val, v.val))
+            self.sys.state(self.terms.iff(below, v.lim[0]))
+            self.sys.state(self.terms.iff(above, v.lim[1]))
             if isinstance(v.val, int) and v.lim == (True, True):
                 r = v
             else:
                 r = self.sys.integer(_keep_int(v.val, val), _keep(v.lim[0], below), _keep(v.lim[1], above))
         else:
             assert v.msb is not None and v.lsb is not None and v.z is not None
-            msb, lsb = (self.sys.terms.app(f, t) for f in fn.funcs[:2])
-            z, fin, nan = (self.sys.terms.pred(f, t) for f in fn.funcs[2:])
-            self.sys.state(self.sys.terms.eq(msb, v.msb))
-            self.sys.state(self.sys.terms.eq(lsb, v.lsb))
-            self.sys.state(self.sys.terms.iff(z, v.z))
-            self.sys.state(self.sys.terms.iff(fin, v.fin))
-            self.sys.state(self.sys.terms.iff(nan, v.nan))
+            msb, lsb = (self.terms.app(f, t) for f in fn.funcs[:2])
+            z, fin, nan = (self.terms.pred(f, t) for f in fn.funcs[2:])
+            self.sys.state(self.terms.eq(msb, v.msb))
+            self.sys.state(self.terms.eq(lsb, v.lsb))
+            self.sys.state(self.terms.iff(z, v.z))
+            self.sys.state(self.terms.iff(fin, v.fin))
+            self.sys.state(self.terms.iff(nan, v.nan))
             r = Num(_keep_int(v.msb, msb), _keep_int(v.lsb, lsb), _keep(v.z, z), _keep(v.fin, fin),
                     _keep(v.nan, nan), v.neg, q=v.q)
         r.arms = v.arms
@@ -552,12 +532,11 @@ class Lists:
     def store(self, lst: object, k: IntTerm, v: object, cond: Formula = True) -> None:
         """`lst[k] = v` where *cond* and the conditions in force hold.  The
         object changes, so every name for it reads the new element."""
-        sys = self.sys
         if isinstance(lst, Lazy):
             lst = lst.get()
         if isinstance(lst, Either):
-            self.store(lst.a, k, v, sys.terms.and_(cond, lst.c))
-            self.store(lst.b, k, v, sys.terms.and_(cond, sys.terms.not_(lst.c)))
+            self.store(lst.a, k, v, self.terms.and_(cond, lst.c))
+            self.store(lst.b, k, v, self.terms.and_(cond, self.terms.not_(lst.c)))
             return
         if not isinstance(lst, ListObject):
             raise Unsupported('a store into a list nothing is known of')
@@ -571,7 +550,8 @@ class Lists:
         there = set(old.guard)
         # where the store happens: the tests around it (what was assumed holds
         # wherever the program goes on)
-        conds = [c for c, assumed in zip(sys.guard, sys.assumed, strict=True) if not assumed and c not in there]
+        conds = [c for c, assumed in zip(self.sys.guard, self.sys.assumed, strict=True)
+                 if not assumed and c not in there]
         self.heap[lst] = self.patched(old, lambda j: [cond, *conds, self.eq_index(j, k)], lambda j: v)
         if self.stored is not None:
             self.stored.setdefault(lst, []).append((k, cond, conds, v))
@@ -579,8 +559,7 @@ class Lists:
     def patched(self, old: Contents, when: Callable[[IntTerm], list[Formula]],
                 new: Callable[[IntTerm], object]) -> Contents:
         """*old* after a change: element `j` is `new(j)` where `when(j)` holds."""
-        terms = self.sys.terms
-        return Contents(old.n, lambda j: self.merge(terms.and_(*when(j)), new(j), self.at(old, j)), old.guard,
+        return Contents(old.n, lambda j: self.merge(self.terms.and_(*when(j)), new(j), self.at(old, j)), old.guard,
                         patch=Patch(when, new, old))
 
     def all_true(self, conds: list[Formula]) -> bool | None:
@@ -600,7 +579,7 @@ class Lists:
                 return items[j]
             v = items[-1]
             for k in range(len(items) - 2, -1, -1):
-                v = self.merge(self.sys.terms.eq(j, k), items[k], v)
+                v = self.merge(self.terms.eq(j, k), items[k], v)
             return v
         return Contents(len(items), f, list(self.sys.guard))
 
@@ -615,214 +594,6 @@ class Lists:
             made = {o: fn for o, fn in self.heap.items() if o not in heap}
             self.heap = saved
             self.heap.update(made)
-
-    # -- facts about every element -----------------------------------------
-
-    def witness(self, fn: Contents) -> object:
-        """Some element of *fn*, at an index of its own; of a list of one, the
-        one there is."""
-        sys, terms = self.sys, self.sys.terms
-        w: IntTerm
-        if isinstance(fn.n, int) and fn.n == 1:
-            w = 0
-        elif isinstance(fn.n, int):
-            w = self.symbol('w', 0, fn.n)
-            sys.state(terms.and_(terms.ge(w, 0), terms.lt(w, fn.n)))
-        else:
-            w = self.symbol('w', 0, math.inf)
-            sys.state(terms.implies(terms.gt(fn.n, 0), terms.and_(terms.ge(w, 0), terms.lt(w, fn.n))))
-        saved, self.covering = self.covering, False
-        try:
-            return self.at(fn, w)
-        finally:
-            self.covering = saved
-
-    def every(self, fn: Contents, fact: Callable[[object], Formula]) -> None:
-        """`fact(element)` holds of every element of *fn*: of the list by its
-        own indices and, where it is a window, of the list it is a window of."""
-        spans: list[tuple[Contents, IntTerm, IntTerm]] = [(fn, 0, fn.n)]
-        if fn.view is not None:
-            spans.append(fn.span())
-        for of, lo, hi in spans:
-            self.news += 1
-            self.facts.append(_Fact(len(self.facts), of, lo, hi, list(self.sys.guard), fact))
-
-    def candidates(self, fn: Contents) -> dict[Hashable, IntTerm]:
-        """The index terms at which a fact about every element of *fn* can
-        matter: those `j` for which `fn[j]` is built from a list element the
-        system already mentions.
-
-        One element of *fn*, at a bare symbol `s`, says how: it reads `ys[a*s
-        + r]`.  Wherever `ys` is read at some `u`, `j = (u - r) / a` is such
-        an index -- the instantiation set of the array property fragment."""
-        mine = self.read_at.get(id(fn), {})
-        out = dict(mine)
-        ref = next(((key, t) for key, t in mine.items()
-                    if isinstance(t, Term) and _bare(t) and (id(fn), key) in self.reads), None)
-        if ref is None:
-            return out
-        ref_key, ref_t = ref
-        ((s, _),) = ref_t.coeffs
-        for other, key in self.reads[id(fn), ref_key]:
-            if key not in self.universe:
-                continue
-            u_coeffs, u_const = self.affine(self.universe[key])
-            a = u_coeffs.get(s)
-            if not a:
-                continue
-            for v in self.read_at.get(other, {}).values():
-                w_coeffs, w_const = self.affine(v)
-                cs = {x: w_coeffs.get(x, 0) - c for x, c in u_coeffs.items() if x != s}
-                cs.update({x: c for x, c in w_coeffs.items() if x not in u_coeffs or x == s})
-                cs = {x: c for x, c in cs.items() if c}
-                c = w_const - u_const
-                if c % a or any(x % a for x in cs.values()):
-                    continue
-                t: IntTerm = c // a
-                for x, k in cs.items():
-                    t = Term(((x, 1),), 0) * (k // a) + t
-                t = value(t)
-                if t in out or (len(cs) > 1 and t not in self.universe):
-                    # known, or a mix of unrelated indices
-                    continue
-                out[t] = t
-        return out
-
-    def saturate(self) -> None:
-        """State each "for every index" fact at each index where it can matter,
-        to a fixed point.  Each is stated where the index is one of the
-        list's, so where it is stated costs precision only.  A term reached
-        only through `DEPTH` instantiations gets none of its own, which keeps
-        this finite."""
-        sys, terms = self.sys, self.sys.terms
-        progress = self._saturated != self.news
-        while progress:
-            progress = False
-            where: dict[int, dict[Hashable, IntTerm]] = {}
-            for fact in list(self.facts):
-                if id(fact.fn) not in where:
-                    where[id(fact.fn)] = self.candidates(fact.fn)
-                for key, t in where[id(fact.fn)].items():
-                    if (fact.index, key) in self._done:
-                        continue
-                    depth = self.gen.get(key, self.cur_gen + 1)
-                    inside = self.within(t, fact.lo, fact.hi)
-                    if depth >= self.DEPTH or inside is False:
-                        # too far removed, or never an index of this list
-                        continue
-                    self._done.add((fact.index, key))
-                    progress = True
-                    saved = self.covering, self.cur_gen
-                    self.covering, self.cur_gen = False, depth + 1
-                    try:
-                        bounds = [] if inside else [terms.and_(terms.ge(t, fact.lo), terms.lt(t, fact.hi))]
-                        with sys.guarded(fact.guard + bounds):
-                            sys.hold(fact.fact(self.at(fact.fn, t)))
-                    except Unsupported:
-                        # an element there is no rule for: nothing is said of it
-                        pass
-                    finally:
-                        self.covering, self.cur_gen = saved
-        self._saturated = self.news
-
-    # -- a list as a whole -------------------------------------------------
-
-    def total(self, fn: Contents, fmt: Fmt | None) -> object:
-        """`sum(fn)` under *fmt*: the first element, then each partial sum
-        rounded."""
-        sys, terms = self.sys, self.sys.terms
-        n = fn.n
-        if isinstance(n, int) and n <= 1:
-            # nothing is added: nothing is rounded
-            return self.as_num(self.at(fn, 0)) if n else sys.const(0)
-        # onto a grid with no top (a value put in place of an infinity is not
-        # among the elements)
-        grid = (fmt is not None and fmt.prec is None and fmt.top == (None, None) and fmt.least is not None
-                and plain_specials(fmt))
-        if fmt is not None and not grid:
-            if not isinstance(n, int) or n > self.SUM_UNROLL:
-                return ANY
-            r = self.as_num(self.at(fn, 0))
-            for k in range(1, n):
-                r = self.rounder.rounded(self.arith.plus(r, self.as_num(self.at(fn, k))), fmt)
-            return r
-        # as wide as the widest element and the carries; with digits only
-        # where some element has, and then no finer than the finest
-        hi = sys.digits(self.as_num(self.witness(fn)))
-        lo = sys.digits(self.as_num(self.witness(fn)))
-        r = sys.num('sum')
-        assert hi.msb is not None and lo.lsb is not None and r.msb is not None and r.lsb is not None
-        many: Formula = True if isinstance(n, int) else terms.ge(n, 2)
-        facts = [sys.has_digits(hi), sys.has_digits(lo), terms.ge(r.lsb, lo.lsb)]
-        if isinstance(n, int):
-            carries = math.ceil(math.log2(n))
-            if grid and fmt is not None and fmt.carry:
-                # each rounding moves a partial sum by less than a grid step
-                assert fmt.least is not None
-                facts.append(terms.or_(terms.le(r.msb, hi.msb + 1 + carries), terms.le(r.msb, fmt.least + carries)))
-            else:
-                facts.append(terms.le(r.msb, hi.msb + carries))
-        if grid and fmt is not None:
-            assert fmt.least is not None
-            facts.append(terms.implies(many, terms.ge(r.lsb, fmt.least)))
-        sys.hold(terms.and_(terms.implies(r.fin, hi.fin), terms.implies(sys.has_digits(r), terms.and_(*facts))))
-        return r if isinstance(n, int) else self.merge(terms.gt(n, 0), r, sys.const(0))
-
-    def extreme(self, fn: Contents, greatest: bool) -> object:
-        """`max(fn)` (or `min`): one of the elements; of integers, no less than
-        any."""
-        sys, terms = self.sys, self.sys.terms
-        if isinstance(fn.n, int) and fn.n == 0:
-            # of no elements it is an error
-            sys.assume(False)
-            return ANY
-        sys.assume(True if isinstance(fn.n, int) else terms.gt(fn.n, 0))
-        w = self.witness(fn)
-        if not isinstance(w, Num) or w.val is None:
-            return w
-        assert w.lim is not None
-        m = sys.fresh('max')
-        below, above = w.lim
-
-        def over(v: object) -> Formula:
-            """The element *v* is no greater than it (no less, for `min`),
-            infinities included."""
-            if not isinstance(v, Num) or v.val is None or v.lim is None:
-                return True
-            lo, hi = v.lim
-            bound = terms.ge(m, v.val) if greatest else terms.le(m, v.val)
-            return terms.and_(
-                terms.implies(terms.and_(lo, hi, below, above), bound),
-                terms.implies(hi, above) if greatest else terms.implies(lo, below),
-                terms.implies(below, lo) if greatest else terms.implies(above, hi),
-                # a NaN makes it one
-                terms.implies(terms.and_(terms.not_(lo), terms.not_(hi)),
-                              terms.and_(terms.not_(below), terms.not_(above))),
-            )
-
-        self.every(fn, over)
-        sys.hold(terms.implies(terms.and_(below, above), terms.eq(m, w.val)))
-        return sys.integer(m, below, above)
-
-    def any_all(self, fn: Contents, any_: bool) -> Formula:
-        """`any(fn)`: true only where its witness is, and wherever an element
-        is; `all(fn)` the other way around."""
-        sys, terms = self.sys, self.sys.terms
-        if isinstance(fn.n, int) and fn.n == 0:
-            return not any_
-        w = self.witness(fn)
-        b = sys.flag()
-        if not is_formula(w):
-            return b
-        wf = as_formula(w)
-        some: Formula = True if isinstance(fn.n, int) else terms.gt(fn.n, 0)
-        if any_:
-            sys.hold(terms.implies(b, terms.and_(some, wf)))
-            self.every(fn, lambda v: terms.implies(as_formula(v), b) if is_formula(v) else True)
-        else:
-            sys.hold(terms.implies(terms.not_(b), terms.and_(some, terms.not_(wf))))
-            self.every(fn, lambda v: terms.implies(b, as_formula(v)) if is_formula(v) else True)
-        return b
 
 
 def is_formula(x: object) -> bool:
@@ -842,7 +613,3 @@ def _keep_int(x: IntTerm, name: Term) -> IntTerm:
 def _keep(x: Formula, name: Formula) -> Formula:
     return x if isinstance(x, bool) else name
 
-
-def _bare(t: Term) -> bool:
-    """Is *t* one symbol, alone?"""
-    return t.const == 0 and len(t.coeffs) == 1 and t.coeffs[0][1] == 1 and isinstance(t.coeffs[0][0], _Var)

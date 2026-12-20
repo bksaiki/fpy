@@ -25,7 +25,7 @@ from fpy2 import ops
 from fpy2.analysis.digit_bound import Z3Solver
 from fpy2.analysis.digit_bound.arith import Arith, Remainder
 from fpy2.analysis.digit_bound.rounding import Rounder, ToInteger
-from fpy2.analysis.digit_bound.solver import Fact, Formula, TermManager
+from fpy2.analysis.digit_bound.solver import Formula, TermManager
 from fpy2.analysis.digit_bound.system import Num, System
 from fpy2.ast.fpyast import CompareOp
 from fpy2.number import (
@@ -116,9 +116,9 @@ class Kit:
         f = self.sys.terms.and_(*fs)
         if f is False:
             return False
-        g, v = self.sys.terms.literal(), self.sys.terms.var('witness')
-        self.sys.solver.assume(Fact(self.sys.terms.and_(f, self.sys.terms.eq(v, 0)), guard=(g,)))
-        return self.sys.solver.reaches(v, 0, frozenset({g}))
+        g = self.sys.terms.literal()
+        self.sys.solver.assume(self.sys.terms.implies(self.sys.terms.lit(g), f))
+        return self.sys.solver.satisfiable(frozenset({g}))
 
     def pin(self, x: Num, v: Float) -> Formula:
         """The abstract number *x* describes the value *v*."""

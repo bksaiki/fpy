@@ -1,5 +1,5 @@
 """
-Which solver a store gets when it is not handed one: z3, unless
+Which solver a system gets when it is not handed one: z3, unless
 :func:`solver_factory` chooses otherwise for a block of code.
 """
 
@@ -24,7 +24,7 @@ def default_solver() -> Solver:
 
 @contextmanager
 def solver_factory[S: Solver](make: Callable[[], S]) -> Generator[list[S], None, None]:
-    """Give every store made inside the block a solver from *make*.
+    """Give every system made inside the block a solver from *make*.
 
     Yields the list of solvers made, which grows as they are; their
     :attr:`~MeasuredSolver.stats` together are what the block cost::

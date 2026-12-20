@@ -18,7 +18,7 @@ from ...number import Context, Float, RealFloat, RoundingMode
 from ...number.context.real import RealContext
 from ..format_infer.analysis import to_abstract
 from .arith import Arith
-from .solver import Formula
+from .solver import Formula, TermManager
 from .system import IntTerm, Num, System, Unsupported
 
 __all__ = ['Case', 'Fmt', 'Outcome', 'Rounder', 'ToInteger']
@@ -117,7 +117,9 @@ def read_format(ctx: Context) -> tuple[int | None, int | None, tuple[Top, Top]]:
     return prec, least, (_top(a.pos_bound), _top(a.neg_bound))
 
 
-def probe(ctx: Context, least: int | None, top: tuple[Top, Top]) -> tuple[dict[Case, Outcome | Float], tuple[bool, bool]]:
+def probe(
+    ctx: Context, least: int | None, top: tuple[Top, Top],
+) -> tuple[dict[Case, Outcome | Float], tuple[bool, bool]]:
     """What *ctx* does with an operand of each case, and whether each sign's
     values short of the smallest go to zero."""
     case: dict[Case, Outcome | Float] = {
@@ -133,7 +135,8 @@ def probe(ctx: Context, least: int | None, top: tuple[Top, Top]) -> tuple[dict[C
             continue
         if least is not None:
             r = _ask(ctx, sign * Fraction(2) ** (least - 3))
-            usual = isinstance(r, Float) and (r.is_zero() or (r.is_finite() and r.as_rational() == sign * Fraction(2) ** least))
+            smallest = sign * Fraction(2) ** least
+            usual = isinstance(r, Float) and (r.is_zero() or (r.is_finite() and r.as_rational() == smallest))
             case[tiny] = Outcome.USUAL if usual else r
             # does everything short of the smallest go to zero?  Rounding is
             # monotone: ask of the largest such
@@ -153,7 +156,8 @@ def probe(ctx: Context, least: int | None, top: tuple[Top, Top]) -> tuple[dict[C
             # no values of this sign: ask about a few
             other = top[1 - side]
             at = other if isinstance(other, int) and not isinstance(other, bool) else least if least is not None else 0
-            got = [_ask(ctx, sign * Fraction(2) ** k) for k in {at - 1, at + 2, (least if least is not None else at) - 3}]
+            low = (least if least is not None else at) - 3
+            got = [_ask(ctx, sign * Fraction(2) ** k) for k in {at - 1, at + 2, low}]
             if all(isinstance(r, Float) and r.isnan for r in got):
                 case[kind] = got[0]
             else:
@@ -190,6 +194,7 @@ class Rounder:
     """The rounding rule over a :class:`System`."""
 
     sys: System
+    terms: TermManager
     arith: Arith
     _fmts: dict[Hashable, Fmt]
     _repeatable: set[Hashable]
@@ -198,6 +203,7 @@ class Rounder:
 
     def __init__(self, arith: Arith) -> None:
         self.sys = arith.sys
+        self.terms = arith.sys.terms
         self.arith = arith
         self._fmts = {}
         self._repeatable = set()
@@ -298,31 +304,33 @@ class Rounder:
 
         # every operand is of exactly one case
         cases: list[tuple[Formula, Outcome | Float]] = [
-            (x.nan, f.case[Case.NAN]), (self.sys.terms.and_(self.sys.is_inf(x), self.sys.terms.not_(s)), f.case[Case.POS_INF]),
-            (self.sys.terms.and_(self.sys.is_inf(x), s), f.case[Case.NEG_INF]), (x.z, f.case[Case.ZERO]),
+            (x.nan, f.case[Case.NAN]), (self.terms.and_(self.sys.is_inf(x), self.terms.not_(s)), f.case[Case.POS_INF]),
+            (self.terms.and_(self.sys.is_inf(x), s), f.case[Case.NEG_INF]), (x.z, f.case[Case.ZERO]),
         ]
         rest = d
         if neg is False:
             # a format of one sign only: the other is a case of its own
-            cases.append((self.sys.terms.and_(d, s), f.case[Case.NEG]))
-            rest = self.sys.terms.and_(d, self.sys.terms.not_(s))
+            cases.append((self.terms.and_(d, s), f.case[Case.NEG]))
+            rest = self.terms.and_(d, self.terms.not_(s))
         elif pos is False:
-            cases.append((self.sys.terms.and_(d, self.sys.terms.not_(s)), f.case[Case.POS]))
-            rest = self.sys.terms.and_(d, s)
+            cases.append((self.terms.and_(d, self.terms.not_(s)), f.case[Case.POS]))
+            rest = self.terms.and_(d, s)
         pos_tiny = f.case.get(Case.POS_TINY, Outcome.USUAL)
         neg_tiny = f.case.get(Case.NEG_TINY, Outcome.USUAL)
         if f.least is not None and not (pos_tiny is Outcome.USUAL and neg_tiny is Outcome.USUAL):
             under = self.sys.flag()
-            self.sys.state(self.sys.terms.and_(self.sys.terms.implies(self.sys.terms.lt(x.msb, f.least - 1), under),
-                              self.sys.terms.implies(self.sys.terms.ge(x.msb, f.least), self.sys.terms.not_(under))))
-            cases += [(self.sys.terms.and_(rest, under, self.sys.terms.not_(s)), pos_tiny), (self.sys.terms.and_(rest, under, s), neg_tiny)]
-            rest = self.sys.terms.and_(rest, self.sys.terms.not_(under))
+            self.sys.state(self.terms.and_(self.terms.implies(self.terms.lt(x.msb, f.least - 1), under),
+                              self.terms.implies(self.terms.ge(x.msb, f.least), self.terms.not_(under))))
+            cases += [(self.terms.and_(rest, under, self.terms.not_(s)), pos_tiny),
+                      (self.terms.and_(rest, under, s), neg_tiny)]
+            rest = self.terms.and_(rest, self.terms.not_(under))
         if top is not None:
             over = self.sys.flag()
-            self.sys.state(self.sys.terms.and_(self.sys.terms.implies(self.sys.terms.gt(x.msb, top), over), self.sys.terms.implies(self.sys.terms.lt(x.msb, top), self.sys.terms.not_(over))))
-            cases += [(self.sys.terms.and_(rest, over, self.sys.terms.not_(s)), f.case.get(Case.POS_HUGE, Outcome.FREE)),
-                      (self.sys.terms.and_(rest, over, s), f.case.get(Case.NEG_HUGE, Outcome.FREE))]
-            rest = self.sys.terms.and_(rest, self.sys.terms.not_(over))
+            self.sys.state(self.terms.and_(self.terms.implies(self.terms.gt(x.msb, top), over),
+                                           self.terms.implies(self.terms.lt(x.msb, top), self.terms.not_(over))))
+            cases += [(self.terms.and_(rest, over, self.terms.not_(s)), f.case.get(Case.POS_HUGE, Outcome.FREE)),
+                      (self.terms.and_(rest, over, s), f.case.get(Case.NEG_HUGE, Outcome.FREE))]
+            rest = self.terms.and_(rest, self.terms.not_(over))
         cases.append((rest, Outcome.USUAL))
 
         # the result, field by field: what its case makes it
@@ -334,20 +342,22 @@ class Rounder:
                 continue
             if out is Outcome.RAISE:
                 # no run goes on from here: anything
-                ok = self.sys.terms.and_(ok, self.sys.terms.not_(cond))
+                ok = self.terms.and_(ok, self.terms.not_(cond))
                 out = Outcome.FREE
             if out is Outcome.USUAL and cond is rest:
                 # an operand with digits, rounded
                 zero: Formula = False
                 if f.least is not None:
                     zero = self.sys.flag()
-                    self.sys.state(self.sys.terms.implies(zero, self.sys.terms.lt(x.msb, f.least)))
+                    self.sys.state(self.terms.implies(zero, self.terms.lt(x.msb, f.least)))
                     if f.nearest and pos_tiny is Outcome.USUAL and neg_tiny is Outcome.USUAL:
-                        self.sys.state(self.sys.terms.implies(self.sys.terms.lt(x.msb, f.least - 1), zero))
-                    for goes, sign in ((f.below[0], self.sys.terms.not_(s)), (f.below[1], s)):
+                        self.sys.state(self.terms.implies(self.terms.lt(x.msb, f.least - 1), zero))
+                    for goes, sign in ((f.below[0], self.terms.not_(s)), (f.below[1], s)):
                         if goes:
-                            self.sys.state(self.sys.terms.implies(self.sys.terms.and_(cond, sign, self.sys.terms.lt(x.msb, f.least)), zero))
-                self.sys.state(self.sys.terms.implies(self.sys.terms.and_(cond, self.sys.terms.not_(zero)), self._kept(x, m, l, f, top)))
+                            tiny = self.terms.and_(cond, sign, self.terms.lt(x.msb, f.least))
+                            self.sys.state(self.terms.implies(tiny, zero))
+                self.sys.state(self.terms.implies(self.terms.and_(cond, self.terms.not_(zero)),
+                                                  self._kept(x, m, l, f, top)))
                 fields.append((cond, (zero, True, False, s)))
             elif out is Outcome.USUAL:
                 # a zero
@@ -361,9 +371,9 @@ class Rounder:
                 tops = [_int_top(t) for t in f.top]
                 ints = [t for t in tops if t is not None]
                 if top is not None and ints:
-                    self.sys.state(self.sys.terms.implies(cond, self.sys.terms.le(m, max(ints))))
+                    self.sys.state(self.terms.implies(cond, self.terms.le(m, max(ints))))
                 if f.least is not None:
-                    self.sys.state(self.sys.terms.implies(cond, self.sys.terms.ge(l, f.least)))
+                    self.sys.state(self.terms.implies(cond, self.terms.ge(l, f.least)))
                 fields.append((cond, (self.sys.flag(), True, False, self.sys.flag())))
             else:
                 assert isinstance(out, Float)
@@ -371,17 +381,18 @@ class Rounder:
                 assert c.z is not None
                 if self.sys.has_digits(c) is True:
                     assert c.msb is not None and c.lsb is not None
-                    self.sys.state(self.sys.terms.implies(cond, self.sys.terms.and_(self.sys.terms.eq(m, c.msb), self.sys.terms.eq(l, c.lsb))))
+                    self.sys.state(self.terms.implies(cond,
+                                                      self.terms.and_(self.terms.eq(m, c.msb), self.terms.eq(l, c.lsb))))
                 fields.append((cond, (c.z, c.fin, c.nan, bool(out.s))))
         _, (z, fin, nan, sign) = fields[-1]
         for cond, (cz, cf, cn, cs) in reversed(fields[:-1]):
-            z, fin, nan, sign = (self.sys.terms.select(cond, cz, z), self.sys.terms.select(cond, cf, fin),
-                                 self.sys.terms.select(cond, cn, nan), self.sys.terms.select(cond, cs, sign))
+            z, fin, nan, sign = (self.terms.select(cond, cz, z), self.terms.select(cond, cf, fin),
+                                 self.terms.select(cond, cn, nan), self.terms.select(cond, cs, sign))
         return Num(m, l, z, fin, nan, sign), ok
 
     def _free(self) -> tuple[Formula, Formula, Formula, Formula]:
         z, fin, nan = self.sys.flag(), self.sys.flag(), self.sys.flag()
-        self.sys.state(self.sys.terms.and_(self.sys.terms.implies(nan, self.sys.terms.not_(fin)), self.sys.terms.implies(z, fin)))
+        self.sys.state(self.terms.and_(self.terms.implies(nan, self.terms.not_(fin)), self.terms.implies(z, fin)))
         return z, fin, nan, self.sys.flag()
 
     def _kept(self, x: Num, m: IntTerm, l: IntTerm, f: Fmt, top: IntTerm | None) -> Formula:
@@ -389,17 +400,17 @@ class Rounder:
         digits: never finer, never lower, at most a carry higher (or the
         smallest value), and *x* itself where that is in the format."""
         assert x.msb is not None and x.lsb is not None
-        facts = [self.sys.terms.ge(l, x.lsb), self.sys.terms.ge(m, x.msb)]
-        reach = self.sys.terms.le(m, x.msb + (1 if f.carry else 0))
-        fits: Formula = True if f.prec is None else self.sys.terms.lt(x.msb - x.lsb, f.prec)
+        facts = [self.terms.ge(l, x.lsb), self.terms.ge(m, x.msb)]
+        reach = self.terms.le(m, x.msb + (1 if f.carry else 0))
+        fits: Formula = True if f.prec is None else self.terms.lt(x.msb - x.lsb, f.prec)
         if f.least is not None:
-            facts += [self.sys.terms.ge(l, f.least), self.sys.terms.or_(reach, self.sys.terms.le(m, f.least))]
-            fits = self.sys.terms.and_(fits, self.sys.terms.ge(x.lsb, f.least))
+            facts += [self.terms.ge(l, f.least), self.terms.or_(reach, self.terms.le(m, f.least))]
+            fits = self.terms.and_(fits, self.terms.ge(x.lsb, f.least))
         else:
             facts.append(reach)
         if f.prec is not None:
-            facts.append(self.sys.terms.ge(l, m - f.prec + 1))
+            facts.append(self.terms.ge(l, m - f.prec + 1))
         if top is not None:
-            facts.append(self.sys.terms.le(m, top))
-        facts.append(self.sys.terms.implies(fits, self.sys.terms.and_(self.sys.terms.eq(m, x.msb), self.sys.terms.eq(l, x.lsb))))
-        return self.sys.terms.and_(*facts)
+            facts.append(self.terms.le(m, top))
+        facts.append(self.terms.implies(fits, self.terms.and_(self.terms.eq(m, x.msb), self.terms.eq(l, x.lsb))))
+        return self.terms.and_(*facts)

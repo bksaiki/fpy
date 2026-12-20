@@ -272,7 +272,7 @@ def _is_trivial_bound(f: FormatBound) -> bool:
 
 def _terms(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[int, ...]] | None:
     """What a call passes a spec: two calls passing the same share it."""
-    return None if p is None else (p.store, p.args)
+    return None if p is None else (p.interpreter, p.args)
 
 
 def _bounds_key(sub: FormatAnalysis) -> frozenset[_Bound]:

@@ -13,7 +13,7 @@ from enum import Enum, auto
 from fractions import Fraction
 
 from .backends import default_solver
-from .solver import Fact, Formula, Lit, Not, Solver, Term, TermManager
+from .solver import Formula, Lit, Not, Solver, Term, TermManager
 
 __all__ = ['ANY', 'UNSET', 'IntTerm', 'Num', 'System', 'Unknown', 'Unsupported']
 
@@ -144,7 +144,7 @@ class System:
 
     def state(self, c: Formula) -> None:
         if c is not True:
-            self.solver.assume(Fact(c))
+            self.solver.assume(c)
             self.stated += 1
 
     def reach(self) -> Formula:
@@ -316,8 +316,10 @@ class System:
             dg = self._int_digits[v] = (m, l)
             for r in self.RUNGS:
                 inside = self.terms.and_(self.terms.lt(v, 2 ** r), self.terms.gt(v, -2 ** r))
-                self.state(self.terms.and_(self.terms.implies(inside, self.terms.lt(m, r)), self.terms.implies(self.terms.not_(inside), self.terms.ge(m, r))))
-            self.state(self.terms.implies(self.terms.not_(self.terms.eq(v, 0)), self.terms.and_(self.terms.ge(m, 0), self.terms.ge(l, 0), self.terms.le(l, m))))
+                self.state(self.terms.and_(self.terms.implies(inside, self.terms.lt(m, r)),
+                                           self.terms.implies(self.terms.not_(inside), self.terms.ge(m, r))))
+            self.state(self.terms.implies(self.terms.not_(self.terms.eq(v, 0)),
+                                          self.terms.and_(self.terms.ge(m, 0), self.terms.ge(l, 0), self.terms.le(l, m))))
         x.msb, x.lsb = dg
         x.z = self.terms.and_(x.fin, self.terms.eq(v, 0))
         if x.neg is None:

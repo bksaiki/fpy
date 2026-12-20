@@ -500,8 +500,8 @@ analysis took the index as exact).
 ### Phase 8 - Clean up as a fresh implementation
 
 Review the analysis and its tests as if written fresh: no answer changes
-(every bound and every compiled design the same as after Phase 7).  Four
-commits.  Each unit test is kept only if it can catch a bug, tests
+(every bound and every compiled design the same as after Phase 7).  Two
+commits: 8a, then 8b-8d together.  Each unit test is kept only if it can catch a bug, tests
 something no other test does, and exercises a feature of the analysis.
 
 #### 8a - Tests
@@ -576,6 +576,31 @@ no local aliases; "store" out of docstrings.
 `python -m pytest -n 4 tests/unit/analysis tests/unit/transform/test_specialize.py tests/unit/backend`,
 and after 8b and 8d the same C++ on the 58 designs.
 
+**Done (8b-8d, one change).**  `solver.py` keeps `Term`/`Formula`, the
+`Solver` protocol (`assume`, `satisfiable`, `reaches`, `find`, `maximize`)
+and `_ComponentSolver`, which now owns the encoding of every node but the
+backend's leaves (`_var`, `_new_literal`, `_truth`, `_sum`, `_build`), the
+components and the search (ported unchanged from `_Queries.maximum`);
+`z3_solver.py` is the leaves.  A search with no ceiling stops at `BIG`
+(2^20).  `find` is refuted by propagated bounds without a check, as `reaches`
+was.  `stats.queries` now counts questions, not checks.  `Lists` split into
+`lists.py` (heap, index terms, values, `merge`), `elements.py` (facts about
+every element, `saturate`) and `reductions.py` (`sum`, `max`/`min`,
+`any`/`all`); the syntactic helpers moved to `syntax.py`, reusing
+`subblocks`, `Id.names()`/`TupleBinding.names()` and `LiveVars` (`carries`).
+`gen`/`cur_gen` -> `born_at`/`generation`; `Lists(sys)`.  `num_of` merged
+into `Lists.as_num` (both now loosen; the same answers on the designs).
+`evaluation/`: z3-opt answers `maximize` with one `Optimize` check, clamped
+as the search clamps; cvc5 implements the leaves (`QF_UFLIA`); on 8 shapes
+z3, z3-opt and cvc5 give the same bounds; the z3-opt test was rewritten (5
+tests).  Backends tests 48 -> 30 (the multi-objective, `above`,
+`establish` and `confirmed` tests went with what they tested).  The 58
+designs: C++ and Triton identical to HEAD, the same 2 + 53 refusals with the
+same reasons; checks 3114 -> 3111 (the `find` shortcut).  `fpy2/`: +1202
+-1481.  `tests/unit/analysis` 1674 passed; `transform`, `backend`,
+`strategies` 2925 passed (152 skipped); `evaluation/sensitivity/tests` 20
+passed.  No timing yet: on battery.
+
 ### After the last phase
 
 - Rewrite `docs/todos/digit-bound.md` sections 3, 4 (Lists, Control, Calls),
@@ -604,7 +629,7 @@ reopen if a design loses a bound to the join.
 v6 has fixed budgets: `UNROLL` (64 iterations) and `BUDGET` (1,500
 constraints a loop may add before the loop rule), `WORK` (600 constraints),
 `Lists.DEPTH` (2 generations of index terms a "for every index" fact is
-stated at), `SUM_UNROLL` (1,024 elements of a sum rounded at each step), and
+stated at; now `Elements.DEPTH`), `SUM_UNROLL` (1,024 elements of a sum rounded at each step), and
 `RUNGS` (the positions an integer's first digit is placed between).  `WORK`
 was keyed on the whole system, so a call's precision depended on what came
 before it.  The rule to hold each knob to: a budget is keyed on the construct
@@ -631,6 +656,8 @@ solver comparison runs but measures nothing until they are extended.
 Provisional: a separate change to `evaluation/`, after Phase 6.  It also
 lets `FormatInfer.analyze`'s ignored `value_classes` go (`observe.py` passes
 it), and fixes `sensitivity/README.md`'s mentions of the store (Phase 7).
+Settled in 8b for the backends: z3-opt and cvc5 encode every form; the
+`value_classes` and README items remain.
 
 ### Does going through the interface cost time?
 

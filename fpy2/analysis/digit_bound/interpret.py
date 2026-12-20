@@ -24,7 +24,7 @@ from enum import Enum, auto
 from fractions import Fraction
 from typing import Any, Protocol
 
-from ...ast.accessors import subexprs
+from ...ast.accessors import subblocks, subexprs
 from ...ast.fpyast import *
 from ...env import ForeignEnv
 from ...function import Function
@@ -39,6 +39,7 @@ from ..format_infer.format import AbstractFormat
 from ..type_infer import TypeAnalysis
 from .arith import Arith
 from .arith import Remainder as RemainderKind
+from .elements import Elements
 from .lists import (
     POISON,
     Contents,
@@ -50,8 +51,17 @@ from .lists import (
     as_formula,
     is_formula,
 )
-from .rounding import Case, Fmt, Outcome, Rounder, ToInteger
-from .solver import Formula, Term, _Var
+from .reductions import Reductions
+from .rounding import Fmt, Rounder, ToInteger, plain_specials
+from .solver import Formula, Term, TermManager, _Var
+from .syntax import (
+    assigned,
+    carries,
+    effects,
+    returns,
+    stores_into,
+    writes,
+)
 from .system import ANY, UNSET, IntTerm, Num, System, Unknown, Unsupported, value
 
 __all__ = ['Interpreter', 'View']
@@ -163,9 +173,12 @@ class Interpreter:
     apart, in a system of its own."""
 
     sys: System
+    terms: TermManager
     arith: Arith
     rounder: Rounder
     lists: Lists
+    elements: Elements
+    reductions: Reductions
     inst: Instances
     made: list[tuple[dict, Site]]
     """What was recorded, in order, to take back."""
@@ -190,9 +203,12 @@ class Interpreter:
 
     def __init__(self, root: 'Interpreter | None' = None) -> None:
         self.sys = System()
+        self.terms = self.sys.terms
         self.arith = Arith(self.sys)
         self.rounder = Rounder(self.arith)
-        self.lists = Lists(self.arith, self.rounder)
+        self.lists = Lists(self.sys)
+        self.elements = Elements(self.lists)
+        self.reductions = Reductions(self.lists, self.elements, self.rounder)
         self.inst = Instances()
         self.made = []
         self.void = set()
@@ -277,7 +293,7 @@ class Interpreter:
         n = self.sizes.get(key)
         if n is None:
             n = self.sizes[key] = self.lists.symbol('len', 0, math.inf)
-            self.sys.state(self.sys.terms.ge(n, 0))
+            self.sys.state(self.terms.ge(n, 0))
         return n
 
     def input(self, af: AbstractFormat | None) -> Num:
@@ -292,25 +308,25 @@ class Interpreter:
             for b, above in ((af.pos_bound, False), (af.neg_bound, True)):
                 if not isinstance(b, float):
                     k = int(Fraction(b.as_rational()))
-                    self.sys.hold(self.sys.terms.ge(x.val, k) if above else self.sys.terms.le(x.val, k))
+                    self.sys.hold(self.terms.ge(x.val, k) if above else self.terms.le(x.val, k))
             self.sys.digits(x)
         else:
             x = self.sys.num('in', fin=None if af.has_nan or inf else True, nan=None if af.has_nan else False)
         assert x.msb is not None and x.lsb is not None
         if af.has_nan and not inf:
             # no infinity: not finite only as a NaN
-            self.sys.hold(self.sys.terms.or_(x.fin, x.nan))
+            self.sys.hold(self.terms.or_(x.fin, x.nan))
         tops = [b.e for b in (af.pos_bound, af.neg_bound) if not isinstance(b, float) and not b.is_zero()]
         bounded = not any(isinstance(b, float) and math.isinf(b) for b in (af.pos_bound, af.neg_bound))
-        facts = [self.sys.terms.le(x.msb, max(tops))] if bounded and tops else []
+        facts = [self.terms.le(x.msb, max(tops))] if bounded and tops else []
         if bounded and not tops:
             assert x.z is not None
-            self.sys.hold(self.sys.terms.implies(x.fin, x.z))
+            self.sys.hold(self.terms.implies(x.fin, x.z))
         if not math.isinf(af.exp):
-            facts += [self.sys.terms.ge(x.lsb, int(af.exp)), self.sys.terms.ge(x.msb, int(af.exp))]
+            facts += [self.terms.ge(x.lsb, int(af.exp)), self.terms.ge(x.msb, int(af.exp))]
         if not math.isinf(af.prec):
-            facts.append(self.sys.terms.le(x.msb - x.lsb + 1, int(af.prec)))
-        self.sys.hold(self.sys.terms.implies(self.sys.has_digits(x), self.sys.terms.and_(*facts)))
+            facts.append(self.terms.le(x.msb - x.lsb + 1, int(af.prec)))
+        self.sys.hold(self.terms.implies(self.sys.has_digits(x), self.terms.and_(*facts)))
         return x
 
     def apart(self, fn: Function, sub: View) -> None:
@@ -321,7 +337,7 @@ class Interpreter:
         child = Interpreter(root)
         # its lists may be one another, for all it knows: if it stores into
         # one, nothing is known of any
-        child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, lists_unknown=_writes(fn)), sub)
+        child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, lists_unknown=writes(fn)), sub)
         root.apart_from.append(child)
         root.skipped.extend(child.skipped)
 
@@ -376,7 +392,7 @@ class Interpreter:
             if x is y:
                 out[k] = x
             elif k is Exit.GO:
-                out[k] = self.sys.terms.select(c, as_formula(x), as_formula(y))
+                out[k] = self.terms.select(c, as_formula(x), as_formula(y))
             else:
                 out[k] = self.lists.merge(c, x, y)
 
@@ -392,12 +408,12 @@ class Interpreter:
             self.undo(mark)
             self.sys.cut(depth)
             self.lists.heap = heap
-            self.forget(_assigned([s]), _effects(s), env)
+            self.forget(assigned([s]), effects(s), env)
             self.void_stmt(s, frame.view)
             env[Exit.GO], env[Exit.RET] = go, ret
-            if _returns([s]):
+            if returns([s]):
                 # it may have returned, anything
-                env[Exit.GO], env[Exit.RET] = self.sys.terms.and_(as_formula(go), self.sys.flag()), ANY
+                env[Exit.GO], env[Exit.RET] = self.terms.and_(as_formula(go), self.sys.flag()), ANY
 
     def undo(self, mark: int) -> None:
         """Take back what was recorded since *mark*: one run of an expression
@@ -419,7 +435,7 @@ class Interpreter:
     def stored(self, s: Stmt, env: Env) -> bool | set[ListObject]:
         """The lists *s* can store into, from what its names hold on entry:
         `False` (none), the lists, or `True` (any)."""
-        into = _stored(s)
+        into = stores_into(s)
         if isinstance(into, bool):
             return into
         # a name unbound on entry holds a list *s* makes before storing into it
@@ -441,7 +457,7 @@ class Interpreter:
                 if isinstance(x, Call) and isinstance(x.fn, Function):
                     self.void_call(view.view_of_call(x), x.fn.ast)
             else:
-                todo.extend(st for b in _blocks(x) for st in b.stmts)
+                todo.extend(st for _, b in subblocks(x) for st in b.stmts)
             todo.extend(e for _, _, e in subexprs(x))
 
     def void_call(self, sub: View | None, fn: FuncDef) -> None:
@@ -455,7 +471,7 @@ class Interpreter:
             if isinstance(x, Call) and isinstance(x.fn, Function):
                 self.void_call(sub.view_of_call(x), x.fn.ast)
             if not isinstance(x, Expr):
-                todo.extend(y for b in _blocks(x) for y in b.stmts)
+                todo.extend(y for _, b in subblocks(x) for y in b.stmts)
             todo.extend(e for _, _, e in subexprs(x))
 
     def bind(self, target: Id | TupleBinding, v: object, env: Env) -> None:
@@ -531,7 +547,7 @@ class Interpreter:
         with self.sys.under(c):
             self.block(ift, a, frame)
         if iff is not None:
-            with self.sys.under(self.sys.terms.not_(c)):
+            with self.sys.under(self.terms.not_(c)):
                 self.block(iff, b, frame)
         self.join(c, a, b, env)
 
@@ -569,7 +585,7 @@ class Interpreter:
                 self.sys.assume(p.fin)
             return self.rounder.fmt_at(asked, self.sys.fresh('pos') + 1)
         assert p.lim is not None
-        self.sys.assume(self.sys.terms.and_(*p.lim))
+        self.sys.assume(self.terms.and_(*p.lim))
         return self.rounder.fmt_at(asked, value(p.val + 1))
 
     # -- loops -------------------------------------------------------------
@@ -614,8 +630,7 @@ class Interpreter:
         """A loop taken a number of times that is not known: its body once,
         from a state nothing is known of but what format inference has at
         each read, then such a state again."""
-        terms = self.sys.terms
-        names, effects = _assigned([s]), self.stored(s, env)
+        names, effects = assigned([s]), self.stored(s, env)
         self.forget(names, effects, env)
         child, depth = dict(env), len(self.sys.guard)
         # the lists it makes keep what it stored into them: one may be returned
@@ -625,7 +640,7 @@ class Interpreter:
                     # some element of the list it walks
                     fn = self.lists.content(src)
                     w = self.lists.symbol('w', 0, math.inf)
-                    self.sys.enter(terms.and_(terms.ge(w, 0), terms.lt(w, fn.n)))
+                    self.sys.enter(self.terms.and_(self.terms.ge(w, 0), self.terms.lt(w, fn.n)))
                     self.bind(s.target, self.lists.at(fn, w), child)
                 else:
                     self.sys.enter(self.cond(self.expr(s.cond, child, frame)))
@@ -634,14 +649,14 @@ class Interpreter:
                 self.sys.cut(depth)
         self.forget(names, effects, env)
         # it returned from inside
-        left: Formula = self.sys.flag() if _returns(s.body.stmts) else False
+        left: Formula = self.sys.flag() if returns(s.body.stmts) else False
         if left is not False:
             env[Exit.RET] = self.lists.merge(left, child[Exit.RET], env[Exit.RET])
-            env[Exit.GO] = terms.and_(as_formula(env[Exit.GO]), terms.not_(left))
+            env[Exit.GO] = self.terms.and_(as_formula(env[Exit.GO]), self.terms.not_(left))
         if isinstance(s, WhileStmt):
             # it stopped
             c = self.cond(self.expr(s.cond, env, frame))
-            self.sys.assume(terms.or_(left, terms.not_(c)))
+            self.sys.assume(self.terms.or_(left, self.terms.not_(c)))
 
     def map_loop(self, s: ForStmt, it: Contents, env: Env, frame: Frame) -> bool:
         """Evaluate the `for` loop *s* over *it* once for all its iterations,
@@ -649,20 +664,19 @@ class Interpreter:
         the iteration binds it, and each list that changes is stored into at
         one index per iteration -- the iteration's own, shifted or mirrored --
         and read only there.  `False` where it is not such a loop."""
-        sys, lists, terms = self.sys, self.lists, self.sys.terms
-        if _returns(s.body.stmts) or _carries(s):
+        if returns(s.body.stmts) or carries(s):
             return False
         n = it.n
-        targets = _targets(s.target)
-        carried = _assigned(s.body.stmts) - targets
-        entry, kinds, heap, base = list(sys.guard), list(sys.assumed), dict(lists.heap), dict(env)
+        bound = s.target.names()
+        carried = assigned(s.body.stmts) - bound
+        entry, kinds, heap, base = list(self.sys.guard), list(self.sys.assumed), dict(self.lists.heap), dict(env)
         memo: dict[Hashable, _Iteration] = {}
         # the contexts around the loop, whenever an iteration is asked for
         own = frame.copy()
         # "the loop is this": the body evaluated once says nothing until it is
-        sure = sys.flag()
+        sure = self.sys.flag()
         # the program got past the loop: every iteration ran
-        past = sys.flag()
+        past = self.sys.flag()
 
         def body(p: IntTerm, covering: bool = False) -> _Iteration:
             """Iteration *p*."""
@@ -671,28 +685,29 @@ class Interpreter:
                 reads: set[tuple[int, Hashable]] = set()
                 for name in carried:
                     child[name] = POISON
-                inside = [] if lists.within(p, 0, n) else [terms.and_(terms.ge(p, 0), terms.lt(p, n))]
+                inside = [] if self.lists.within(p, 0, n) else [
+                    self.terms.and_(self.terms.ge(p, 0), self.terms.lt(p, n))]
                 guard = [*entry, sure, *inside]
-                saved = lists.stored, lists.covering
-                lists.stored, lists.covering = {}, lists.covering and covering
-                lists.stack.append(reads)
+                saved = self.lists.stored, self.lists.covering
+                self.lists.stored, self.lists.covering = {}, self.lists.covering and covering
+                self.lists.stack.append(reads)
                 try:
-                    with sys.guarded(guard, kinds), lists.at_heap(heap):
-                        self.bind(s.target, lists.at(it, p), child)
+                    with self.sys.guarded(guard, kinds), self.lists.at_heap(heap):
+                        self.bind(s.target, self.lists.at(it, p), child)
                         self.block(s.body, child, own.copy())
-                        assert lists.stored is not None
-                        memo[p] = _Iteration(lists.stored, child, lists.heap, reads, guard)
-                        needed = lists.assumptions(len(entry) + 1 + len(inside))
+                        assert self.lists.stored is not None
+                        memo[p] = _Iteration(self.lists.stored, child, self.lists.heap, reads, guard)
+                        needed = self.lists.assumptions(len(entry) + 1 + len(inside))
                 finally:
-                    lists.stored, lists.covering = saved
-                    lists.stack.pop()
-                lists.once_past(past, guard, needed)
+                    self.lists.stored, self.lists.covering = saved
+                    self.lists.stack.pop()
+                self.lists.once_past(past, guard, needed)
             # whoever asks for this iteration is built from what it read
-            lists.note_reads(memo[p].reads)
+            self.lists.note_reads(memo[p].reads)
             return memo[p]
 
-        g, mark, facts, born = lists.generic(n), len(self.made), len(lists.facts), lists.births
-        lists.depth += 1
+        g, mark, facts, born = self.lists.generic(n), len(self.made), len(self.elements.facts), self.lists.births
+        self.lists.depth += 1
         try:
             ran = body(g, True)
             # a list made before the loop, not among those the loop started
@@ -702,15 +717,15 @@ class Interpreter:
         except NotMap:
             plan = None
         finally:
-            lists.depth -= 1
+            self.lists.depth -= 1
         if plan is None:
             self.undo(mark)
-            del lists.facts[facts:]
-            sys.state(terms.not_(sure))
+            del self.elements.facts[facts:]
+            self.sys.state(self.terms.not_(sure))
             return False
-        sys.state(sure)
-        sys.settled.add(sure)
-        sys.assume(past)
+        self.sys.state(sure)
+        self.sys.settled.add(sure)
+        self.sys.assume(past)
         for obj, (a, c) in plan.items():
             old = heap[obj]
 
@@ -728,7 +743,7 @@ class Interpreter:
             def when(j: IntTerm, old: Contents = old, iteration: Any = iteration) -> list[Formula]:
                 # that iteration ran
                 p = iteration(j)
-                if lists.within(p, 0, n) is False:
+                if self.lists.within(p, 0, n) is False:
                     return [False]
                 seen = set(old.guard)
                 ran_p = body(p)
@@ -736,23 +751,24 @@ class Interpreter:
                         if not assumed and c not in seen]
 
             def new(j: IntTerm, left: Any = left) -> object:
-                return lists.at(left(j), j)
+                return self.lists.at(left(j), j)
 
-            lists.heap[obj] = lists.patched(old, when, new)
+            self.lists.heap[obj] = self.lists.patched(old, when, new)
         # what the body leaves in a name is the last iteration's; or, of a
         # name bound on some paths only, some iteration's or what it was
         last = value(n - 1)
         generic = memo[g].names
-        here, held = list(sys.guard), list(sys.assumed)
+        here, held = list(self.sys.guard), list(self.sys.assumed)
 
         def after(name: NamedId, before: object) -> object:
             # as of the loop's end, whoever reads the name first
-            with sys.guarded(here, held):
-                v = lists.merge(True if isinstance(n, int) else terms.gt(n, 0), body(last).names.get(name, before), before)
+            with self.sys.guarded(here, held):
+                ran = True if isinstance(n, int) else self.terms.gt(n, 0)
+                v = self.lists.merge(ran, body(last).names.get(name, before), before)
             # the mark of a name a body may not read stays in its loop
             return ANY if v is POISON else v
 
-        for name in carried | targets:
+        for name in carried | bound:
             before, mine = base.get(name), generic.get(name)
             if isinstance(mine, Lazy):
                 mine = mine.get()
@@ -766,7 +782,6 @@ class Interpreter:
         """For the body evaluated at the generic iteration *g*: each list it
         changed, as `(a, c)` where it stored at index `a*g + c`.  `None` where
         it is not a map."""
-        lists = self.lists
         ((g_atom, _),) = g.coeffs
         plan: dict[ListObject, tuple[int, IntTerm]] = {}
         for obj, old in heap.items():
@@ -784,7 +799,7 @@ class Interpreter:
             # the offset from the iteration's index: only variables older
             # than `g`, so the same in every iteration
             a = next((a for a in (1, -1) if not isinstance(k, int) and all(
-                isinstance(v, _Var) and v.index < g_atom.index for v in lists.affine(value(k - g * a))[0])), None)
+                isinstance(v, _Var) and v.index < g_atom.index for v in self.lists.affine(value(k - g * a))[0])), None)
             if a is None:
                 # not the iteration's own index, shifted or mirrored
                 return None
@@ -849,7 +864,7 @@ class Interpreter:
         t = self.integer_of(k)
         inside = self.lists.within(t, 0, n)
         if inside is None:
-            self.sys.assume(self.sys.terms.and_(self.sys.terms.ge(t, 0), self.sys.terms.lt(t, n)))
+            self.sys.assume(self.terms.and_(self.terms.ge(t, 0), self.terms.lt(t, n)))
         elif inside is False:
             self.sys.assume(False)
             return None
@@ -862,7 +877,7 @@ class Interpreter:
         if not isinstance(k, Num) or k.val is None:
             raise Unsupported('an integer that is not followed')
         assert k.lim is not None
-        self.sys.assume(self.sys.terms.and_(*k.lim))
+        self.sys.assume(self.terms.and_(*k.lim))
         return k.val
 
     def element(self, lst: object, k: object) -> object:
@@ -909,7 +924,6 @@ class Interpreter:
     def known(self, e: Expr, v: Num, view: View) -> None:
         """State what format inference already knows of every value *e*
         takes."""
-        terms = self.sys.terms
         at = self.site(e, view)
         k = self.formats.get(at)
         if k is None:
@@ -922,21 +936,21 @@ class Interpreter:
         if v.msb is None:
             if k.rng is not None:
                 assert v.lim is not None and v.val is not None
-                self.sys.hold(terms.implies(terms.and_(*v.lim),
-                                            terms.and_(terms.ge(v.val, k.rng[0]), terms.le(v.val, k.rng[1]))))
+                self.sys.hold(self.terms.implies(self.terms.and_(*v.lim),
+                                            self.terms.and_(self.terms.ge(v.val, k.rng[0]), self.terms.le(v.val, k.rng[1]))))
             return
         assert v.lsb is not None
         facts: list[Formula] = []
         if k.hi is not None:
-            facts.append(terms.le(v.msb, k.hi))
+            facts.append(self.terms.le(v.msb, k.hi))
         if k.lo is not None:
-            facts.append(terms.ge(v.msb, k.lo))
+            facts.append(self.terms.ge(v.msb, k.lo))
         if k.grid is not None:
-            facts.append(terms.ge(v.lsb, k.grid))
+            facts.append(self.terms.ge(v.lsb, k.grid))
         if k.prec is not None:
-            facts.append(terms.le(v.msb - v.lsb + 1, k.prec))
-        self.sys.hold(terms.and_(v.fin if k.finite else True,
-                                 terms.implies(self.sys.has_digits(v), terms.and_(*facts))))
+            facts.append(self.terms.le(v.msb - v.lsb + 1, k.prec))
+        self.sys.hold(self.terms.and_(v.fin if k.finite else True,
+                                 self.terms.implies(self.sys.has_digits(v), self.terms.and_(*facts))))
 
     # -- expressions -------------------------------------------------------
 
@@ -970,7 +984,7 @@ class Interpreter:
             return True
         least = fmt.least
         on_integers = least is None or (isinstance(least, int) and least <= 0)
-        kept = v.lim == (True, True) or all(_kept(fmt.case.get(k), k) for k in (Case.NAN, Case.POS_INF, Case.NEG_INF))
+        kept = v.lim == (True, True) or plain_specials(fmt)
         if v.val is not None and on_integers and kept:
             if fmt.prec is None and fmt.top == (None, None):
                 # an integer, onto a grid of the integers or finer with no top
@@ -986,21 +1000,13 @@ class Interpreter:
             self.exacts[at] = view.rounds_exactly(e)
         return not self.exacts[at]
 
-    def num_of(self, v: object) -> Num:
-        if isinstance(v, Num):
-            return v
-        if isinstance(v, Unknown):
-            return self.lists.loosen(self.sys.num('unk'))
-        raise Unsupported(f'not a number: {type(v).__name__}')
-
     def count_of(self, v: object) -> IntTerm:
         """*v* as a length."""
         n = self.integer_of(v)
-        self.sys.assume(self.sys.terms.ge(n, 0))
+        self.sys.assume(self.terms.ge(n, 0))
         return n
 
     def range(self, args: list[object]) -> Contents:
-        terms = self.sys.terms
         lo: IntTerm
         hi: IntTerm
         step: IntTerm
@@ -1014,41 +1020,39 @@ class Interpreter:
         if step == 1:
             # the bounds may move with a loop; the length may not
             n = value(hi - lo)
-            count = max(n, 0) if isinstance(n, int) else self.sys.ite(terms.gt(n, 0), n, 0)
+            count = max(n, 0) if isinstance(n, int) else self.sys.ite(self.terms.gt(n, 0), n, 0)
             return Contents(count, lambda j: self.sys.integer(lo + j), guard).unnamed()
         if isinstance(lo, int) and isinstance(hi, int) and isinstance(step, int) and step != 0:
             return Contents(len(range(lo, hi, step)), lambda j: self.sys.integer(lo + j * step), guard).unnamed()
         # how many steps is not known: each element some integer the range holds
-        self.sys.assume(terms.not_(terms.eq(step, 0)))
+        self.sys.assume(self.terms.not_(self.terms.eq(step, 0)))
         n = self.lists.symbol('len', 0, math.inf)
-        self.sys.state(terms.ge(n, 0))
+        self.sys.state(self.terms.ge(n, 0))
 
         def some(j: IntTerm) -> Num:
             if isinstance(j, int) and isinstance(step, int):
                 return self.sys.integer(lo + j * step)
             v = self.sys.fresh('i')
             # where the element is read, not outright: the range may be empty
-            self.sys.hold(terms.and_(
-                terms.implies(terms.gt(step, 0), terms.and_(terms.ge(v, lo), terms.lt(v, hi))),
-                terms.implies(terms.lt(step, 0), terms.and_(terms.le(v, lo), terms.gt(v, hi)))))
+            self.sys.hold(self.terms.and_(
+                self.terms.implies(self.terms.gt(step, 0), self.terms.and_(self.terms.ge(v, lo), self.terms.lt(v, hi))),
+                self.terms.implies(self.terms.lt(step, 0), self.terms.and_(self.terms.le(v, lo), self.terms.gt(v, hi)))))
             return self.sys.integer(v)
         return Contents(n, some, guard).unnamed()
 
     def expr_(self, e: Expr, env: Env, frame: Frame) -> object:
-        sys, lists, arith = self.sys, self.lists, self.arith
-        terms = sys.terms
 
         def ev(x: Expr) -> object:
             return self.expr(x, env, frame)
 
         def num(x: Expr) -> Num:
-            return self.num_of(ev(x))
+            return self.lists.as_num(ev(x))
 
         match e:
             case Var():
                 return self.lookup(e.name, env, frame)
             case Integer() | Rational() | Decnum() | Hexnum():
-                return sys.const(e.as_rational())
+                return self.sys.const(e.as_rational())
             case ForeignVal():
                 return self.lift(e.val)
             case Attribute():
@@ -1057,29 +1061,31 @@ class Interpreter:
             case BoolVal():
                 return e.val
             case Digits():
-                return sys.const(Fraction(e.m) * Fraction(e.b) ** e.e)
+                return self.sys.const(Fraction(e.m) * Fraction(e.b) ** e.e)
             case ConstInf():
-                return sys.special(neg=False)
+                return self.sys.special(neg=False)
             case ConstNan():
-                return sys.special(nan=True)
+                return self.sys.special(nan=True)
             case Len():
-                return sys.integer(lists.content(ev(e.args[0])).n)
+                return self.sys.integer(self.lists.content(ev(e.args[0])).n)
             case Empty() if len(e.args) == 1:
                 n = self.count_of(ev(e.args[0]))
-                return lists.new(Contents(n, lambda j: UNSET, list(sys.guard)))
+                return self.lists.new(Contents(n, lambda j: UNSET, list(self.sys.guard)))
             case Range1() | Range2() | Range3():
-                return lists.new(self.range([ev(a) for a in e.args]))
+                return self.lists.new(self.range([ev(a) for a in e.args]))
             case Zip():
-                parts = [lists.content(ev(a)) for a in e.args]
+                parts = [self.lists.content(ev(a)) for a in e.args]
                 for p in parts[1:]:
                     # it is an error for the lengths to differ
-                    sys.assume(terms.eq(p.n, parts[0].n))
-                return lists.new(Contents(parts[0].n, lambda j: tuple(lists.at(p, j) for p in parts), list(sys.guard)))
+                    self.sys.assume(self.terms.eq(p.n, parts[0].n))
+                return self.lists.new(Contents(parts[0].n, lambda j: tuple(self.lists.at(p, j) for p in parts),
+                                               list(self.sys.guard)))
             case Enumerate():
-                src = lists.content(ev(e.args[0]))
-                return lists.new(Contents(src.n, lambda j: (sys.integer(j), lists.at(src, j)), list(sys.guard)))
+                src = self.lists.content(ev(e.args[0]))
+                return self.lists.new(Contents(src.n, lambda j: (self.sys.integer(j), self.lists.at(src, j)),
+                                               list(self.sys.guard)))
             case ListExpr():
-                return lists.new(lists.from_items([ev(x) for x in e.elts]))
+                return self.lists.new(self.lists.from_items([ev(x) for x in e.elts]))
             case TupleExpr():
                 return tuple(ev(x) for x in e.elts)
             case Fst() | Snd():
@@ -1094,114 +1100,115 @@ class Interpreter:
                 return self.element(lst, ev(e.index))
             case ListSlice():
                 # a slice is a new list of what is there now
-                src = lists.content(ev(e.value))
+                src = self.lists.content(ev(e.value))
                 start: IntTerm = self.integer_of(ev(e.start)) if e.start is not None else 0
                 stop: IntTerm = self.integer_of(ev(e.stop)) if e.stop is not None else src.n
-                sys.assume(terms.and_(terms.ge(start, 0), terms.le(start, stop), terms.le(stop, src.n)))
-                return lists.new(Contents(value(stop - start), lambda j: lists.at(src, value(j + start)),
-                                          list(sys.guard), view=(src, start)).unnamed())
+                self.sys.assume(self.terms.and_(self.terms.ge(start, 0), self.terms.le(start, stop),
+                                                self.terms.le(stop, src.n)))
+                return self.lists.new(Contents(value(stop - start), lambda j: self.lists.at(src, value(j + start)),
+                                          list(self.sys.guard), view=(src, start)).unnamed())
             case ListComp():
                 return self.comprehension(e, env, frame)
             case Add() | Sub():
-                return arith.plus(num(e.args[0]), num(e.args[1]), sub=isinstance(e, Sub))
+                return self.arith.plus(num(e.args[0]), num(e.args[1]), sub=isinstance(e, Sub))
             case Mul():
-                return arith.mul(num(e.args[0]), num(e.args[1]))
+                return self.arith.mul(num(e.args[0]), num(e.args[1]))
             case Fma():
-                return arith.fma(*(num(x) for x in e.args))
+                return self.arith.fma(*(num(x) for x in e.args))
             case Neg():
-                return arith.neg(num(e.args[0]))
+                return self.arith.neg(num(e.args[0]))
             case Abs():
-                return arith.abs(num(e.args[0]))
+                return self.arith.abs(num(e.args[0]))
             case Hypot():
-                return arith.hypot(num(e.args[0]), num(e.args[1]))
+                return self.arith.hypot(num(e.args[0]), num(e.args[1]))
             case Copysign():
-                return arith.copysign(num(e.args[0]), num(e.args[1]))
+                return self.arith.copysign(num(e.args[0]), num(e.args[1]))
             case Div():
-                return arith.div(num(e.args[0]), num(e.args[1]))
+                return self.arith.div(num(e.args[0]), num(e.args[1]))
             case Fdim():
-                return arith.fdim(num(e.args[0]), num(e.args[1]))
+                return self.arith.fdim(num(e.args[0]), num(e.args[1]))
             case Fmod():
-                return arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.FMOD)
+                return self.arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.FMOD)
             case Mod():
-                return arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.MOD)
+                return self.arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.MOD)
             case Remainder():
-                return arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.NEAREST)
+                return self.arith.rem(num(e.args[0]), num(e.args[1]), RemainderKind.NEAREST)
             case Ceil() | Floor() | Trunc() | NearbyInt() | RoundInt():
                 return self.to_integer(e, num(e.args[0]))
             case Logb():
-                return arith.logb(num(e.args[0]))
+                return self.arith.logb(num(e.args[0]))
             case Exp2():
-                r = arith.exp2(num(e.args[0]))
-                return r if r is not None else lists.loosen(sys.num('unk'))
+                r = self.arith.exp2(num(e.args[0]))
+                return r if r is not None else self.lists.loosen(self.sys.num('unk'))
             case Pow():
                 a, b = num(e.args[0]), num(e.args[1])
                 if a.q is not None and b.q is not None and b.q.denominator == 1 and (a.q != 0 or b.q >= 0):
-                    return sys.const(a.q ** int(b.q))
-                r = arith.exp2(b) if a.q == 2 else None
-                return r if r is not None else lists.loosen(sys.num('unk'))
+                    return self.sys.const(a.q ** int(b.q))
+                r = self.arith.exp2(b) if a.q == 2 else None
+                return r if r is not None else self.lists.loosen(self.sys.num('unk'))
             case Max() | Min():
-                return arith.extremum([num(a) for a in e.args], isinstance(e, Max))
+                return self.arith.extremum([num(a) for a in e.args], isinstance(e, Max))
             case AMax() | AMin():
-                return lists.extreme(lists.content(ev(e.args[0])), isinstance(e, AMax))
+                return self.reductions.extreme(self.lists.content(ev(e.args[0])), isinstance(e, AMax))
             case Sum():
-                return lists.total(lists.content(ev(e.args[0])), frame.ctxs[-1])
+                return self.reductions.total(self.lists.content(ev(e.args[0])), frame.ctxs[-1])
             case AnyOf() | AllOf():
-                return lists.any_all(lists.content(ev(e.args[0])), isinstance(e, AnyOf))
+                return self.reductions.any_all(self.lists.content(ev(e.args[0])), isinstance(e, AnyOf))
             case Round() | Cast():
                 # the rounding is `expr`'s
                 return num(e.args[0])
             case IsFinite():
-                return arith.is_finite(num(e.args[0]))
+                return self.arith.is_finite(num(e.args[0]))
             case IsNan():
-                return arith.is_nan(num(e.args[0]))
+                return self.arith.is_nan(num(e.args[0]))
             case IsInf():
-                return arith.is_inf(num(e.args[0]))
+                return self.arith.is_inf(num(e.args[0]))
             case Signbit():
-                return arith.sign_bit(num(e.args[0]))
+                return self.arith.sign_bit(num(e.args[0]))
             case IsNormal():
-                return arith.some_truth(num(e.args[0]))
+                return self.arith.some_truth(num(e.args[0]))
             case Not():
-                return terms.not_(self.cond(ev(e.args[0])))
+                return self.terms.not_(self.cond(ev(e.args[0])))
             case And() | Or():
                 # an operand is evaluated only where those before did not settle it
                 both = isinstance(e, And)
                 acc = self.cond(ev(e.args[0]))
                 for arg in e.args[1:]:
-                    go = acc if both else terms.not_(acc)
-                    if sys.truth(go) is False:
+                    go = acc if both else self.terms.not_(acc)
+                    if self.sys.truth(go) is False:
                         break
-                    with sys.under(go):
+                    with self.sys.under(go):
                         nxt = self.cond(ev(arg))
-                    acc = terms.and_(acc, nxt) if both else terms.or_(acc, nxt)
+                    acc = self.terms.and_(acc, nxt) if both else self.terms.or_(acc, nxt)
                 return acc
             case Compare():
                 lhs, rhs = num(e.args[0]), num(e.args[1])
-                holds = arith.compare(e.ops[0], lhs, rhs)
+                holds = self.arith.compare(e.ops[0], lhs, rhs)
                 for op, x in zip(e.ops[1:], e.args[2:], strict=True):
-                    if sys.truth(holds) is False:
+                    if self.sys.truth(holds) is False:
                         break
                     # as `and`: the next operand only where it holds so far
-                    with sys.under(holds):
+                    with self.sys.under(holds):
                         lhs, rhs = rhs, num(x)
-                    holds = terms.and_(holds, arith.compare(op, lhs, rhs))
+                    holds = self.terms.and_(holds, self.arith.compare(op, lhs, rhs))
                 return holds
             case IfExpr():
                 test = self.cond(ev(e.cond))
-                known = sys.truth(test)
+                known = self.sys.truth(test)
                 if known is not None:
                     return ev(e.ift) if known else ev(e.iff)
-                with sys.under(test):
+                with self.sys.under(test):
                     then = ev(e.ift)
-                with sys.under(terms.not_(test)):
+                with self.sys.under(self.terms.not_(test)):
                     other = ev(e.iff)
-                return lists.merge(test, then, other)
+                return self.lists.merge(test, then, other)
             case Call(fn=Function() as fn):
                 return self.call(e, fn, [ev(a) for a in e.args], env, frame)
             case NaryExpr() if isinstance(e, ROUNDED):
                 for arg in e.args:
                     ev(arg)
                 # no rule: some number, then rounded
-                return lists.loosen(sys.num('unk'))
+                return self.lists.loosen(self.sys.num('unk'))
             case _:
                 raise Unsupported(type(e).__name__)
 
@@ -1230,7 +1237,7 @@ class Interpreter:
         if self.sys.stated > self.WORK:
             # too much to relate it to: the callee on its own, and here some result
             self.apart(fn, sub)
-            self.forget(set(), _writes(fn), env)
+            self.forget(set(), writes(fn), env)
             return ANY
         if self.lists.covering:
             at = self.site(e, frame.view)
@@ -1239,14 +1246,13 @@ class Interpreter:
         return self.run(fn.ast, fn.env, args, sub)
 
     def comprehension(self, e: ListComp, env: Env, frame: Frame) -> object:
-        lists = self.lists
         its: list[object] | None = None
         elt_type = frame.view.type_info.by_expr.get(e)
         rows = isinstance(elt_type, ListType) and isinstance(elt_type.elt, ListType)
         if len(e.targets) == 1:
             src = self.expr(e.iterables[0], env, frame)
-            it = lists.content(src)
-            if not (_effects(e.elt) or rows):
+            it = self.lists.content(src)
+            if not (effects(e.elt) or rows):
                 return self.lazy_comprehension(e, it, env, frame)
             its = [src]
         # an element that changes a list, or is one: one element after another
@@ -1258,56 +1264,46 @@ class Interpreter:
                 items.append(self.expr(e.elt, child, frame))
                 return
             src = its[k] if its is not None else self.expr(e.iterables[k], child, frame)
-            n = lists.content(src).n
+            n = self.lists.content(src).n
             if not isinstance(n, int) or n > self.UNROLL:
                 raise Unsupported('a comprehension evaluated one element after another, over a long or unknown length')
             for i in range(n):
-                self.bind(e.targets[k], lists.at(src, i), child)
+                self.bind(e.targets[k], self.lists.at(src, i), child)
                 clause(k + 1)
 
         clause(0)
-        return lists.new(lists.from_items(items))
+        return self.lists.new(self.lists.from_items(items))
 
     def lazy_comprehension(self, e: ListComp, it: Contents, env: Env, frame: Frame) -> object:
         """Each element when it is first read, at whatever index; and once now
         at an index that stands for all, which is what a query asks about."""
-        lists = self.lists
-        base, heap, own = dict(env), dict(lists.heap), frame.copy()
+        base, heap, own = dict(env), dict(self.lists.heap), frame.copy()
 
         def f(p: IntTerm) -> object:
             child = dict(base)
-            with lists.at_heap(heap):
-                self.bind(e.targets[0], lists.at(it, p), child)
+            with self.lists.at_heap(heap):
+                self.bind(e.targets[0], self.lists.at(it, p), child)
                 return self.expr(e.elt, child, own.copy())
 
         fn = Contents(it.n, f, list(self.sys.guard), past=self.sys.flag())
         if not (isinstance(it.n, int) and it.n == 0):
             # asked before going a level down, as `map_loop` asks: two
             # indices live at once are never one symbol
-            g = lists.generic(it.n)
-            lists.depth += 1
+            g = self.lists.generic(it.n)
+            self.lists.depth += 1
             try:
-                lists.at(fn, g, generic=True)
+                self.lists.at(fn, g, generic=True)
             finally:
-                lists.depth -= 1
+                self.lists.depth -= 1
         # every element was made
         assert fn.past is not None
         self.sys.assume(fn.past)
-        return lists.new(fn)
+        return self.lists.new(fn)
 
 
 def _host(v: Any) -> Any:
     """A host value, past the interpreter's wrapping."""
     return unwrap_foreign(v)
-
-
-def _kept(out: Outcome | object, case: Case) -> bool:
-    """Does a context leave an operand of this case as it is, or raise?"""
-    if out is Outcome.RAISE:
-        return True
-    if not isinstance(out, Float):
-        return False
-    return out.isnan if case is Case.NAN else out.isinf and bool(out.s) == (case is Case.NEG_INF)
 
 
 def _stores_onto(fn: Contents, old: Contents) -> bool:
@@ -1317,150 +1313,3 @@ def _stores_onto(fn: Contents, old: Contents) -> bool:
             return False
         fn = fn.patch.old
     return True
-
-
-# -- what a statement can do -------------------------------------------------
-
-def _blocks(st: Stmt) -> list[StmtBlock]:
-    match st:
-        case If1Stmt() | WhileStmt() | ForStmt() | ContextStmt():
-            return [st.body]
-        case IfStmt():
-            return [st.ift, st.iff]
-        case _:
-            return []
-
-
-def _targets(t: Id | TupleBinding) -> set[NamedId]:
-    match t:
-        case TupleBinding():
-            return set().union(*(_targets(x) for x in t.elts))
-        case NamedId():
-            return {t}
-        case _:
-            return set()
-
-
-def _returns(stmts: list[Stmt]) -> bool:
-    """Does some statement among *stmts* return?"""
-    return any(isinstance(st, ReturnStmt) or any(_returns(b.stmts) for b in _blocks(st)) for st in stmts)
-
-
-def _assigned(stmts: list[Stmt]) -> set[NamedId]:
-    """Every name some statement among *stmts* binds."""
-    out: set[NamedId] = set()
-    for st in stmts:
-        if isinstance(st, (Assign, ForStmt)):
-            out |= _targets(st.target)
-        for b in _blocks(st):
-            out |= _assigned(b.stmts)
-    return out
-
-
-def _writes(fn: Function) -> bool:
-    """May a call to *fn* store into a list its caller has?"""
-    return bool(Escape.analyze(fn.ast).written)
-
-
-def _effects(x: Stmt | Expr) -> bool:
-    """Can *x* change a list its caller has: store into one, or call
-    something that does?"""
-    if isinstance(x, IndexedAssign):
-        return True
-    todo: list[Expr] = [x] if isinstance(x, Expr) else [e for _, _, e in subexprs(x)]
-    while todo:
-        e = todo.pop()
-        if isinstance(e, Call) and isinstance(e.fn, Function) and _writes(e.fn):
-            return True
-        todo.extend(y for _, _, y in subexprs(e))
-    return isinstance(x, Stmt) and any(_effects(y) for b in _blocks(x) for y in b.stmts)
-
-
-def _stored(st: Stmt) -> bool | frozenset[NamedId]:
-    """What *st* can store into: `False` (nothing), the names of the lists it
-    stores into where that is all it can do -- no call stores, and each name
-    it stores through is bound in *st* only to lists made there -- else `True`
-    (any list)."""
-    if not _effects(st):
-        return False
-    inside = _assigned([st])
-    made: set[NamedId] = set()
-    into: set[NamedId] = set()
-    other = False
-
-    def walk(x: Stmt) -> None:
-        nonlocal other
-        if isinstance(x, IndexedAssign):
-            into.add(x.var)
-            if len(x.indices) > 1:
-                # through a row: some other list
-                other = True
-        if isinstance(x, Assign) and isinstance(x.target, NamedId) and isinstance(x.expr, (Empty, ListExpr, ListComp)):
-            made.add(x.target)
-        todo = [e for _, _, e in subexprs(x)]
-        while todo:
-            e = todo.pop()
-            if isinstance(e, Call) and isinstance(e.fn, Function) and _writes(e.fn):
-                other = True
-            todo.extend(y for _, _, y in subexprs(e))
-        for b in _blocks(x):
-            for y in b.stmts:
-                walk(y)
-
-    walk(st)
-    rebound = {x for x in inside if x in into and x not in made}
-    if other or rebound or any(_rebinds(st, x) for x in made & into):
-        return True
-    return frozenset(into)
-
-
-def _rebinds(st: Stmt, name: NamedId) -> bool:
-    """Is *name* bound in *st* to anything but a list made there?"""
-    if isinstance(st, Assign) and name in _targets(st.target):
-        return not (isinstance(st.target, NamedId) and isinstance(st.expr, (Empty, ListExpr, ListComp)))
-    if isinstance(st, ForStmt) and name in _targets(st.target):
-        return True
-    return any(_rebinds(y, name) for b in _blocks(st) for y in b.stmts)
-
-
-def _carries(loop: ForStmt) -> bool:
-    """Does *loop* plainly carry a value from one iteration to the next: read
-    a name before binding it in the same iteration?  Only a quick way out for
-    `map_loop`: what rules a carried value out is that reading one fails there."""
-    assigned = _assigned(loop.body.stmts)
-
-    def reads(st: Stmt) -> set[NamedId]:
-        names: set[NamedId] = {st.var} if isinstance(st, IndexedAssign) else set()
-        todo = [x for _, _, x in subexprs(st)]
-        while todo:
-            x = todo.pop()
-            if isinstance(x, Var) and isinstance(x.name, NamedId):
-                names.add(x.name)
-            todo.extend(y for _, _, y in subexprs(x))
-        return names
-
-    def scan(block: StmtBlock, defined: set[NamedId] | None) -> set[NamedId] | None:
-        """The names bound on every path through *block*; `None` once one is
-        read unbound."""
-        for st in block.stmts:
-            if defined is None or any(name in assigned and name not in defined for name in reads(st)):
-                return None
-            match st:
-                case Assign():
-                    defined = defined | _targets(st.target)
-                case ContextStmt():
-                    defined = scan(st.body, defined)
-                case IfStmt():
-                    a, b = scan(st.ift, defined), scan(st.iff, defined)
-                    defined = None if a is None or b is None else a & b
-                case If1Stmt() | WhileStmt():
-                    if scan(st.body, defined) is None:
-                        return None
-                case ForStmt():
-                    if scan(st.body, defined | _targets(st.target)) is None:
-                        return None
-                case _:
-                    pass
-        return defined
-
-    return scan(loop.body, _targets(loop.target)) is None
