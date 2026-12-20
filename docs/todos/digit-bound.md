@@ -1,11 +1,13 @@
 # Digit-bound inference
 
 Relational bounds on the precision of a value rounded at a run-time position
-(`fpy2/analysis/digit_bound/`), read by format inference as a reduced product
-iterated to a fixpoint (section 7).
-This document is the contract: each rule states its **obligation**, what must
-hold of every execution for the constraint it adds to be valid.  A rule the
-code applies with no obligation here is a bug in this document.
+(`fpy2/analysis/digit_bound/`), by bounded symbolic execution: one abstract run
+of the function builds one constraint system, and each bound is a search over
+solver checks.  Format inference reads the bounds after its first pass
+(section 7).  This document is the contract: each rule states its
+**obligation**, what must hold of every execution for what it states to be
+valid.  A rule the code applies with no obligation here is a bug in this
+document.
 
 ## 1. Problem
 
@@ -39,357 +41,252 @@ every reference to it reads; a callee receives the caller's objects; `for x in
 xs` reads the live object.  `alias.py` computes **regions**, which references
 may share an object (over-approximate).
 
-## 3. The abstract domain
+## 3. The abstract state
 
-**Variables.**  A real `v` has `msb(v)`, exactly `E(v)`, and `lsb(v)`, a lower
-bound on `G(v)`; an integer `n` has `val(n)`, exactly `n`.  A list's terms are
-its innermost element's.  A tuple has terms per field, and a list of tuples
-per element field.  `msb` is exact because `logb` reads it as a value.
-An infinite `E` or `val` is an arbitrarily low or high integer, and a bound in
-the false direction is guarded (Literals).
+**Numbers.**  A number is its kinds -- `fin`, `nan`, `z` (zero), and where
+known `neg` -- formulas over the run, and, where it has digits (finite and
+not zero), the positions `msb`, exactly `E(v)`, and `lsb`, exactly `G(v)`.  An
+integer the program computes with (an index, a length, a `logb`) is followed
+exactly: `val`, with flags `lim` for "not `-inf`" and "not `+inf`".  What is
+known outright stays a Python value (`int`, `bool`, `Fraction`); only what
+depends on the run reaches the solver.
 
-**Dimensions.**  What an entity varies over: each binder around it, and for a
-list, one element index per nesting level.  **Correspondence** equates two
-dimensions where the program makes their indices equal:
+**The guard.**  The conditions under which evaluation runs.  `state(c)` holds
+outright, `hold(c)` where the guard does, `assume(c)`: the program goes on
+only where `c`.  `truth(c)` is decided syntactically (in force, or settled),
+never by the solver.
 
-| construct | equation |
+**Lists.**  A list *object* is what names, elements and arguments refer to;
+`heap[obj]` is its *contents*, a function from an index term to an element,
+with a length (an `int` or a term).  A store replaces the contents, so every
+name for the object reads it.  An element is made when first read, at
+whatever index term, and named by uninterpreted functions of the index
+(`reify`): two index terms equal at run time name equal values.  A parameter
+that is a list of lists of unknown length makes a row for each index term it
+is read at; two terms may name one row, so a row is read-only (`frozen`), and
+`Lists.rows` records, for each list-of-lists parameter, the lists it may hold.
+
+**Concretization.**  A run is in the system's concretization iff some model of
+the system agrees with it on every expression it evaluated: each evaluation's
+kinds and positions are the run's value's, at every run of it the evaluation
+stands for.
+
+## 4. Rules
+
+### Exact operations
+
+Each rule states a relation between operands and result that is **total** --
+whatever the operands, some result satisfies it -- and states it outright.
+Positions are constrained, and read, only where their number has digits.  The
+same operation on the same operands is one value (`once`).
+
+| construct | where both have digits |
 |---|---|
-| `for x in xs`; `xs[i]`, `i` binder `b`'s target | `b` = `xs`'s element |
-| a builder's store `out[k] = v` (Lists) | `b` = `out`'s element |
-| a comprehension of one clause | the clause = the result's element |
-| `zip(xs, ys)` | its element = each operand's |
-| a use, a branch phi of lists | the element = the definition's, each arm's |
-| a row `xss[i]`, `for row in xss`, a stored row | the row's element = `xss`'s inner one |
-| a literal or comprehension of lists | the result's inner element = each row's |
-| a parameter, a call's result | the argument's, each returned list's |
+| `a * b` | `lsb = lsb(a) + lsb(b)`; `msb(a) + msb(b) <= msb <= msb(a) + msb(b) + 1`, `+ 0` where one operand is a single digit |
+| `a + b`, `a - b` | `msb <= max(msb(a), msb(b)) + 1`; `lsb >= min(lsb(a), lsb(b))`, equal where they differ; the wider operand keeps its top digit unless the other comes within one |
+| `logb(x)` | `val = msb(x)` |
+| `2 ** n` | `msb = lsb = val(n)` |
+| `max`, `min` of integers | `val` at least (at most) each operand's, and one of them where every one is finite |
 
-The classes are the **index spaces**.  Invariant: **no class holds two
-dimensions one nested in the other** -- a binder in those around it, a list's
-element in the binders it varies with, an inner element in its outer one.  An
-equation the invariant refuses is not stated, and the read it came from is a
-copy.  A variable's **signature** is the classes it varies over.
+A zero addend leaves the other's digits; kinds follow IEEE.  Obligation: each
+row is a theorem of the exact operation.
 
-**Pointwise and summary.**  A constraint over variables sharing a class holds
-at every index of it, at that index in each (Halbwachs and Peron, PLDI 2008).
-Over variables of different classes it holds for every pair, one from each:
-the variables are summaries (Gopan et al., TACAS 2004).
+### Rounding
 
-**Literals.**  Boolean variables with signatures, standing for a fact at each
-point.  Each variable `t` has `low(t)`, "`t` is not `-inf`", and `high(t)`,
-"`t` is not `+inf`" (for `msb`, the value is finite).  A literal is false where
-its entity does not exist.
+One rule, read off the context.  The context's *format* is what it keeps: a
+precision, a least position, the largest values.  An operand is of exactly one
+case -- NaN, an infinity, zero, a sign the format lacks, below the smallest,
+past the largest, or none -- and what the context does in each is **asked of
+the context**: it rounds one such operand, and the answer is taken as what it
+does with all of them.  No context class is named.  Where the result has
+digits, rounding keeps the operand's: `lsb(y) >= lsb(x)`, `msb(y) >= msb(x)`,
+`msb(y) <= msb(x) + 1` (`+ 0` where the mode never carries) or the smallest
+value, `lsb(y) >= least`, `lsb(y) >= msb(y) - p + 1`, `msb(y)` at most the
+top, and `y = x` where `x` is in the format.  A rounding format inference
+proves exact is skipped.  Obligation: the probe's answer holds for every
+operand of its case, and the kept facts are theorems of rounding.
 
-**States and concretization.**  A state is constraints `t1 <= t2`, `t1 <=
-max(ts)`, `t1 >= min(ts)` over affine terms, each optionally guarded by a
-conjunction of literals, and implications between literals.  An execution is in
-its concretization iff some assignment -- one integer per variable per point of
-its signature, one boolean per literal -- is **exact** where an instance exists
-(`msb` its `E`, `val` its value, `lsb` at most its `G`, literals their facts'
-truth), **virtual** where it does not (what the operation would compute from
-its operands' assignments there, or no value: `msb` low, `lsb` high, literals
-false), and satisfies every constraint at every point.  The virtual clause
-lets an operator's theorem hold without a guard; a fact true only on a path is
-guarded by that path's literal.
+### Format inference's facts
 
-## 4. Transfer rules
-
-### Pointwise facts
-
-Exact operations, each a theorem about the exact result `z`:
-
-| construct | constraint |
-|---|---|
-| `a * b` | `E(z) <= E(a) + E(b) + 1` (`+ 0` with a power of two); `G(z) >= G(a) + G(b)` |
-| `a + b`, `a - b` | `E(z) <= max(E(a), E(b)) + 1`; `G(z) >= min(G(a), G(b))` |
-| `logb(x)` | `z = E(x)` |
-| `2 ** n` | `E(z) = n`, `G(z) = n` |
-| `max(a, b)`, `min(a, b)` | `G(z) >= min(G(a), G(b))`; of integers, `z >= a`, `z >= b`, and `z <= max(a, b)` where both have a term (dually for `min`) |
-
-Rounding `y = rnd_C(z)`; `c = 0` for deterministic `RTZ`, else `1`:
-
-| context | `msb(y)` | `lsb(y)` |
-|---|---|---|
-| `REAL` | `= E(z)` | `>= G(z)` |
-| `MPFixedContext(n)` | `<= max(E(z) + c, n + 1)` | `>= max(G(z), n + 1)` |
-| bounded fixed, raising or to an infinity | as `MPFixedContext`, under `high(y)` | as `MPFixedContext` |
-| bounded fixed, wrapping or saturating | none | `>=` its position plus one |
-| float, precision `p`, least exponent `expmin` | `<= max(E(z) + c, expmin)`, under `high(y)` where it can overflow; to nearest, `E(z) + c` | `>= max(G(z), msb(y) - p + 1)` |
-| unknown class or parameters | none | none |
-
-`val(y) = z` only where `C` represents every integer in `z`'s range.
-`msb(y) <= E(z)` where format inference proves the rounding exact.  An
-explicit `round(x)` or cast also has `lsb(y) >= lsb(x)`, where `lsb(x)`
-varies with no index, and under a float context `lsb(y) >= msb(x) - p + 1`:
-rounding leaves `x`'s binade only upward, to an infinity, or among the
-subnormals.  Both are skipped where an overflow may land on a finite value,
-which can have digits below both (rounding twice the largest value is
-finite: a directed mode, saturation, wrapping).
-
-**`sum(xs)`**: one element is `xs[0]`.  For `n >= 2`, the exact sum's `E <=
-max_i E(xs[i]) + ceil(log2 n)` on a witness (Aggregates); under `RTZ` that
-bounds `y`; under a carrying mode each of the `n - 1` roundings adds a quantum
-(fixed at `q`: `msb(y) <= max(X + 1, q + 1 + ceil(log2 n))`) or a relative
-unit (float: `X + 1` while `n - 1 <= 2^(p - 2)`, `max(X + 2, expmin + 1 +
-ceil(log2 n))` with subnormals, else none).  `lsb(y) >= min(lsb(xs))`, and the
-context's floor where `n >= 2`.
-
-**Format bounds** from format inference -- `msb(v) <= hi`, `lsb(v) >= lo`,
-`val`'s range -- bound the *finite* values the format admits, where the site
-runs: an upper bound under the term's `high`, a value's lower one under its
-`low`, each stated again once `finite(v)` is established (section 7), and
-both under the literals of the arms around the site.  `finite(v)` implies
-neither literal: it holds only where `v` runs, and an implication would carry
-it to the values `v` is computed from, which run elsewhere too.  A
-parameter's, in a walk no caller binds, implies its `high`: it runs wherever
-the function does.  One function states every format bound, and each later
-round restates it (section 7).
-
-Obligation: each row is a theorem of the operation for every exact or virtual
-assignment; the guards cover exactly where it is not.
-
-### Finiteness
-
-Implications between literals at one point.  **Base cases**: a constant's
-`high` is established; a parameter's follows from `finite` (Format bounds).
-**Backward**, through strict operations (`+`, `-`, `*`, `round`, `sqrt`,
-`neg`, `abs`, `trunc` and kin, `2 ** k` in `k`, a dividend, `sum`'s
-elements): `high(y)` implies the operand's.
-**Forward**, through total operations under a context that does not overflow,
-and through any value that is one of its sources (a phi, a join, a merged
-return, a selection): the operands' `high` implies the result's.  A `with`
-establishes what constructing its context requires (`MPFixedContext(e - 10)`
-needs `e` finite); an `if` arm runs under a literal of its own.  A branch phi
-is the taken arm's value, so `high(phi)` implies whatever both arms imply: what
-each arm's `high` implies, or a value its test proves finite (`abs(x) < t`
-proves `x` finite).  An exact rule
-needs `high` of its result only where finite operands can give a non-finite
-one.
+A parameter is some value of its format: an integer-only format makes a
+followed integer bounded by its range, any other a number whose kinds and
+positions the format allows.  A value made from nothing (`ANY`: a forgotten
+name or list) becomes a fresh number where it is read, and what format
+inference has at that read -- range, `logb` range, grid, precision,
+finiteness -- is stated of it (`resolve`, `known`).  Obligation: format
+inference's formats contain every value.
 
 ### Aggregates
 
-**Envelope**: `m = max(xs)` gives `val(m) >= val(xs)`, true of every element.
-**Upper bound**: `E(sum xs) <= max_i E(xs[i]) + ceil(log2 n)` is a fact about
-the worst element, stated on a copy of the element at a witness of its own.
+`max(xs)`, `min(xs)` and `any`, `all` relate the result to every element; a
+fact about every element is kept as such (`Elements.every`) and stated at the
+index terms where it can matter (`saturate`): those at which the system reads
+an element it is built from, up to `GENERATIONS` generations of terms -- the
+instantiation set of the array property fragment.  An exact `sum`, or one
+rounded onto a grid with no top, is bounded by its widest element plus the
+carries, `ceil(log2 n)`, on a witness, and has digits no finer than its finest
+element; any other `sum` is followed partial sum by partial sum up to
+`SUM_UNROLL` elements, else unknown.  Obligation: the witness is some element,
+and an instantiated fact holds at its index.
 
 ### Lists
 
-A list is an **index function** where every store into its region writes
-`out[k] = v` at the `k`-th iteration of one loop, the innermost around it, for
-every `k` (the loop's own index, or a count of its iterations), into the
-region's one object, an `empty` that entered that loop; and no other loop
-carries it, that is, reads its phi: a list made anew in each iteration is
-carried by none.  A list holding rows that are not index functions is not one.
-Comprehensions, literals, parameters the function does not write, call
-results, their rows, and the loops normalization lowers comprehensions to are
-index functions, wherever they are defined.
-
-- **An index function** relates element for element: its uses share its
-  terms, the equations of section 3 hold, and reads follow Element reads.  A
-  built list's element `k` is what iteration `k` stored, wherever a read sees
-  it -- an element not yet written is uninitialized -- so the definitions
-  outside the builder's body share one set of terms, its builder's index is
-  its element, and as the loop ends the element is stated to be what the body
-  leaves (inside it, each path's definition is the value stored, merged as
-  branches merge): `msb` equal, `val` equal, `lsb` at least.  Where the
-  invariant refuses the builder's index the list's element, it is what some
-  iteration left, bounded above only.  A read inside the builder anywhere but
-  at its own index is format-bounded alone: it is stated before the builder's terms
-  are.
-- **Any other list** -- written in place, written by a callee, built in pieces,
-  carried by a loop, aliased and written -- is a **region summary**.  Each
-  read of it is bounded by every value entering its region: each allocation's elements (a
-  parameter's, a comprehension's, a literal's, a call's) and every value
-  stored, each a copy at a witness of the read's own over every dimension the
-  value varies with -- but the loops every object in the region is made in,
-  where no phi carries one past an iteration: there the read sees that
-  iteration's objects alone.  A region a callee may write has no bound but its
-  format bound.
-
-A list of tuples' fields -- a literal's whose elements share them, a
-comprehension's of one clause, a builder's -- are read as its element terms
-are, or at any index where they do not vary with its element.  A region
-summary's read, or one inside its builder at another index, has none.
-
-Obligation: an index function's definition denotes its object at every use
--- its stores build it, and an element read before it is written is
-uninitialized, which no bound has to cover.  A region summary's read is one of
-the values that entered its region, at some point and index: every element of
-every object in a region was put there by an allocation or a store into it.
-
-### Element reads
-
-An index function `xs[e]` reads its representative where `e` is the target of a
-binder the invariant lets correspond with `xs`'s element, and a **copy** at one
-index anywhere else: a constant, `a + s * k`, a part `range(a, b, s)` (one copy
-per index set as one binder enumerates it), or a binder's target the invariant
-refuses (a copy shared by every list read there).  Two reads at one point
-share a copy.  Obligation: the copy's point is the index read (section 6).
+A store `xs[k] = v` makes the contents "element `j` is `v` where `j = k` and the
+tests around the store hold, else the old one"; a read where the patch is
+decided reads the arm directly.  A store into a row of a list of lists of
+unknown length, into a list that may be any list, or into a host list is
+refused (the statement is abandoned).  A merge of branches is `a if c else b`
+-- a list, `Either(c, a, b)` -- and a number merging more than `ARMS` arms is
+joined to `ANY`.  Obligation: an element is what the last store to its index
+left, or what the list was made with.
 
 ### Control
 
-- **Branches** join their arms: `phi <= max(arms)`, `phi >= min(arms)`.  Where
-  the test proves a value zero (`x == 0`, `a or b`, `all(...)` over a
-  comprehension whose element has one zero path), the merge states the
-  non-zero arm's bound below; the else arm proves a single-atom test's value
-  non-zero.  An arm reached only where some `d` is not finite is dropped under
-  `high(d)`.  Where format inference proves an arm has no finite non-zero
-  value (`nodigits(A)`, `zero(A)` for an `if` expression), the other arm alone
-  bounds the phi, under `high(phi)` unless `finite(A)` too.  An arm that
-  leaves some phi never finite is dropped, for every phi, under that phi's
-  `high`; where it leaves it only infinite, also under its value's
-  finiteness (a NaN's value is unconstrained), and a phi with no merged value
-  is the other arm's value there.  An arm where `abs(x) >= c` or `abs(x) >
-  c` holds, `c > 0` a constant (the test, a conjunct, or a negated test's
-  other arm), states `msb(x) >= floor(log2 c)` under its literal where the
-  `abs` rounds exactly: a NaN fails every comparison, so reaches a negated
-  test's arm, but its `E` is `+inf`.
-- **A `for` loop** is one generic iteration.  A carried scalar's phi joins the
-  pre-loop value with the body's at a copy over the loop, the iteration
-  before; past the loop it is the pre-loop value or a copy at the last
-  iteration.  A list it carries is a summary (Lists).  A carried integer's
-  value is fresh at the top of an iteration and past the loop.  Where the
-  body never lowers it (the store refutes a value below the top's), the value
-  past the loop is at least the pre-loop value, and at least every
-  iteration's where the loop surely runs (over an iterable of known non-zero
-  length): a loop that may not run has only a virtual iteration.  Dually
-  where the body never raises it.  These bounds are stated once the walk
-  ends, from queries; a copy made before lacks them, which only weakens it.
-- **A `while` loop** is a binder no copy moves: its phis are fresh,
-  format-bounded, and a carried integer's value past it is bounded by the
-  pre-loop value as in a `for` loop, never by its iterations'.
+- **Branches** evaluate both arms, each under its test, and join the names; a
+  store needs no joining.  `return` clears the frame's "not yet returned"
+  condition, and what follows runs where it still holds.
+- **A `for` loop**, in the first way that applies:
+  - a **map loop**, once at a generic index `g`, where no iteration sees what
+    another left: no name read before the iteration binds it (checked by
+    poisoning them), each list that changes stored into at `a*g + c` (`a =
+    +-1`, `c` older than `g`) and read only there, and each list the body
+    forgot never read -- for a list of rows, none of its rows read -- which
+    is forgotten after the loop.  Another iteration is evaluated only where
+    something reads it; what the body leaves in a name is the last
+    iteration's, worked out where read.
+  - **unrolled**, iteration by iteration, up to `UNROLL` iterations while the
+    loop states at most `BUDGET` formulas;
+  - the **loop rule**: what the body can change forgotten, the body once from
+    that state at some element, then forgotten again.
+- **A `while` loop** is unrolled while its test is known to hold, then the
+  loop rule, after which its test fails or it returned.
+- **An abandoned statement** -- something in it has no rule -- forgets what it
+  binds and what it can store into, and nothing is said of its expressions.
+- **What a statement can store into** (`stored`): the lists its names hold on
+  entry, for each name it stores through that is live on entry (another holds
+  a list it made); for a store through a row of a list of lists of unknown
+  length, or through a name it binds to `out[k]` of a list-of-lists parameter
+  nothing else was stored into, only that list's rows -- it keeps which rows
+  it holds; anything else, every list.
 
-### Calls and returns
+Obligation: a forget covers every list the statement can change; a map loop's
+generic iteration stands for every iteration.
 
-The callee is instantiated at the call site: its variables vary with the
-site's binders plus its own; its parameters share the arguments' terms and
-element spaces.  A call's result is the value of the return that ran: each
-return's terms copied at a witness over the callee's binders, joined.  A return
-that format inference proves produces no finite value (`nofinite(r)`) is
-skipped under the result's `high`: each return stands in by a term no further
-out than its own, and short of the result's under `nofinite(r)`, so one `max`
-over the stand-ins skips every such return.  A returned tuple's fields are
-merged field by field, each one of the returns', where every return has
-them.  A callee analyzed once for several sites holds at another only where
-that site's arguments satisfy what it assumed.  `Specialize` analyzes each
-specialization under the relations of a call reaching it, so its own calls
-carry them on.  Calls passing the same terms share one, which assumes only
-what each proves; once analyzed it keeps what it assumed, and a call proving
-less gets its own.
+### Calls
+
+A call is evaluated in the caller's system, its callee's body under the
+call's guard, or, once the system holds `WORK` formulas, **apart**: the callee
+analysed on its own, the result unknown, and what it writes forgotten.
+`Specialize` keys a specialization by the call's runs (`DigitBoundParams`), and
+the specialization's analysis resumes the caller's system with each run's
+arguments, so it holds under the relations of the calls reaching it.
 
 ## 5. Queries and soundness
 
-    prec(y) = max { sigma(msb(y)) - sigma(lsb(y)) + 1 : sigma satisfies Enc(Phi), A(y) }
+A bound of an expression is the maximum, over every evaluation that stands
+for runs of it, of the position asked about, under that evaluation's guard
+and where it has digits: `mag`, the greatest `msb`; `-exp`, the greatest
+`-lsb`; `prec`, the greatest `msb - lsb + 1`, each capped by format
+inference's.  An expression that is an integer on every run, or in an
+abandoned statement, gets none.  Facts about every element are saturated
+before each query.
 
-`A(y)`: `low(msb y)` and `high(msb y)` (the instance is finite and non-zero),
-what each `with` around `y` establishes, the literals of the arms around it,
-the definitions value-class inference proves finite there, what its call
-sites assume, every literal established (section 7) -- a constant's or
-parameter's finiteness among them (Finiteness) -- and what follows by the
-implications.
+**Search.**  A maximum is found by refutation, "can the term reach `k`?",
+monotone in `k`: the cap first (reached, that is the answer), then a model's
+value past the floor, then, with no cap, a nearer top in doubling steps up to
+`BIG`, then halving.  Only refutations are relied on: an undecided check reads
+as reachable.
 
-An answer is cached with its **epoch**, which begins at the first query after
-anything is stated.  Within one it is exact.  After, since statements only
-narrow, a maximum is still an upper bound and a refutation is still one.
-
-**Search.**  A maximum is found by bisection on "can the term reach `k`?".
-It starts from the least upper bound known: a stale maximum, or the bound
-interval propagation gives the term over the constraints that hold.  One
-check confirms it where the term attains it; a `k` past the propagated bound
-is refuted with none.
-
-**Theorem.**  For any execution on inputs in their declared formats and any
-instance `y[i]` of a rounding with a finite non-zero value, if format
-inference's bounds contain every finite value, `P(y[i]) <= prec(y)`.
+**Theorem.**  For any run on inputs in their declared formats, if format
+inference's formats contain every value, the run is in the concretization of
+the system; so every rounding's value with digits has `P(y) <= prec(y)`.
 
 ## 6. The encoding
 
-A summary is one set of variables, its **representative**; a copy (an element
-read, a witness) is another, renaming the variables -- and literals -- whose
-signature meets a moved class, with the constraints over them replayed but
-those naming the copy's own variables, which already hold pointwise, and
-those an earlier replay added, which already hold at another index: skipping
-only weakens.  A literal of a variable that moves renames with it; the
-variable is copied where the literal is met first, with its implications but
-not its constraints: a literal is a free Boolean, which nothing about the
-variable's value bears on.
+Terms are affine over integer atoms -- variables, applications of
+uninterpreted functions, if-then-else terms -- and formulas are comparisons
+(`term <= 0`, `term = 0`) under `and`, `or`, `not`, implication, equivalence and
+choice, over literals.  A `TermManager` builds each node once and folds
+constants.  The `Solver` protocol: `assume(formula)`, `satisfiable(assuming)`,
+`reaches`, `find`, `maximize(objective, assuming, floor, ceil)`.
 
-**Lemma (copies).**  For any execution in the concretization and each copy at
-the point its key denotes, the exact or virtual assignment there satisfies
-`Enc(Phi)`; where the key denotes no point, the copy takes the no-value
-assignment.  A copy renames exactly the variables varying with the moved
-classes; two copies sharing a key share a point; by the invariant, moving a
-class moves one index.  Renaming fewer is unsound; renaming more is safe only
-for a copy no other read shares.
+The backend keeps **components**: formulas sharing an atom or a literal are
+one, each its own incremental z3 solver, and a query asks its objective's
+component alone.  Interval bounds propagated from comparisons stated outright
+refute a query past them without a check.  Each check has a time limit; one
+that runs out degrades its query.
 
 ## 7. The product with format inference
 
-Format inference reads the store's bounds, and the store reads format
-inference's formats, in three ways:
+Format inference's first pass gives the view: types, contexts, formats by
+expression, definition and call, integer and `logb` ranges, finiteness, which
+roundings are exact.  The interpreter runs once over the function in that
+view, and format inference's second pass meets each rounding's format with
+the bounds.  Nothing is restated: one run, one system.
 
-| read | role | how it enters |
-|---|---|---|
-| `logb`'s and the integer range | a bound on a term | a **format-bound site**, restated each round |
-| finite, no digits, no finite value, zero, an integer exact under its context, a rounding exact | which constraints apply | a **fact literal**: the stronger constraint, beside the always-sound one, stated once it is established |
-| constants, whether an integer range is known, which arms share index spaces, which calls are walked | which terms and spaces exist | read once, from format inference's first round, which the store does not influence |
+Obligation: the first pass's formats contain every value, so every fact read
+from them is true.
 
-So the walk emits one system whatever format inference later proves.  A fact
-literal is **established** where a format proves it: it holds everywhere, the
-solver states it as a fact, and a constraint stated after drops it from its
-guard.  It guards constraints wherever that value runs -- about the value,
-or, as an exact `abs` does `msb(x)`, about what the fact says of another --
-and implies nothing but a parameter's `high` (Format bounds): the fact
-holds only where that value runs.  A constraint that needs the fact waits at its site until it is
-established, and is stated then: before, it would bind no query.
+## Design decisions
 
-**Rounds.**  The walk runs once, after format inference's first pass.  Each
-later pass meets every bound with the previous pass's and with the store's,
-then `refine` restates every site from its formats: a format bound strictly
-tighter than the last stated, a fact newly proved.  The passes stop when
-`refine` adds nothing, or after `FormatInfer.REFINE_ROUND_LIMIT`.
+- **No bound on an integer-valued expression**: format inference has its
+  range.  Answering the 319 such sites on the MMA-Sim designs gave the same
+  C++ and 20% more time.
+- **No value-class facts**: stated as facts they changed no final format.
+- **One run, no rounds**: the analysis reads format inference's first pass
+  and is not restated as format inference tightens.
+- **An undecided search answers format inference's cap**, not `inf`.
+- **A store into a host list is refused**: foreign values are immutable,
+  contents included.
+- **`ARMS` counts arms additively** (a merge, its arms' together; a rule's
+  result, its largest operand's).  The product of the operands' counts joined
+  independent flushes summed in `amd.cdna2.bf16_1k` and loosened its formats.
+- **`WORK` counts the whole system**: keyed on call depth instead, the same
+  programs ran 12x slower or lost cross-call bounds.
+- **A specialization keeps its caller's analysis** alive through
+  `Specialize`, to resume its system (peak memory on the designs: 150 MB).
+- **z3, by bisection**, is the only backend in the library; `Optimize`
+  (z3-opt) and cvc5 live in `evaluation/sensitivity` for comparison.
 
-Obligation: each pass's formats contain every value, so each restated bound
-and fact is true; the meet keeps the passes descending, so every pass is a
-sound place to stop.
+## Open questions
 
-## Open question: values across iterations
+- **A join past `ARMS`** keeps only format inference's facts (`scan` loses its
+  19 digits past the bound); a relational join -- the greatest `msb(v) - x`
+  and `x - lsb(v)` for each integer `x` in scope -- would keep a carried
+  value's grid, but needs the solver during the run.
+- **The loop rule** forgets what the body changes, so a value carried across
+  iterations keeps only format inference's facts: a running maximum past
+  `UNROLL` iterations gets its format's 24 digits.
+- **The knobs** (`UNROLL`, `BUDGET`, `WORK`, `GENERATIONS`, `SUM_UNROLL`, `ARMS`):
+  each is keyed on the construct it limits but `WORK`, which counts the whole
+  system, so a call's precision depends on what came before it.
+- **Operations with no rule**: `round_at`, `dim`, `size` and a
+  multi-dimensional `empty` abandon their statement.
 
-One set of variables stands for every iteration of a loop, and every
-element of a list, so a constraint over them compares values within one
-iteration.  A fact relating two iterations or elements -- a value carried
-from the iteration before, a list read where another loop wrote it, an
-aggregate over every element -- needs a second set: a copy, which
-duplicates the constraints describing the value at the other index
-(section 6).
+## Future optimizations
 
-That is materialization, as in the summary domains this design follows.
-What differs is that nothing removes a copy: those domains project a
-materialized element away after its use, and joins and fixpoints keep their
-state a fixed size, while this store only grows, solved at query time.  So
-every copy stays, and each costs what it duplicates.  A copy does not
-replay what other copies added (section 6), so a relation that runs through
-a copy of a copy is lost: an aggregate over a list read as a summary keeps
-its reach but not its grid (`test_a_concatenation_carries_its_operands_reach`).
-
-A fact across iterations can instead be proved once, as an invariant, as a
-monotone carried integer's is (Control).  Open: which facts the copies give
-that no invariant does, and whether a store of invariants, with list reads
-projected away after use, keeps the precision the copies give.
-
-## Open question: a region summary's read
-
-A list written in a `while` loop is a region summary, and a read of it has
-no value term, so an iteration's value does not reach code past the loop
-through the list.  Left out until a program needs it.
-
-## Open question: how far tuple fields go
-
-A tuple, a literal list of tuples, a comprehension of pairs and a returned
-tuple have per-field terms.  A list of tuples carried by a loop, and a
-nested tuple, stay format-bounded until a program needs them.
+- Take back what a failed map loop stated (and the elements it named), so a
+  failed attempt leaves nothing in the system.
+- Liveness on entry to a statement from the function's own analysis, rather
+  than analyzing the statement on its own each time.
+- Decide that a loop is not a map loop before evaluating its body where its
+  text settles it.
+- Smaller components: a guard every formula of a body mentions joins them
+  all, so a query over an inlined kernel sees the whole kernel.
+- Keep the last few models and start each search from the best value they
+  show under the same guard: a satisfiable answer is a run of the whole
+  system.  In the prototype, checks over the designs went from 3,700 to
+  2,700; on the old analysis it halved the checks but saved no time, since
+  reading the models cost what the checks did.
+- Build boolean terms (`and`, `or`, `not`, `implies`, `ite`) through z3's C
+  interface, past its Python layer's per-operand conversion and checks (34%
+  of the prototype's profiled time; 29% of the old analysis's, which would
+  gain alike).  With the previous item, the prototype took 0.76 of the old
+  analysis's time compiling the designs.
 
 ## Status
 
 Checked by `tests/unit/analysis/digit_bound_oracle.py`, which runs each program
-on adversarial inputs and holds every value against the store, and by its
-generator.  Known failures are pinned in `PENDING` in
-`test_digit_bound_oracle.py`.
+on adversarial inputs and holds every value against the bounds and the system,
+and by its generators; and on the MMA-Sim designs, against `main`'s analysis,
+through both backends (`evaluation/compilation/compile_times.py --dump`).

@@ -87,9 +87,9 @@ def test_child_analyses_are_recorded():
     assert fmt.func is ast
     assert (fmt.type_info, fmt.ctx_use, fmt.array_size) == (types, ctx_use, sizes)
 
-    db = DigitBoundInfer.analyze(ast, fmt, classes=classes)
+    db = DigitBoundInfer.analyze(ast, fmt)
     assert db.func is ast
-    assert (db.view, db.classes) == (fmt, classes)
+    assert db.view is fmt
 
 
 def test_settings_are_recorded():

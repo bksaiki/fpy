@@ -588,11 +588,8 @@ class CppCompiler(Backend):
         class_info = ValueClassInfer.analyze(ast)
         # `use_digit_bounds`: storage selection is the one consumer of the
         # relational bounds, which are what put a rescaled rounding in an
-        # `int16_t`.  They assume what the value classes prove.
-        format_info = FormatInfer.analyze(
-            ast, digit_bound_params=digit_bound_params, use_digit_bounds=True,
-            value_classes=class_info,
-        )
+        # `int16_t`
+        format_info = FormatInfer.analyze(ast, digit_bound_params=digit_bound_params, use_digit_bounds=True)
 
         try:
             chosen = StorageInfer.infer(

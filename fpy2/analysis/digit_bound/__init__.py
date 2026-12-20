@@ -1,44 +1,37 @@
-"""Digit-bound inference: a relational analysis over integer exponents.
+"""Digit-bound inference: relational bounds on the digits of values rounded
+at run-time positions.
 
-Answers one question -- how many binades separate a value from the position it
-is rounded at -- which is the precision of the resulting fixed-point value.
-See ``docs/todos/digit-bound.md``.
-
-:mod:`solver` is the constraint language, the interface to a solver and
-what every backend shares; :mod:`z3_solver` the backend,
-:mod:`backends` which one a store gets, :mod:`store` the domain
-and its queries, and :mod:`infer` the pass over a program.
+Bounded symbolic execution over a solver: :mod:`symbolic` is what format
+inference reads, :mod:`interpret` the interpreter (:mod:`syntax` what a
+statement's text says), :mod:`system` the constraint system it builds and
+:mod:`lists` its lists, with :mod:`elements` facts about every element and
+:mod:`reductions` the rules for a list as a whole; :mod:`solver` is the
+constraint language and the interface to a solver, :mod:`z3_solver` the
+backend, and :mod:`backends` which one a system gets.
 """
 
 from .backends import default_solver, solver_factory
-from .infer import (
+from .solver import MeasuredSolver, QueryRecord, Solver, SolverStats, Term
+from .symbolic import (
     Bounds,
     DigitBoundAnalysis,
     DigitBoundInfer,
     DigitBoundParams,
-    FixedView,
-    FormatView,
-    Terms,
+    DigitBounds,
 )
-from .solver import Constraint, MeasuredSolver, QueryRecord, Solver, SolverStats, Term
-from .store import DigitBoundStore
 from .z3_solver import Z3Solver
 
 __all__ = [
     'Bounds',
-    'Constraint',
     'DigitBoundAnalysis',
     'DigitBoundInfer',
     'DigitBoundParams',
-    'DigitBoundStore',
-    'FixedView',
-    'FormatView',
+    'DigitBounds',
     'MeasuredSolver',
     'QueryRecord',
     'Solver',
     'SolverStats',
     'Term',
-    'Terms',
     'Z3Solver',
     'default_solver',
     'solver_factory',

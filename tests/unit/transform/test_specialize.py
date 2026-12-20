@@ -172,7 +172,7 @@ class TestStability:
                 return scan(ps, e - 12)
 
             mod = fp.Module()
-            mod.add(caller, arg_types=[ListType(RealType(fp.FP16), 8)] * 2)
+            mod.add(caller, arg_types=[ListType(RealType(fp.FP16), 2)] * 2)
             print(sorted(f.name for f in Specialize.apply(mod).functions()))
         """)
         # from a file, not `python -c`: the decorator reads the function's
@@ -371,10 +371,11 @@ class TestParamTermsFollowTheParametersTheyBindTo:
         # `unused` is dead and goes, so the spec is down to two parameters
         assert len(specs[helpers[0]].ast.args) == 2
         for name, params in bound_params.items():
-            assert len(params.args) == len(specs[name].ast.args), (
-                f'{name}: {len(params.args)} terms for '
-                f'{len(specs[name].ast.args)} parameters'
-            )
+            for args, _, _ in params.runs:
+                assert len(args) == len(specs[name].ast.args), (
+                    f'{name}: {len(args)} terms for '
+                    f'{len(specs[name].ast.args)} parameters'
+                )
 
 
 class TestCallersThatBoundACalleeDifferentlyDoNotShare:
@@ -780,7 +781,7 @@ class TestARelationReachesEveryLevel:
             leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
         db = info.digit_bound
         assert db is not None
-        (b,) = [db.bounds(e) for e in db.by_expr if e.format() == '(a + b)']
+        (b,) = [db.bounds(e) for e in info.by_expr if e.format() == '(a + b)']
         return math.inf if b is None else b.prec
 
     def test_one_level(self) -> None:
@@ -822,7 +823,7 @@ class TestAnAnalyzedSpecKeepsItsRelations:
             info = FormatInfer.analyze(
                 leaf.ast, use_digit_bounds=True, digit_bound_params=params.get(leaf.name))
             assert info.digit_bound is not None
-            (b,) = [info.digit_bound.bounds(e) for e in info.digit_bound.by_expr if e.format() == '(a + b)']
+            (b,) = [info.digit_bound.bounds(e) for e in info.by_expr if e.format() == '(a + b)']
             precs.append(math.inf if b is None else b.prec)
         # `2 ** 100 + 2 ** -100` rounded at `2 ** -160` through `_unrelated`
         assert len(precs) == 2 and max(precs) > 201

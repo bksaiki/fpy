@@ -30,8 +30,8 @@ from ..analysis.array_size import (
 )
 from ..analysis.call_graph import CallGraph
 from ..analysis.define_use import AssignDef, DefineUse
-from ..analysis.digit_bound import DigitBoundParams, DigitBoundStore, Terms
-from ..analysis.digit_bound.spaces import Key
+from ..analysis.digit_bound import DigitBoundParams
+from ..analysis.digit_bound.interpret import Interpreter
 from ..analysis.format_infer import (
     FormatAnalysis,
     FormatBound,
@@ -270,19 +270,19 @@ def _is_trivial_bound(f: FormatBound) -> bool:
             return _is_trivial_fmt(f)
 
 
-def _terms(p: DigitBoundParams | None) -> tuple[DigitBoundStore, tuple[Terms, ...], tuple[Key, ...]] | None:
+def _binding(p: DigitBoundParams | None) -> tuple[Interpreter, tuple[tuple[int, ...], ...]] | None:
     """What a call passes a spec: two calls passing the same share it."""
-    return None if p is None else (p.store, p.args, p.outer)
+    return None if p is None else (p.interpreter, p.binding)
 
 
 def _bounds_key(sub: FormatAnalysis) -> frozenset[_Bound]:
     """What a caller's analysis derives *inside* a callee, as a set.
 
-    A relation between arguments cannot be keyed directly (see
-    :class:`DigitBoundParams`), but what it yields can: two callers that
-    bound a callee differently derive different bounds here and so take
-    separate specs.  Sharing one would let whichever caller was analyzed
-    first decide the other's storage.
+    A relation between arguments cannot be keyed directly (arguments are
+    abstract values, comparable only by identity), but what it yields can:
+    two callers that bound a callee differently derive different bounds here
+    and so take separate specs.  Sharing one would let whichever caller was
+    analyzed first decide the other's storage.
 
     Over the *expressions* as well as the definitions: a callee that assigns
     nothing -- ``with ctx: return round(x)`` -- has only its parameters in
@@ -528,9 +528,8 @@ def _drop_dead_args(
     out-of-range index there stops raising -- and is sound only because FPy
     leaves such a read undefined.
 
-    *bound_params* is reindexed alongside: its terms are bound to parameters by
-    position, so dropping a parameter without dropping its term hands every
-    later parameter the one before it.
+    *bound_params* is reindexed alongside: each run binds its arguments to
+    parameters by position.
     """
     public = {f.ast.name for f in module.call_graph().publics}
     dropped: dict[FuncDef, tuple[int, ...]] = {}
@@ -547,9 +546,9 @@ def _drop_dead_args(
         dropped[out] = gone
         params = bound_params.get(func.name) if bound_params is not None else None
         if params is not None:
-            bound_params[func.name] = replace(  # type: ignore[index]
-                params, args=tuple(a for i, a in enumerate(params.args) if i not in gone_set),
-                elements=tuple(k for i, k in enumerate(params.elements) if i not in gone_set))
+            runs = tuple(([a for i, a in enumerate(args) if i not in gone_set], guard, heap)
+                         for args, guard, heap in params.runs)
+            bound_params[func.name] = replace(params, runs=runs)  # type: ignore[index]
         return f.with_ast(out)
 
     return module.map(step)
@@ -685,9 +684,9 @@ class Specialize:
         *origins* maps each copy an earlier round made to its source
         function, and is extended with this round's.
 
-        *bound_params* is filled, by spec name, with the constraint store
-        and argument terms each callee's caller bound it to; replaying them
-        recovers what a spec analyzed on its own would lose.
+        *bound_params* is filled, by spec name, with each callee's caller's
+        analysis and the runs of its calls; resuming them recovers what a spec
+        analyzed on its own would lose.
         """
         if not isinstance(module, Module):
             raise TypeError(f'expected a `Module`, got {type(module)} for {module}')
@@ -702,8 +701,8 @@ class Specialize:
         arg_types_for: dict[_SpecKey, tuple[Type | None, ...] | None] = {}
         # Per-spec argument values the caller pinned, applied by substitution.
         arg_vals_for: dict[_SpecKey, tuple[_PinnedValue, ...] | None] = {}
-        # Per-spec digit-bound params: one call's terms, assuming what every
-        # call passing them proves.
+        # Per-spec digit-bound params: the runs of the calls passing the same
+        # arguments, assuming what every one proves.
         params_for: dict[_SpecKey, DigitBoundParams] = {}
         # How many specs each relational call's key has split into.
         sites: Counter[_SpecKey] = Counter()
@@ -749,7 +748,7 @@ class Specialize:
             # for its own calls carries the caller's relations one level on
             relational = use_digit_bounds and bool(calls)
             fa = FormatInfer.analyze(
-                mono, use_digit_bounds=relational, value_classes=classes,
+                mono, use_digit_bounds=relational,
                 digit_bound_params=params_for.get(key) if relational else None)
             pe = fa.partial_eval
             # the caller without relations, for a call another already reached
@@ -793,17 +792,18 @@ class Specialize:
                     bounds=_bounds_key(sub_fa),
                 ))
                 # A spec's digit-bound params are its call's relations, which
-                # another call need not satisfy (digit-bound.md, "Calls and returns"):
-                # a spec carrying them serves only calls passing the same terms.
+                # another call need not satisfy (digit-bound.md, "Calls"): a
+                # spec carrying them serves only calls passing the same arguments.
                 db = fa.digit_bound
                 params = None
-                if db is not None and call in db.by_call:
-                    params = replace(db.by_call[call].params, assume=db.assume_at(call))
+                called = db.by_call.get(call) if db is not None else None
+                if db is not None and called is not None and called.params is not None:
+                    params = replace(called.params, assume=db.assume_at(call))
                 # A spec analyzed under its relations derived its own callees'
                 # from them, so it keeps them: a call proving less gets its own.
                 first = params_for.get(callee_key)
                 analyzed = first if callee_key in monos else None
-                if callee_key in seen and _terms(first) != _terms(params):
+                if callee_key in seen and _binding(first) != _binding(params):
                     if plain is None:
                         plain = FormatInfer.analyze(mono)
                     if analyzed is None and _bounds_key(plain.by_call[call]) == callee_key.inst.bounds:
@@ -831,9 +831,10 @@ class Specialize:
                 else:
                     first = params_for.get(callee_key)
                     if first is not None and params is not None:
-                        # the same terms from another call: the spec runs wherever
-                        # either does, so it assumes only what both prove
-                        params_for[callee_key] = replace(first, assume=first.assume & params.assume)
+                        # the same arguments from another call: the spec runs
+                        # wherever either does, as each, assuming only what both prove
+                        params_for[callee_key] = replace(first, runs=first.runs + params.runs,
+                                                         assume=first.assume & params.assume)
 
             call_targets[key] = site_map
             callees_of[key] = local_callees

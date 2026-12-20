@@ -8,11 +8,10 @@ nor Triton's own compilation runs.
 
 The table, `<results>/compilation/compile-times.csv` (`plots.py`), has a row
 per design and backend: whether FPy compiled it, why not, the seconds it
-took, and what digit-bound analysis asked of its solver (z3): the stores,
-variables, constraints, queries and checks it made, how many a previous
-answer settled or degraded, and the solver's seconds. Its provenance has the
-run's wall time. `--dump DIR` also writes each generated model, for diffing
-two runs.
+took, and what digit-bound analysis asked of its solver (z3): the solvers
+(one per system), variables, constraints, queries and checks it made, how
+many degraded, and the solver's seconds. Its provenance has the run's wall
+time. `--dump DIR` also writes each generated model, for diffing two runs.
 
     python evaluation/compilation/compile_times.py -j 16
     python evaluation/compilation/compile_times.py --smoke   # the first 2 designs
@@ -72,9 +71,9 @@ def generate(job: tuple[str, str, Path | None]) -> dict:
         out.write_text(model)
     stats = sum((s.stats for s in solvers), SolverStats())
     return {'design': name, 'backend': backend, 'status': status, 'reason': reason,
-            'seconds': seconds, 'stores': len(solvers), 'variables': stats.variables,
+            'seconds': seconds, 'solvers': len(solvers), 'variables': stats.variables,
             'constraints': stats.constraints, 'queries': stats.queries,
-            'checks': stats.checks, 'confirmed': stats.confirmed, 'degraded': stats.degraded,
+            'checks': stats.checks, 'degraded': stats.degraded,
             'solver_seconds': stats.solver_time}
 
 

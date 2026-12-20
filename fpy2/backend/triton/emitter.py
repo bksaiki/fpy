@@ -686,8 +686,7 @@ class _Emitter(Visitor):
         self.types = TypeInfer.check(func)
         self.ctx_use = ContextUse.analyze(func)
         self.classes = ValueClassInfer.analyze(func)
-        self.format_info = FormatInfer.analyze(
-            func, use_digit_bounds=True, value_classes=self.classes)
+        self.format_info = FormatInfer.analyze(func, use_digit_bounds=True)
         self.sizes = ArraySizeInfer.analyze(func)
         self.op_table = make_op_table()
         self.drop_asserts = drop_asserts

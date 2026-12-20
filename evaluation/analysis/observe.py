@@ -33,7 +33,6 @@ from fpy2.analysis.format_infer import (
     to_abstract,
 )
 from fpy2.analysis.format_infer.analysis import NEG_ZERO, SetValue, Special
-from fpy2.analysis.value_class import ValueClassInfer
 from fpy2.ast.fpyast import Assign, Call, FuncDef, TupleBinding
 from fpy2.ast.visitor import DefaultVisitor
 from fpy2.number import Float, RealFloat
@@ -235,7 +234,6 @@ def compiler_view(
     analyses = {
         f.ast: FormatInfer.analyze(
             f.ast, use_digit_bounds=digit_bounds, digit_bound_params=params.get(f.name),
-            value_classes=ValueClassInfer.analyze(f.ast),
         )
         for f in out.functions()
     }

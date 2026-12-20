@@ -153,7 +153,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import reduce
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...ast.fpyast import *
 from ...ast.visitor import Visitor
@@ -202,17 +202,15 @@ from ..context_use import (
     PartialContext,
 )
 from ..define_use import DefineUseAnalysis
-from ..digit_bound import (
-    DigitBoundAnalysis,
-    DigitBoundInfer,
-    DigitBoundParams,
-)
 from ..memo import memoized
 from ..partial_eval import PartialEval, PartialEvalAnalysis, base_env
 from ..reaching_defs import AssignDef, Definition, DefSite, PhiDef
 from ..type_infer import TypeAnalysis, TypeInfer
-from ..value_class import ValueClassAnalysis
 from .format import AbstractableFormat, AbstractFormat, round_bound_out
+
+if TYPE_CHECKING:
+    # digit_bound imports this module: imported lazily to avoid a cycle
+    from ..digit_bound.symbolic import DigitBoundParams, DigitBounds
 
 __all__ = [
     'FormatAnalysis',
@@ -1780,7 +1778,7 @@ class FormatAnalysis:
     partial_eval: PartialEvalAnalysis
     """The partial evaluation it was computed from."""
 
-    digit_bound: DigitBoundAnalysis | None
+    digit_bound: 'DigitBounds | None'
     """The digit-bound inference it was computed from; ``None`` without
     ``use_digit_bounds``."""
 
@@ -1879,7 +1877,7 @@ class _FormatInferInstance(Visitor):
     _region_inserts: dict[Region, list[tuple[int, FormatBound, frozenset[Definition]]]]
     _def_values: dict[Definition, object]
     _scope_ctx_cache: dict[ContextScope, Context | PartialContext]
-    _digit_bound: DigitBoundAnalysis | None
+    _digit_bound: 'DigitBounds | None'
     _fn_fmt: FunctionFormat | None
     _return_fmt: FormatBound | None
     _loop_iter_limit: int
@@ -1898,7 +1896,7 @@ class _FormatInferInstance(Visitor):
         loop_iter_limit: int,
         range_set_threshold: int,
         set_format_threshold: int,
-        digit_bound: DigitBoundAnalysis | None = None,
+        digit_bound: 'DigitBounds | None' = None,
         ceiling: FormatAnalysis | None = None,
     ) -> None:
         self.func = func
@@ -2539,7 +2537,7 @@ class _FormatInferInstance(Visitor):
         # either may be tighter in any parameter, so meet them
         return _narrowed(fmt, cur, alt)
 
-    def _callee_digit_bound(self, e: Call) -> DigitBoundAnalysis | None:
+    def _callee_digit_bound(self, e: Call) -> 'DigitBounds | None':
         """Digit-bound inference's sub-result for *e*'s callee, if a pass ran."""
         return self._digit_bound.by_call.get(e) if self._digit_bound is not None else None
 
@@ -3463,10 +3461,6 @@ class FormatInfer:
             print(d.name, '->', fmt)
     """
 
-    REFINE_ROUND_LIMIT = 8
-    """Rounds with digit bounds :meth:`analyze` runs at most.  Each is sound,
-    so stopping early only costs precision."""
-
     DEFAULT_LOOP_ITER_LIMIT = 10
     """
     Default number of body+join iterations a loop fixpoint runs before
@@ -3498,9 +3492,8 @@ class FormatInfer:
         func: FuncDef,
         *,
         fn_fmt: FunctionFormat | None = None,
-        digit_bound_params: DigitBoundParams | None = None,
+        digit_bound_params: 'DigitBoundParams | None' = None,
         use_digit_bounds: bool = False,
-        value_classes: ValueClassAnalysis | None = None,
         loop_iter_limit: int = DEFAULT_LOOP_ITER_LIMIT,
         range_set_threshold: int = DEFAULT_RANGE_SET_THRESHOLD,
         set_format_threshold: int = DEFAULT_SET_FORMAT_THRESHOLD,
@@ -3550,16 +3543,12 @@ class FormatInfer:
                 bounded :class:`AbstractFormat`.  Bounds the combinatorial
                 growth of repeated set operations.
             use_digit_bounds:
-                Run digit-bound inference alongside, and tighten each format
-                with what it proves, round after round until neither learns
-                anything more (at most :attr:`REFINE_ROUND_LIMIT`).
+                Run digit-bound inference after a first pass, and tighten
+                each format with what it proves in a second.
                 *digit_bound_params* is ignored without it.
             digit_bound_params:
-                A caller's constraint store and the terms it bound *func*'s
-                parameters to; see :class:`DigitBoundParams`.
-            value_classes:
-                *func*'s value classes, for digit-bound inference to assume
-                what they prove; computed there when absent.
+                A caller's analysis and each run of its call to *func*, to
+                continue; see :class:`~fpy2.analysis.digit_bound.DigitBoundParams`.
 
         Returns:
             A :class:`FormatAnalysis` whose ``by_def``, ``by_expr``,
@@ -3579,7 +3568,7 @@ class FormatInfer:
 
         def compute() -> FormatAnalysis:
             def pass_(
-                digit_bound: DigitBoundAnalysis | None, ceiling: FormatAnalysis | None = None,
+                digit_bound: 'DigitBounds | None', ceiling: FormatAnalysis | None = None,
             ) -> FormatAnalysis:
                 return _FormatInferInstance(
                     func,
@@ -3592,20 +3581,14 @@ class FormatInfer:
                     ceiling=ceiling,
                 ).analyze()
 
-            # each round meets the last one's formats and the digit bounds, then
-            # hands its own back (`refine`)
+            # the second pass meets the first's formats and the digit bounds
             first = pass_(None)
             if not use_digit_bounds:
                 return first
-            db = DigitBoundInfer.analyze(func, first, digit_bound_params, value_classes)
-            cur = pass_(db, first)
-            for _ in range(FormatInfer.REFINE_ROUND_LIMIT - 1):
-                if not db.refine(cur):
-                    break
-                cur = pass_(db, cur)
-            return cur
+            from ..digit_bound.symbolic import DigitBoundInfer
+            return pass_(DigitBoundInfer.analyze(func, first, digit_bound_params), first)
 
-        # `fn_fmt` may be unhashable; digit-bound inference keeps a mutable store
+        # `fn_fmt` may be unhashable; `DigitBoundParams` holds a live interpreter
         if fn_fmt is not None or use_digit_bounds:
             return compute()
         params = (loop_iter_limit, range_set_threshold, set_format_threshold)
