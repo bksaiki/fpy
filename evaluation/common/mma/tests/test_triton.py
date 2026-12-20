@@ -107,8 +107,6 @@ def _remixes() -> 'dict[str, Design]':
 
 REFUSED = {
     'exact-e8m13': '`sum` is exact, and no storage holds',
-    # the chain's exit is bounded only per add, not as a sum
-    'cdna3-fma': 'no storage format contains',
 }
 """The remixes the backend refuses, by error text."""
 
