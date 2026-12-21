@@ -59,6 +59,13 @@ Open items left by the 2026-11 code review and cleanup (#369, #370).
   `StatementForm`'s sub-passes, among others, return a new `FuncDef` equal to
   their input, which misses every memoized result.  Returning the input
   when nothing changed, as `Simplify`'s loop does, lets the memo reach them.
+  On five MMA-Sim designs, 1,170 of 1,350 pass applications rebuilt an
+  unchanged function, and analyses rerun on them were ~20% of compile time;
+  the unfold passes alone returning their input gave 0.92-0.96.  Undecided:
+  passes return their input (exact, but misses equal functions built apart,
+  as by `Specialize` or `Module.map`), or equal functions are recognized
+  (equality must cover types and call targets, which `format()` misses, and
+  results point at the other function's nodes).
 - **Unhashable settings run unmemoized.** `SyntaxCheck` given `free_vars` (a
   set) and `FormatInfer` given `fn_fmt` could memoize with frozen keys; neither
   repeated on the same `FuncDef` over the corpus, so not yet worth it.

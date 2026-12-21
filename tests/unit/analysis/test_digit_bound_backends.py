@@ -90,8 +90,9 @@ class TestAnswers:
 
 
 class TestSearch:
-    """A maximum: the cap first, then a model's value, then a nearer top,
-    then halving; propagated bounds refute what they can without a check."""
+    """A maximum: the last model's value, the cap, then a new model's value,
+    then a nearer top, then halving; propagated bounds refute what they can
+    without a check."""
 
     def test_a_refutation_past_a_propagated_bound_costs_none(self):
         tm = TermManager()
@@ -108,6 +109,29 @@ class TestSearch:
         s = _solver(tm.le(x, 10))
         assert s.maximize(x, ceil=5) == 5
         assert s.stats.checks == 1
+
+    def test_a_cap_the_last_model_reaches_costs_none(self):
+        tm = TermManager()
+        x = tm.var('x')
+        s = _solver(tm.le(x, 10))
+        assert s.maximize(x, ceil=5) == 5      # its model has `x >= 5`
+        assert s.maximize(x, ceil=3) == 3
+        assert s.stats.checks == 1
+
+    def test_the_last_model_is_dropped_with_a_new_formula(self):
+        tm = TermManager()
+        x = tm.var('x')
+        s = _solver(tm.le(x, 10))
+        assert s.maximize(x, ceil=5) == 5
+        s.assume(tm.le(x, 2))
+        assert s.maximize(x, ceil=5) == 2
+
+    def test_the_last_model_is_not_read_where_a_literal_is_false(self):
+        tm = TermManager()
+        x, g = tm.var('x'), tm.literal()
+        s = _solver(tm.le(x, 10), tm.implies(tm.lit(g), tm.le(x, 2)))
+        assert s.maximize(x, ceil=5) == 5      # `g` is false in its model
+        assert s.maximize(x, frozenset({g}), ceil=5) == 2
 
     def test_an_unbounded_objective_costs_one_check(self):
         tm = TermManager()
