@@ -59,7 +59,7 @@ class TestFuncInline():
 
         @fp.fpy
         def expect(x: fp.Real):
-            x2 = x
+            x2: fp.Real = x
             t = (x2 + fp.rational(1, 3))
             return (fp.round(2) * t)
 
@@ -82,8 +82,8 @@ class TestFuncInline():
 
         @fp.fpy
         def expect(xs: list[fp.Real], p: fp.Real):
-            xs4 = xs
-            p5 = p
+            xs4: list[fp.Real] = xs
+            p5: fp.Real = p
             with fp.REAL:
                 e6, _ = fp.libraries.core.max_e(xs4)
                 n7 = (e6 - p5)

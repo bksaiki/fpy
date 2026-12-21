@@ -28,6 +28,7 @@ from ..analysis import (
     TypeInfer,
     concrete_size,
 )
+from ..analysis.memo import reuse
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultTransformVisitor, DefaultVisitor
 from ..number import Context, Float
@@ -398,4 +399,4 @@ class ConstFold:
         inst = _ConstFoldInstance(
             func, partial_eval, shape, def_use, enable_context, enable_op
         )
-        return inst.apply(), inst.changed
+        return reuse(func, inst.apply()), inst.changed

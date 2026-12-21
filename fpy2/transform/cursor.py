@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 
+from ..analysis.memo import same_program
 from ..ast.accessors import subexprs
 from ..ast.fpyast import Expr, FuncDef, Stmt, StmtBlock
 from .error import TransformReferenceError
@@ -196,7 +197,8 @@ class EditLog:
     """What one pass did to a program, and the forwarding it supports.
 
     An empty log is the identity: a pass that leaves the statement tree alone
-    still rebases its cursors, since the program is a new object.
+    still rebases its cursors, since the program may be a new object.  A
+    result that is the same program as its source is its source.
     """
 
     source: FuncDef
@@ -221,6 +223,8 @@ class EditLog:
     """
 
     def __post_init__(self) -> None:
+        if same_program(self.source, self.result):
+            object.__setattr__(self, 'result', self.source)
         for e in self.edits:
             block = resolve_block(self.source, e.block_path)
             if e.index + e.removed > len(block.stmts):

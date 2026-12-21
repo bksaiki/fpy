@@ -46,6 +46,16 @@ def in_a_loop(xs: list[fp.Real]) -> fp.Real:
     return acc
 
 
+@fp.fpy(ctx=fp.REAL)
+def opaque(xs: list[fp.Real], ys: list[fp.Real]) -> bool:
+    a = SCALE
+    with fp.FP64:
+        b = 1.0 + 2.0
+    c = any([x > a for x in xs])
+    d = [x * y for x, y in zip(xs, ys)]
+    return c and b > len(d)
+
+
 def _site(func) -> StmtCursor:
     """The rounding block of `rounded`."""
     return StmtCursor(func.ast, FuncBody().stmt(1))
@@ -138,9 +148,18 @@ def test_lift_context_shifts_statements_but_not_expressions():
 def test_an_opaque_pass_stops_a_cursor(strategy):
     """These rewrite at sites they do not report, so forwarding says so rather
     than guessing."""
-    site = _site(rounded)
-    out = strategy(rounded)
+    site = _site(opaque)
+    out = strategy(opaque)
 
     assert out.edits is None
     with pytest.raises(TransformReferenceError, match='does not report'):
         out.forward(site)
+
+
+def test_an_opaque_pass_that_changes_nothing_carries_a_cursor():
+    """It returns its input, so the cursor still names the program."""
+    site = _site(rounded)
+    out = elim_round(rounded)
+
+    assert out.ast is rounded.ast
+    assert out.forward(site) == site

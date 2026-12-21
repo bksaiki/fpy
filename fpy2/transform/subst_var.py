@@ -5,6 +5,7 @@ Variable substitution.
 from collections.abc import Mapping
 
 from ..analysis import AssignDef, DefineUseAnalysis
+from ..analysis.memo import reuse
 from ..ast import *
 
 
@@ -70,4 +71,4 @@ class SubstVar:
         if not isinstance(func, FuncDef):
             raise TypeError('expected FuncDef', func)
         inst = _SubstVar(func, def_use, subst)
-        return inst.apply(), inst.changed
+        return reuse(func, inst.apply()), inst.changed

@@ -55,6 +55,7 @@ from ..analysis.format_infer import (
     unrounded_format,
 )
 from ..analysis.hoistability import force_names
+from ..analysis.memo import reuse
 from ..ast.fpyast import (
     Abs,
     Add,
@@ -227,8 +228,8 @@ class RoundElim:
 
     @staticmethod
     def apply(func: FuncDef) -> FuncDef:
-        """Apply the transformation to a :class:`FuncDef`.  Returns a
-        new ``FuncDef``; the input is not mutated.
+        """Apply the transformation to a :class:`FuncDef`.  The input is not
+        mutated.
         """
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got `{func}`")
@@ -241,5 +242,6 @@ class RoundElim:
         out = _RoundElimInstance(
             func, def_use, ctx_use, format_info,
         ).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

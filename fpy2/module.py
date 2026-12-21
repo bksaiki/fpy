@@ -6,7 +6,8 @@ from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from .analysis import CallGraph, CallGraphAnalysis
+from .analysis import CallGraph
+from .analysis.memo import same_program
 from .ast import Call, FuncDef
 from .ast.visitor import DefaultTransformVisitor
 from .function import Function
@@ -42,23 +43,6 @@ class _RebindCalls(DefaultTransformVisitor):
         return out if self._changed else func
 
 
-def _same(a: FuncDef, b: FuncDef) -> bool:
-    """Whether two programs are structurally equal, metadata included."""
-    return a.is_equiv(b) and a.meta == b.meta
-
-
-def _wrappers(root: Function, cg: CallGraphAnalysis) -> dict[FuncDef, Function]:
-    """Each ``FuncDef`` in *cg*, the call graph of *root*, to its ``Function``:
-    a callee's is the ``Call.fn`` at its call sites."""
-    out = {root.ast: root}
-    for calls in cg.call_sites.values():
-        for call in calls:
-            # CallGraph only records call sites with `Function` targets
-            assert isinstance(call.fn, Function)
-            out[call.fn.ast] = call.fn
-    return out
-
-
 @dataclass
 class _Derived:
     """Memoized derivation of structural views (callees, callers, order)
@@ -70,6 +54,33 @@ class _Derived:
     """direct callees per function, source-order, deduped"""
     callers: dict[Function, list[Function]]
     """direct callers per function, discovery-order, deduped"""
+
+
+def _reached(roots: list[Function]) -> _Derived:
+    """The functions reached from *roots*, and their edges.  Keyed on
+    ``Function``, not ``FuncDef``: two functions may share one."""
+    out = _Derived(order=[], callees={}, callers={})
+
+    def visit(func: Function, sites: dict[FuncDef, list[Call]]) -> None:
+        callees: list[Function] = []
+        for call in sites[func.ast]:
+            # CallGraph only records call sites with `Function` targets
+            assert isinstance(call.fn, Function)
+            if call.fn not in callees:
+                callees.append(call.fn)
+        out.callees[func] = callees
+        out.callers.setdefault(func, [])
+        for callee in callees:
+            out.callers.setdefault(callee, []).append(func)
+        for callee in callees:
+            if callee not in out.callees:
+                visit(callee, sites)
+        out.order.append(func)
+
+    for root in roots:
+        if root not in out.callees:
+            visit(root, CallGraph.analyze(root.ast).call_sites)
+    return out
 
 
 @dataclass
@@ -295,19 +306,11 @@ class Module:
         """Walk *func*'s call graph and append every newly-reachable
         :class:`Function` to ``_privates``, in leaves-first order.
         Skips functions already registered as publics or privates."""
-        cg = CallGraph.analyze(func.ast)
-        fdef_to_func = _wrappers(func, cg)
-        # ``cg.order`` is leaves-first; walking it preserves that order
-        # in ``_privates``.  Skip the root (``func`` itself).
-        for fdef in cg.order:
-            if fdef is func.ast:
+        for callee in _reached([func]).order:
+            if callee is func or self._has(callee):
                 continue
-            callee_fn = fdef_to_func[fdef]
-            if (callee_fn in self._publics_set
-                    or callee_fn in self._privates_set):
-                continue
-            self._privates.append(callee_fn)
-            self._privates_set.add(callee_fn)
+            self._privates.append(callee)
+            self._privates_set.add(callee)
 
     # ------------------------------------------------------------------
     # Lookup / iteration over the public entries
@@ -372,49 +375,8 @@ class Module:
 
     def _derive(self) -> _Derived:
         if self._derived is None:
-            self._derived = self._compute_derived()
+            self._derived = _reached(self._publics)
         return self._derived
-
-    def _compute_derived(self) -> _Derived:
-        fdef_to_func: dict[FuncDef, Function] = {}
-        order: list[Function] = []
-        seen: set[FuncDef] = set()
-        callees: dict[Function, list[Function]] = {}
-        callers: dict[Function, list[Function]] = {}
-
-        for f in self._publics:
-            cg = CallGraph.analyze(f.ast)
-            fdef_to_func.update(_wrappers(f, cg))
-
-            # Translate this root's edges into Function-keyed module edges.
-            # A given FuncDef's callees list is the same regardless of which
-            # root's CallGraph produced it, so we skip if already merged.
-            for caller_fd, callee_fds in cg.callees.items():
-                caller_fn = fdef_to_func[caller_fd]
-                if caller_fn in callees:
-                    continue
-                cees = [fdef_to_func[ce] for ce in callee_fds]
-                callees[caller_fn] = cees
-                callers.setdefault(caller_fn, [])
-                for cee in cees:
-                    callers.setdefault(cee, [])
-                    if caller_fn not in callers[cee]:
-                        callers[cee].append(caller_fn)
-
-            # leaves-first within each root; merging across roots with a shared
-            # `seen` keeps the union globally leaves-first (callee before caller)
-            # and analyzes a shared callee once.
-            for fdef in cg.order:
-                if fdef in seen:
-                    continue
-                seen.add(fdef)
-                order.append(fdef_to_func[fdef])
-
-        return _Derived(
-            order=order,
-            callees=callees,
-            callers=callers,
-        )
 
     # ------------------------------------------------------------------
     # Per-function passes
@@ -479,7 +441,7 @@ class Module:
             new = fn(arg)
             if not isinstance(new, Function):
                 raise TypeError(f'expected a \'Function\' from fn, got {new!r}')
-            keep = _same(new.ast, arg.ast) and new.runtime is arg.runtime
+            keep = same_program(new.ast, arg.ast) and new.runtime is arg.runtime
             old_to_new[old] = arg if keep else new
 
         result = Module(self.name)

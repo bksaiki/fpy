@@ -3,6 +3,7 @@ Transformation pass to push tuple unpacking in a for loop to the body.
 """
 
 from ..analysis import DefineUse, DefineUseAnalysis, SyntaxCheck
+from ..analysis.memo import reuse
 from ..ast import *
 from ..utils import Gensym
 
@@ -66,7 +67,6 @@ class ForUnpack:
         if not isinstance(func, FuncDef):
             raise TypeError(f'expected a \'FuncDef\', got `{func}`')
         def_use = DefineUse.analyze(func)
-        inst = _ForUnpackInstance(func, def_use)
-        func = inst.apply()
-        SyntaxCheck.check(func, ignore_unknown=True)
-        return func
+        out = reuse(func, _ForUnpackInstance(func, def_use).apply())
+        SyntaxCheck.check(out, ignore_unknown=True)
+        return out
