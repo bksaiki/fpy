@@ -276,7 +276,7 @@ class Lists:
 
     @staticmethod
     def affine(t: IntTerm) -> tuple[dict[Atom, int], int]:
-        """*t* as `({atom: coefficient}, constant)`."""
+        """*t* as a new `({atom: coefficient}, constant)`."""
         if isinstance(t, int):
             return {}, t
         return dict(t.coeffs), t.const

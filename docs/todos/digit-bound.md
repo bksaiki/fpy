@@ -192,9 +192,11 @@ abandoned statement, gets none.  Facts about every element are saturated
 before each query.
 
 **Search.**  A maximum is found by refutation, "can the term reach `k`?",
-monotone in `k`: the cap first (reached, that is the answer), then a model's
-value past the floor, then, with no cap, a nearer top in doubling steps up to
-`BIG`, then halving.  Only refutations are relied on: an undecided check reads
+monotone in `k`: first the last model's value, where z3 still holds a model in
+which the query's literals are true (past the cap, the cap is the answer);
+then the cap (reached, that is the answer); then a new model's value past the
+floor and the last model's; then, with no cap, a nearer top in doubling steps
+up to `BIG`; then halving.  Only refutations are relied on: an undecided check reads
 as reachable.
 
 **Theorem.**  For any run on inputs in their declared formats, if format
@@ -250,10 +252,8 @@ from them is true.
 - **Terms are built through z3's C interface**: their operands are
   well-sorted by construction, so the Python layer's conversion and checks of
   each are skipped (solver time 0.74 on the designs).
-- **A search starts from the last model**, read only where z3 still holds it
-  (the last check satisfiable, no formula stated since): a model is a run, so
-  the objective's value in it is reached.  Taking every satisfiable model cost
-  more than it saved.
+- **A search reads the last model only where z3 still holds it**: taking
+  every satisfiable model cost more than it saved.
 
 ## Open questions
 
@@ -273,7 +273,7 @@ from them is true.
   two index terms may name one row.  On the designs only Triton's output
   stores hit it, and letting them through changes no generated code.
 
-## Future optimizations
+## Speed
 
 z3's checks are most of the queries' time; a satisfiable answer costs about
 four times a refutation.  Measured on the designs and not worth it:
