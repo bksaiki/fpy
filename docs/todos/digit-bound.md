@@ -247,6 +247,13 @@ from them is true.
   `Specialize`, to resume its system (peak memory on the designs: 150 MB).
 - **z3, by bisection**, is the only backend in the library; `Optimize`
   (z3-opt) and cvc5 live in `evaluation/sensitivity` for comparison.
+- **Terms are built through z3's C interface**: their operands are
+  well-sorted by construction, so the Python layer's conversion and checks of
+  each are skipped (solver time 0.74 on the designs).
+- **A search starts from the last model**, read only where z3 still holds it
+  (the last check satisfiable, no formula stated since): a model is a run, so
+  the objective's value in it is reached.  Taking every satisfiable model cost
+  more than it saved.
 
 ## Open questions
 
@@ -262,27 +269,22 @@ from them is true.
   system, so a call's precision depends on what came before it.
 - **Operations with no rule**: `round_at`, `dim`, `size` and a
   multi-dimensional `empty` abandon their statement.
+- **A store into a row of a list of unknown length** abandons its statement:
+  two index terms may name one row.  On the designs only Triton's output
+  stores hit it, and letting them through changes no generated code.
 
 ## Future optimizations
 
-- Take back what a failed map loop stated (and the elements it named), so a
-  failed attempt leaves nothing in the system.
-- Liveness on entry to a statement from the function's own analysis, rather
-  than analyzing the statement on its own each time.
-- Decide that a loop is not a map loop before evaluating its body where its
-  text settles it.
-- Smaller components: a guard every formula of a body mentions joins them
-  all, so a query over an inlined kernel sees the whole kernel.
-- Keep the last few models and start each search from the best value they
-  show under the same guard: a satisfiable answer is a run of the whole
-  system.  In the prototype, checks over the designs went from 3,700 to
-  2,700; on the old analysis it halved the checks but saved no time, since
-  reading the models cost what the checks did.
-- Build boolean terms (`and`, `or`, `not`, `implies`, `ite`) through z3's C
-  interface, past its Python layer's per-operand conversion and checks (34%
-  of the prototype's profiled time; 29% of the old analysis's, which would
-  gain alike).  With the previous item, the prototype took 0.76 of the old
-  analysis's time compiling the designs.
+z3's checks are most of the queries' time; a satisfiable answer costs about
+four times a refutation.  Measured on the designs and not worth it:
+
+- Smaller components: a query's slice, even with guard variables left free,
+  is nearly its whole component.
+- Taking back a failed map loop: those loops state nothing.
+- Deciding from its text that a loop is not a map loop, or liveness from the
+  function's own analysis: under 0.1 s each, in all.
+- Keeping more models than the last, or other search orders: z3's work does
+  not fall.
 
 ## Status
 

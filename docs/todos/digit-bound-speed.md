@@ -192,6 +192,19 @@ Then the design comparison (identical, and the same formula counts).
 
 ### After the last phase
 
+**Done.**  `digit-bound.md` synced; mypy, ruff and the unit suite (5880
+passed) clean; `evaluation/sensitivity` as on `main` (13 mypy errors there
+too; its tests need `matplotlib`).  All 58 designs, `cdcad8b1` in one run
+against `main`'s numbers from Phase 1's run (not interleaved, so drift
+between the runs is in it):
+
+| | total compile | solver time |
+|---|---|---|
+| C++ | 103.3 -> 88.5 s (0.86; median 0.86) | 27.3 -> 19.9 s (0.73; median 0.67) |
+| Triton | 135.8 -> 121.6 s (0.90; median 0.91) | 34.1 -> 24.2 s (0.71; median 0.68) |
+
+No design slower than 1.06.
+
 - `docs/todos/digit-bound.md`, "Future optimizations": remove the two
   implemented (models, C interface) and the four dropped; keep what is left
   with its measured share.  The C interface and model reuse get one line each
