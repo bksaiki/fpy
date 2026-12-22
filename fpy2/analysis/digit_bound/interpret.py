@@ -191,9 +191,9 @@ class Interpreter:
     BUDGET = 1500
     """... and until it has stated this many formulas; the rest is the loop
     rule."""
-    WORK = 600
-    """A call made once the system has stated this many formulas is analyzed
-    apart, in a system of its own."""
+    WORK = 300
+    """A call to a function that states more than this many formulas on its
+    own is analyzed apart, in a system of its own."""
 
     sys: System
     terms: TermManager
@@ -220,6 +220,8 @@ class Interpreter:
     root: 'Interpreter'
     owner: dict[int, tuple['Interpreter', View]]
     """In the root: a callee's view (by id) -> the interpreter that ran it."""
+    work: dict[FuncDef, int]
+    """In the root: how many formulas each callee states on its own."""
     lifted: dict[int, tuple[object, object]]
     """A host value (by id) -> the value it was lifted to, once per interpreter."""
 
@@ -242,6 +244,7 @@ class Interpreter:
         self.top = None
         self.root = self if root is None else root
         self.owner = {}
+        self.work = {}
         self.lifted = {}
 
     # -- calls -------------------------------------------------------------
@@ -357,14 +360,15 @@ class Interpreter:
         self.sys.hold(self.terms.implies(self.sys.has_digits(x), self.terms.and_(*facts)))
         return x
 
-    def apart(self, fn: Function, sub: View) -> None:
+    def apart(self, fn: Function, sub: View) -> 'Interpreter':
         """Analyze a callee on its own, in a system of its own: its arguments
         any values of their formats, nothing it computes related to its
-        caller.  What its expressions are asked is asked of that interpreter."""
+        caller.  What its expressions are asked is asked of that interpreter,
+        unless the callee is run again."""
         child = Interpreter(self.root)
         # its parameters may alias: if it writes any list, all are unknown
         child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, lists_unknown=writes(fn)), sub)
-        self.root.skipped.extend(child.skipped)
+        return child
 
     def resume(self, fn: FuncDef, env: ForeignEnv, view: View,
                runs: tuple[Run, ...]) -> None:
@@ -1294,9 +1298,17 @@ class Interpreter:
         sub = frame.view.view_of_call(e)
         if sub is None:
             raise Unsupported('a call format inference did not analyze')
-        if self.sys.stated > self.WORK:
-            # the system is large: analyze the callee apart; the result is unknown
-            self.apart(fn, sub)
+        child = None
+        work = self.root.work.get(fn.ast)
+        if work is None:
+            # measured apart, which is this call's analysis if it is too large
+            child = self.apart(fn, sub)
+            work = self.root.work[fn.ast] = child.sys.stated
+        if work > self.WORK:
+            # the callee is large: analyzed apart; the result is unknown
+            if child is None:
+                child = self.apart(fn, sub)
+            self.root.skipped.extend(child.skipped)
             if writes(fn):
                 self.forget(set(), None, env)
             return ANY
