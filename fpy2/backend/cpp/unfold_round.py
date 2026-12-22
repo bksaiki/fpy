@@ -7,6 +7,7 @@ longer set is a site here rather than a refusal there.
 
 from functools import cache
 
+from ...analysis.digit_bound import DigitBoundParams
 from ...ast.fpyast import FuncDef
 from ...number import RM, IEEEContext, MPBFixedContext, MPFixedContext, OverflowMode
 from ...number.context.context import Context
@@ -14,7 +15,8 @@ from ...transform import Cursor
 from .. import unfold_round as _u
 from ..unfold_round import UnfoldKind, UnfoldMode, UnfoldSite, UnfoldTarget
 from .rto import rto_admits
-from .target import is_native_ctx, make_op_table
+from .storage import bound_fits_in_scalar
+from .target import _ty_of, is_native_ctx, make_op_table
 
 __all__ = ['UnfoldKind', 'UnfoldMode', 'UnfoldSite', 'sites', 'unfold', 'unfold_arith']
 
@@ -55,23 +57,28 @@ def _target(enable_fenv: bool) -> UnfoldTarget:
             IEEEContext(11, 64, RM.RTO),
         ),
         admits=rto_admits,
+        holds=lambda c, fmt: bound_fits_in_scalar(fmt, _ty_of(c)),
     )
 
 
 def sites(
     func: FuncDef, within: Cursor | None = None, *, enable_fenv: bool = True,
+    digit_bound_params: DigitBoundParams | None = None,
 ) -> list[UnfoldSite]:
     """See :func:`fpy2.backend.unfold_round.sites`."""
-    return _u.sites(func, _target(enable_fenv), within)
+    return _u.sites(func, _target(enable_fenv), within, digit_bound_params=digit_bound_params)
 
 
-def unfold_arith(func: FuncDef, *, enable_fenv: bool = True) -> FuncDef:
+def unfold_arith(
+    func: FuncDef, *, enable_fenv: bool = True, digit_bound_params: DigitBoundParams | None = None,
+) -> FuncDef:
     """See :func:`fpy2.backend.unfold_round.unfold_arith`."""
-    return _u.unfold_arith(func, _target(enable_fenv))
+    return _u.unfold_arith(func, _target(enable_fenv), digit_bound_params)
 
 
 def unfold(
     func: FuncDef, mode: UnfoldMode, *, enable_fenv: bool = True,
+    digit_bound_params: DigitBoundParams | None = None,
 ) -> FuncDef:
     """See :func:`fpy2.backend.unfold_round.unfold`."""
-    return _u.unfold(func, mode, _target(enable_fenv))
+    return _u.unfold(func, mode, _target(enable_fenv), digit_bound_params)

@@ -61,7 +61,7 @@ class TestArith:
             with fp.FP64:
                 return x + x
 
-        assert _kinds(f) == []
+        assert _kinds(st.monomorphize(f, args=[RealType(fp.FP64)])) == []
 
     def test_a_non_native_context_is(self):
         @fp.fpy
@@ -255,6 +255,21 @@ class TestUnfoldArith:
         mono = self._mono(f, target)
         out = mono.with_ast(unfold_arith(mono.ast)).format()
         assert 'with IEEEContext(es=8, nbits=32, rm=RoundingMode.RTO' in out
+
+    def test_an_operand_held_wider_takes_round_to_odd(self):
+        """An `FP32` add of an operand held in a `double`: the context is
+        native, but the operand would narrow.  Nearest at `FP64` composes only
+        for operands of the target's format; round-to-odd composes for any it
+        holds."""
+        @fp.fpy(ctx=fp.FP32)
+        def f(x: fp.Real, y: fp.Real) -> fp.Real:
+            return x + y
+
+        wide = fp.IEEEContext(8, 40)
+        mono = st.monomorphize(f, args=[RealType(fp.FP32), RealType(wide)])
+        assert _kinds(mono) == [UnfoldKind.WIDE]
+        out = mono.with_ast(unfold_arith(mono.ast)).format()
+        assert 'with IEEEContext(es=11, nbits=64, rm=RoundingMode.RTO' in out
 
     def test_every_site_is_taken(self):
         @fp.fpy(ctx=fp.FP16)

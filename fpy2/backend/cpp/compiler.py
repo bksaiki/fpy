@@ -549,8 +549,9 @@ class CppCompiler(Backend):
             # and branches of its own.
             mode = self._unfold
             fenv = self._enable_fenv
-            specialized = specialized.map(
-                lambda f: f.with_ast(unfold_round(f.ast, mode, enable_fenv=fenv)))
+            params = {} if bound_params is None else bound_params
+            specialized = specialized.map(lambda f: f.with_ast(unfold_round(
+                f.ast, mode, enable_fenv=fenv, digit_bound_params=params.get(f.name))))
             specialized = specialized.map(lambda f: f.with_ast(StatementForm.apply(f.ast)))
 
         if self._optimize:
