@@ -641,7 +641,7 @@ class Specialize:
             if bound_params is not None:
                 bound_params.clear()   # only the final round's bound_params describe the output
             out, shape = Specialize._expand(
-                module, origins, size_key=size_key, bound_params=bound_params,
+                module, origins, previous, size_key=size_key, bound_params=bound_params,
                 use_digit_bounds=use_digit_bounds,
             )
             if shape == previous:
@@ -665,6 +665,7 @@ class Specialize:
     def _expand(
         module: Module,
         origins: dict[FuncDef, FuncDef],
+        previous: '_Shape | None',
         *,
         size_key: bool = False,
         bound_params: dict[str, DigitBoundParams] | None = None,
@@ -683,6 +684,10 @@ class Specialize:
 
         *origins* maps each copy an earlier round made to its source
         function, and is extended with this round's.
+
+        A round whose shape is *previous* derived what the last one did, so
+        its specs are *module*'s: it returns *module* rather than a copy, whose
+        analyses would all run again.
 
         *bound_params* is filled, by spec name, with each callee's caller's
         analysis and the runs of its calls; resuming them recovers what a spec
@@ -870,6 +875,13 @@ class Specialize:
             else:
                 names[k] = str(gensym.fresh(_mangle_private(k.fdef.name, k.inst)))
 
+        if bound_params is not None:
+            for k, params in params_for.items():
+                bound_params[names[k]] = params
+        shape = frozenset(Counter(k.inst for k in monos).items())
+        if shape == previous:
+            return module, shape
+
         # --- 4. Build leaves-first, rewiring each body per call site.
         new_funcs: dict[_SpecKey, Function] = {}
         for k in order:
@@ -884,13 +896,8 @@ class Specialize:
 
         # --- 5. Re-add the publics; `add` discovers the privates through
         #        the rewired `Call.fn` references.
-        if bound_params is not None:
-            for k, params in params_for.items():
-                bound_params[names[k]] = params
-
         out = Module(module.name)
         for entry_name, k in public_keys:
             # the caller's instantiation, so the next round keys the same spec
             out.add(new_funcs[k], name=entry_name, ctx=k.inst.ctx, arg_types=arg_types_for[k])
-        shape = frozenset(Counter(k.inst for k in monos).items())
         return out, shape

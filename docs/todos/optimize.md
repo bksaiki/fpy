@@ -13,11 +13,11 @@ breakdown, one phase per commit.
   after the last phase.
 - **One heavy job at a time**: a test suite, a timing run, or a profile.
 - **Keep or reject on measurement.**  Each change is prototyped and kept only
-  if total compile time on the 58 MMA-Sim designs gets better: one run of the
-  new tree against the stored baseline, past the same-tree spread (~5% on
-  totals).  A change whose expected gain is inside that spread gets one paired
-  run on the designs it affects.  Counts of analysis runs back a result up
-  but do not replace it.  A rejected change is recorded here with its numbers.
+  if total compile time on the 58 MMA-Sim designs gets better: one paired
+  round against the previous phase (the two trees alternating design by
+  design), since unpaired runs on this machine drift ~15% between runs of one
+  tree.  Beside it, the analyses computed (`profile.py`), which are counts and
+  do not drift.  A rejected change is recorded here with its numbers.
 - **Generated code stays byte-identical**, except where a phase says
   otherwise.
 - **Comments stay succinct**; process notes belong here, not in source
@@ -138,7 +138,9 @@ it.
 
 `python -m pytest -n 4 tests/unit/test_module.py tests/unit/rewrite tests/unit/strategies tests/unit/transform tests/unit/analysis/test_partial_eval.py`
 
-**Done.**  Kept: 223.2 s -> 195.4 s (0.875); C++ 0.91, Triton 0.85.
+**Done.**  Kept: 223.2 s -> 195.4 s (0.875); C++ 0.91, Triton 0.85.  On
+power, paired: 134.7 s -> 115.2 s (0.855); C++ 0.85, Triton 0.86.  Analyses
+computed 167,534 -> 101,171 (reaching definitions 19,226 -> 9,430).
 Generated code byte-identical on all 58 designs.
 
 - The helpers are `same_program` and `reuse` in `fpy2/analysis/memo.py`;
@@ -162,7 +164,15 @@ Generated code byte-identical on all 58 designs.
 What Phase 1 leaves of its reruns, and whether returning its input there
 needs more than the check.  Rejected if Phase 1 already covers it.
 
-`python -m pytest -n 4 tests/unit/transform/test_specialize.py tests/unit/transform`
+**Rejected.**  Phase 1 covers it: reruns of functions `Monomorphize` built
+fell from 5.3% to 1.0% of compile.  What is left are equal outputs for spec
+keys that differ only in what is pinned after it, which only recognizing
+equal functions built apart would catch.
+
+After Phase 1, reruns within one compile are ~11% of compile, by the code
+that built the function: `Specialize` 4.0% (Phase 3), `FuncInline` 2.6%,
+`DeadCodeEliminate` 2.4%, `Monomorphize` 1.0%, `Module.map` 0.7%.  On three
+designs, 790 `FuncDef`s were analyzed for 516 distinct programs.
 
 ### Phase 3 - `Specialize`'s fixpoint on inputs
 
@@ -170,6 +180,16 @@ needs more than the check.  Rejected if Phase 1 already covers it.
 equal the last round's, without expanding again.
 
 `python -m pytest -n 4 tests/unit/transform/test_specialize.py tests/unit/backend`
+
+**Done, changed.**  The confirming round cannot be dropped: round r+1 reads
+round r's output, so knowing it repeats round r takes the comparison the
+shape check already makes, one round later; a round from the source never
+passes it.  What goes is its copy: with Phase 1, `Monomorphize` returns the
+last round's specs themselves, so a round whose shape matches returns its
+input module instead of rebuilding, and the backend's analyses of the specs
+hit the cache.  Analyses computed 101,171 -> 97,764; paired against Phase 1,
+C++ 52.6 s -> 50.1 s (0.95), Triton 71.5 s -> 71.5 s.  Generated code
+byte-identical.
 
 ### Phase 4 - Triton: no `Simplify` per spec
 
