@@ -176,7 +176,7 @@ generic iteration stands for every iteration.
 
 A call is evaluated in the caller's system, its callee's body under the
 call's guard, or, where the callee states more than `WORK` formulas on its own
-(measured once, apart), **apart**: the callee analysed on its own, the result
+(measured once per list lengths it is passed, apart), **apart**: the callee analysed on its own, the result
 unknown, and what it writes forgotten.
 `Specialize` keys a specialization by the call's runs (`DigitBoundParams`), and
 the specialization's analysis resumes the caller's system with each run's
@@ -249,7 +249,11 @@ from them is true.
   `fused_sum` went apart after a large `fdpa_special_vals`); keyed on call
   depth, the same programs ran 12x slower or lost cross-call bounds.  Its
   value, 300, sends `fdpa_special_vals` (whose result has no digits) apart;
-  function summaries would make it unnecessary.
+  function summaries would make it unnecessary.  It is measured on the
+  lengths of the lists passed, since a loop unrolls once per element: from
+  declared types, `fdpa_special_vals` before `Specialize` gives its list a
+  length measures 24 (326 at its 16 elements), so it ran in `fdpa_nested`'s
+  system, tripling it and timing out z3.
 - **A specialization keeps its caller's analysis** alive through
   `Specialize`, to resume its system (peak memory on the designs: 150 MB).
 - **z3, by bisection**, is the only backend in the library; `Optimize`
