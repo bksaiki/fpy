@@ -152,3 +152,24 @@ class TestUnfold:
         ).compile(_rz, ctx=fp.REAL, arg_types=_RZ_ARGT)
         assert 'libdevice.trunc' in k.source
         pyast.parse(k.source)
+
+    def test_a_rounding_mode_passed_to_a_callee_resolves(self):
+        """Calls are inlined before specializing, so a rounding mode passed to a
+        callee folds into its context, whose position the data decides."""
+        @fp.fpy(ctx=fp.REAL)
+        def trunc(x, n, rm):
+            with fp.MPFixedContext(n, rm):
+                return fp.round(x)
+
+        @fp.fpy(ctx=fp.REAL)
+        def f(xs: list[fp.Real], out: list[fp.Real], BLOCK: fp.Real):
+            for i in range(len(xs)):
+                out[i] = trunc(xs[i], fp.logb(xs[i]) - 8, fp.RM.RTZ)
+            return out
+
+        argt = [ListType(RealType(fp.FP16), 8), ListType(RealType(fp.FP32), 8),
+                RealType(fp.INTEGER)]
+        k = TritonCompiler(
+            drop_asserts=True, unfold=TritonCompiler.UnfoldMode.ROUNDINGS,
+        ).compile(f, ctx=fp.REAL, arg_types=argt)
+        assert 'libdevice.trunc' in k.source
