@@ -615,7 +615,6 @@ class Specialize:
         *,
         size_key: bool = False,
         bound_params: dict[str, DigitBoundParams] | None = None,
-        use_digit_bounds: bool = True,
     ) -> Module:
         """Specialize *module*, to a fixpoint.
 
@@ -627,9 +626,7 @@ class Specialize:
         more is learned.  A round is compared to the last by the
         instantiations it produced; see :class:`_Shape`.
 
-        *bound_params* is filled as :meth:`_expand` describes.  Without
-        *use_digit_bounds*, specs are derived from formats alone, and no
-        params are filled.
+        *bound_params* is filled as :meth:`_expand` describes.
         """
         if not isinstance(module, Module):
             raise TypeError(f'expected a `Module`, got {type(module)} for {module}')
@@ -642,7 +639,6 @@ class Specialize:
                 bound_params.clear()   # only the final round's bound_params describe the output
             out, shape = Specialize._expand(
                 module, origins, previous, size_key=size_key, bound_params=bound_params,
-                use_digit_bounds=use_digit_bounds,
             )
             if shape == previous:
                 return _drop_dead_args(out, bound_params)
@@ -669,7 +665,6 @@ class Specialize:
         *,
         size_key: bool = False,
         bound_params: dict[str, DigitBoundParams] | None = None,
-        use_digit_bounds: bool = True,
     ) -> tuple[Module, _Shape]:
         """One expansion of *module*, and the shape of what it produced.
 
@@ -751,7 +746,7 @@ class Specialize:
             calls = CallGraph.analyze(mono).call_sites[mono]
             # under the binding its caller recorded, so what this spec records
             # for its own calls carries the caller's relations one level on
-            relational = use_digit_bounds and bool(calls)
+            relational = bool(calls)
             fa = FormatInfer.analyze(
                 mono, use_digit_bounds=relational,
                 digit_bound_params=params_for.get(key) if relational else None)
