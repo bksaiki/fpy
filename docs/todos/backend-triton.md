@@ -70,7 +70,11 @@ Rules the backend keeps:
   stepping `i` over `len(A)` with `t = t + 1` leaves its accumulator `REAL`
   (no storage), so `_chained` steps over the scales instead.
 - **FPy's compile time:** size inference runs in both tiling and the
-  emitter.
+  emitter.  The per-spec `Simplify` before inlining is not redundant:
+  without it, or inlining before `Specialize`, an inlined index is left as a
+  copy the tiler cannot see through (`prods == 0` became a gather in 51
+  kernels); inlining first also needs a rounding mode passed as an argument
+  folded, as `Specialize` pins it.
 - **The grid's second axis** is `cdiv(m, block_m)` programs, capped at
   65,535 by CUDA; grouping program ids as the matmul tutorial does would
   lift it.
