@@ -201,6 +201,26 @@ class _CompToLoopInstance(SiteRewriter):
             and all(isinstance(a, _ATOMIC) for a in operands(iterable))
         )
 
+    def _over_atoms(self, r: Range1 | Range2 | Range3, out: list[Stmt]) -> Expr:
+        """*r* with each operand that is not an atom bound to a temp, in order:
+        evaluated once, as before, and still a counted loop."""
+        args: list[Expr] = []
+        for a in operands(r):
+            if not isinstance(a, _ATOMIC):
+                t = self.gensym.refresh(self.temp_id)
+                out.append(Assign(t, None, a, a.loc))
+                a = Var(t, a.loc)
+            args.append(a)
+        match r:
+            case Range1():
+                return Range1(r.func, args[0], r.loc)
+            case Range2():
+                return Range2(r.func, args[0], args[1], r.loc)
+            case Range3():
+                return Range3(r.func, args[0], args[1], args[2], r.loc)
+            case _:
+                raise RuntimeError(f'unreachable: {r}')
+
     def _fillable(self, e: ListComp, target: NamedId, slot: bool) -> bool:
         """Whether the loops of *e* may write into a place based on *target*.
 
@@ -315,6 +335,8 @@ class _CompToLoopInstance(SiteRewriter):
         iters: list[Expr] = []
         for iterable in e.iterables:
             src = self._visit_expr(iterable, out)
+            if isinstance(src, Range1 | Range2 | Range3):
+                src = self._over_atoms(src, out)
             if self._inlinable(src):
                 iters.append(src)
                 continue
