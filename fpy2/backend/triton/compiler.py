@@ -136,7 +136,7 @@ class TritonCompiler(Backend):
         module = module.map(
             lambda f: f.with_ast(IterElim.apply(ZipElim.apply(FreeVarElim.apply(f.ast))))
         )
-        return Specialize.apply(normalize_module(module))
+        return Specialize.apply(normalize_module(module), size_key=True)
 
     def _compile_one(self, spec: Module, name: str) -> KernelSource:
         """One specialized entry, steps 4 to 7 of the pipeline."""

@@ -80,6 +80,27 @@ class TestModule:
         assert len(out) == 1
         assert out[0].name == 'batched_dot'
 
+    def test_one_function_at_two_lengths_is_two_kernels(self):
+        @fp.fpy(ctx=fp.FP32)
+        def row_sums(xss: list[list[fp.Real]], out: list[fp.Real], BLOCK: fp.Real):
+            for r in range(len(out)):
+                acc = 0.0
+                for k in range(len(xss[r])):
+                    acc = acc + xss[r][k]
+                out[r] = acc
+            return out
+
+        def args(n: int) -> list:
+            return [ListType(ListType(RealType(fp.FP32), n), 8), ListType(RealType(fp.FP32), 8),
+                    RealType(fp.INTEGER)]
+
+        m = Module()
+        m.add(row_sums, name='k4', ctx=fp.FP32, arg_types=args(4))
+        m.add(row_sums, name='k16', ctx=fp.FP32, arg_types=args(16))
+        out = {k.name: k.source for k in TritonCompiler(drop_asserts=True).compile_module(m)}
+        assert set(out) == {'k4', 'k16'}
+        assert 'r * 4 ' in out['k4'] and 'r * 16 ' in out['k16']
+
 
 class TestOptimize:
     """`optimize` gates `ConstFold` and `Simplify`, as the cpp backend's flag

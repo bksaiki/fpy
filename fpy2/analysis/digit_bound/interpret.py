@@ -372,15 +372,22 @@ class Interpreter:
             v = self.lists.holds(v)
         return v.n if isinstance(v, Contents) and isinstance(v.n, int) else None
 
-    def apart(self, fn: Function, sub: View, lengths: tuple[int | None, ...] | None = None) -> 'Interpreter':
+    def apart(self, fn: Function, sub: View) -> None:
         """Analyze a callee on its own, in a system of its own: its arguments
-        any values of their formats (lists of *lengths*, where given), nothing
-        it computes related to its caller.  What its expressions are asked is
-        asked of that interpreter, unless the callee is run again."""
+        any values of their formats, nothing it computes related to its
+        caller.  What its expressions are asked is asked of that interpreter."""
         child = Interpreter(self.root)
         # its parameters may alias: if it writes any list, all are unknown
+        child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, lists_unknown=writes(fn)), sub)
+        self.root.skipped.extend(child.skipped)
+
+    def measure(self, fn: Function, sub: View, lengths: tuple[int | None, ...]) -> int:
+        """How many formulas a callee states on its own, on lists of
+        *lengths*: under a root of its own, so nothing is asked of it."""
+        child = Interpreter()
+        child.work = self.root.work
         child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, writes(fn), lengths), sub)
-        return child
+        return child.sys.stated
 
     def resume(self, fn: FuncDef, env: ForeignEnv, view: View,
                runs: tuple[Run, ...]) -> None:
@@ -1310,15 +1317,14 @@ class Interpreter:
         sub = frame.view.view_of_call(e)
         if sub is None:
             raise Unsupported('a call format inference did not analyze')
-        # a loop over a list runs once per element: the lengths it is passed
+        # measured at the lengths passed: a loop runs once per element
         lengths = tuple(self.length(a) for a in args)
         work = self.root.work.get((fn.ast, lengths))
         if work is None:
-            work = self.root.work[fn.ast, lengths] = self.apart(fn, sub, lengths).sys.stated
+            work = self.root.work[fn.ast, lengths] = self.measure(fn, sub, lengths)
         if work > self.WORK:
             # the callee is large: analyzed apart; the result is unknown
-            child = self.apart(fn, sub)
-            self.root.skipped.extend(child.skipped)
+            self.apart(fn, sub)
             if writes(fn):
                 self.forget(set(), None, env)
             return ANY

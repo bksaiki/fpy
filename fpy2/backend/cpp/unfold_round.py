@@ -15,8 +15,8 @@ from ...transform import Cursor
 from .. import unfold_round as _u
 from ..unfold_round import UnfoldKind, UnfoldMode, UnfoldSite, UnfoldTarget
 from .rto import rto_admits
-from .storage import bound_fits_in_scalar
-from .target import _ty_of, is_native_ctx, make_op_table
+from .storage import bound_fits_in_scalar, choose_storage_scalar
+from .target import is_native_ctx, make_op_table
 
 __all__ = ['UnfoldKind', 'UnfoldMode', 'UnfoldSite', 'sites', 'unfold', 'unfold_arith']
 
@@ -57,7 +57,7 @@ def _target(enable_fenv: bool) -> UnfoldTarget:
             IEEEContext(11, 64, RM.RTO),
         ),
         admits=rto_admits,
-        holds=lambda c, fmt: bound_fits_in_scalar(fmt, _ty_of(c)),
+        holds=lambda c, fmt: bound_fits_in_scalar(fmt, choose_storage_scalar(c.format())),
     )
 
 
