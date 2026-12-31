@@ -15,7 +15,7 @@ from typing import cast
 
 from ..ast import Ast, FuncDef
 
-__all__ = ['disabled', 'memoized']
+__all__ = ['disabled', 'memoized', 'reuse', 'same_program']
 
 _enabled: ContextVar[bool] = ContextVar('_enabled', default=True)
 
@@ -41,3 +41,14 @@ def memoized[T](ast: Ast, kind: type[T], params: Hashable, compute: Callable[[],
         table[key] = compute()
     # every entry under `kind` is a `kind`
     return cast(T, table[key])
+
+
+def same_program(a: FuncDef, b: FuncDef) -> bool:
+    """Whether *a* and *b* are one program: structurally equal, metadata included."""
+    return a is b or (a.is_equiv(b) and a.meta == b.meta)
+
+
+def reuse(source: FuncDef, result: FuncDef) -> FuncDef:
+    """*source* if a pass's *result* is the same program, so the results
+    memoized for it still serve; else *result*."""
+    return source if same_program(source, result) else result

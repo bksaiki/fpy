@@ -305,8 +305,8 @@ class ListTypeAnn(TypeAnn):
             and self.length == other.length
         )
 
-def _opt_is_equiv(a: "Expr | None", b: "Expr | None") -> bool:
-    """Structural equivalence for an optional sub-expression.
+def _opt_is_equiv(a: "Expr | TypeAnn | None", b: "Expr | TypeAnn | None") -> bool:
+    """Structural equivalence for an optional sub-expression or annotation.
 
     Both absent is equivalent; one absent is not.  Never use ``==`` for this:
     ``Expr`` defines no ``__eq__``, so it compares by identity and two
@@ -518,7 +518,9 @@ class ForeignVal(ValueExpr):
         self.val = val
 
     def is_equiv(self, other: object) -> bool:
-        return isinstance(other, ForeignVal) and self.val == other.val
+        # `1 == 1.0 == True`: equal values of different types are different
+        return isinstance(other, ForeignVal) and (
+            self.val is other.val or (type(self.val) is type(other.val) and self.val == other.val))
 
 class NaryExpr(Expr):
     """FPy AST: expression with N arguments"""
@@ -1469,6 +1471,7 @@ class Assign(Stmt):
         return (
             isinstance(other, Assign)
             and self.target.is_equiv(other.target)
+            and _opt_is_equiv(self.type, other.type)
             and self.expr.is_equiv(other.expr)
         )
 

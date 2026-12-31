@@ -17,6 +17,7 @@ machinery shared with :class:`fpy2.transform.ZipElim`.
 """
 
 from ..analysis import DefineUse, SyntaxCheck
+from ..analysis.memo import reuse
 from ..ast.fpyast import (
     Enumerate,
     Expr,
@@ -84,11 +85,12 @@ class EnumerateElim:
 
     @staticmethod
     def apply(func: FuncDef) -> FuncDef:
-        """Apply the transformation to a :class:`FuncDef`.  Returns a new
-        ``FuncDef``; the input is not mutated."""
+        """Apply the transformation to a :class:`FuncDef`.  The input is not
+        mutated."""
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got `{func}`")
         def_use = DefineUse.analyze(func)
         out = _EnumerateElimInstance(func, def_use).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

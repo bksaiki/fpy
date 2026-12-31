@@ -301,6 +301,17 @@ class TestUpdate:
         m2 = m.update(leaf, _pin)
         assert m2.get('a').func is m2.get('b').func is not leaf
 
+    def test_two_functions_sharing_a_body_stay_apart(self):
+        leaf, _, _ = _funcs()
+        twin = leaf.with_ast(leaf.ast)
+        m = Module()
+        m.add(leaf, name='a')
+        m.add(twin, name='b')
+        assert m.functions() == [leaf, twin]
+        m2 = m.update(twin, _pin)
+        assert m2.get('a').func is leaf
+        assert m2.get('b').func is not twin
+
     def test_a_stale_handle_resolves_through_each_update(self):
         leaf, mid, top = _funcs()
         m = Module()

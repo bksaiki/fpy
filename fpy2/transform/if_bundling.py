@@ -6,6 +6,7 @@ into a single mutated variable.
 from typing import overload
 
 from ..analysis import DefineUse, DefineUseAnalysis, SyntaxCheck
+from ..analysis.memo import reuse
 from ..ast import *
 from ..utils import Gensym
 from .rename_target import RenameTarget
@@ -247,5 +248,6 @@ class IfBundling:
 
         def_use = DefineUse.analyze(func)
         ast = _IfBundlingInstance(func, def_use).apply()
+        ast = reuse(func, ast)
         SyntaxCheck.check(ast, ignore_unknown=True)
         return ast

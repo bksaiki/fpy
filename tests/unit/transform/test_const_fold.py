@@ -190,6 +190,19 @@ class TestContextFolding:
             f'context should fold to ForeignVal; got {type(ctx_stmt.ctx).__name__}'
         assert isinstance(ctx_stmt.ctx.val, Context)
 
+    def test_a_rounding_mode_in_a_name_folds(self):
+        """A context constructor's rounding mode folds, as `Specialize` pins a
+        rounding mode argument."""
+        @fp.fpy
+        def f(x: fp.Real, n: fp.Real):
+            rm = fp.RM.RTZ
+            with fp.MPFixedContext(n, rm):
+                return fp.round(x)
+
+        ctx_stmt = _outer_context_stmt(ConstFold.apply(f.ast))
+        rm = ctx_stmt.ctx.args[1]
+        assert isinstance(rm, ForeignVal) and rm.val is fp.RM.RTZ
+
 
 class TestEnableFlags:
     """``enable_op`` and ``enable_context`` gate the two substitution

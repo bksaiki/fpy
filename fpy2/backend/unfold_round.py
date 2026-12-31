@@ -14,6 +14,7 @@ The operators it names are backend-independent, and none of them changes.
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
+from functools import partial
 
 from ..analysis import (
     ContextUse,
@@ -21,6 +22,7 @@ from ..analysis import (
     FormatInfer,
     PartialContext,
 )
+from ..analysis.digit_bound import DigitBoundParams
 from ..analysis.format_infer import FormatBound
 from ..ast.accessors import operands
 from ..ast.fpyast import Cast, Expr, FuncDef, Round
@@ -137,23 +139,34 @@ class UnfoldTarget:
 
 
 class _Scopes:
-    """The active context per expression, and the formats only `WIDE` sites
-    read, inferred on first use: this runs *before* the rewrites that tighten
-    them, so a format may be missing, and its operation is then no site."""
+    """The active context per expression, and the operand formats a site's
+    decision reads, inferred on first use: this runs *before* the rewrites that
+    tighten them, so a format may be missing, and its operation is then no
+    site."""
 
     func: FuncDef
     ctx_use: ContextUseAnalysis
     wide: bool
+    params: DigitBoundParams | None
+    _tight: dict[Expr, FormatBound] | None
 
-    def __init__(self, func: FuncDef, wide: bool) -> None:
+    def __init__(self, func: FuncDef, wide: bool, params: DigitBoundParams | None) -> None:
         self.func = func
         self.ctx_use = ContextUse.analyze(func)
         self.wide = wide
+        self.params = params
+        self._tight = None
 
-    def formats(self, e: Expr) -> list[FormatBound]:
-        """The inferred formats of *e*'s operands."""
-        formats = FormatInfer.analyze(self.func).by_expr
-        return [formats.get(a) for a in operands(e)]
+    def fits(self, e: Expr, ok: Callable[[list[FormatBound]], bool]) -> bool:
+        """Whether *ok* holds of *e*'s operands' formats, as storage selection
+        infers them -- with digit bounds, under *params*.  Those are tighter,
+        so asked only where format inference's own fail."""
+        if ok([FormatInfer.analyze(self.func).by_expr.get(a) for a in operands(e)]):
+            return True
+        if self._tight is None:
+            self._tight = FormatInfer.analyze(
+                self.func, use_digit_bounds=True, digit_bound_params=self.params).by_expr
+        return ok([self._tight.get(a) for a in operands(e)])
 
     def __call__(self, e: Expr) -> Context | None:
         """*e*'s active context, or `None` where the scope stays symbolic."""
@@ -194,30 +207,37 @@ def _classify(
         if active is None or active is REAL:
             return None
         if not target.native(active):
-            if target.admits is not None and target.admits(e, active, active_of.formats(e)):
+            if target.admits is not None and active_of.fits(e, partial(target.admits, e, active)):
                 return None
             return UnfoldKind.ARITH, active
         if not active_of.wide or target.holds is None:
             return None
-        holds = target.holds
-        if not all(f is None or holds(active, f) for f in active_of.formats(e)):
+        if not active_of.fits(e, _held(target.holds, active)):
             return UnfoldKind.WIDE, active
     return None
 
 
+def _held(
+    holds: Callable[[Context, FormatBound], bool], ctx: Context,
+) -> Callable[[list[FormatBound]], bool]:
+    """Whether arithmetic under *ctx* takes every operand as it is held."""
+    return lambda fmts: all(f is None or holds(ctx, f) for f in fmts)
+
+
 def sites(
     func: FuncDef, target: UnfoldTarget, within: Cursor | None = None,
-    *, wide: bool = True,
+    *, wide: bool = True, digit_bound_params: DigitBoundParams | None = None,
 ) -> list[UnfoldSite]:
     """The program points of *func* the emitter would refuse, in visit order.
 
     *func* is a specialized :class:`FuncDef`, before the analyses the emitter
     runs on.  `within` keeps the sites at or beneath the point it names.
     *wide* finds the `WIDE` sites too, which runs format inference.
+    *digit_bound_params* are what storage selection will analyze *func* under.
     """
     if not isinstance(func, FuncDef):
         raise TypeError(f'Expected \'FuncDef\', got {func}')
-    active_of = _Scopes(func, wide)
+    active_of = _Scopes(func, wide, digit_bound_params)
     kinds: dict[Expr, tuple[UnfoldKind, Context | PartialContext]] = {}
 
     def match(e: Expr) -> bool:
@@ -230,7 +250,7 @@ def sites(
 
 
 def _split_arith(
-    func: FuncDef, site: UnfoldSite, target: UnfoldTarget,
+    func: FuncDef, site: UnfoldSite, target: UnfoldTarget, params: DigitBoundParams | None,
 ) -> FuncDef | None:
     """*func* with *site*'s operation computed at a native intermediate and
     re-rounded to the target, or `None` where no intermediate is admissible.
@@ -247,21 +267,13 @@ def _split_arith(
     """
     holds, admits = target.holds, target.admits
     e = site.cursor.resolve()
-    fmts: list[FormatBound] | None = None
-
-    def formats() -> list[FormatBound]:
-        # format inference is a whole-program pass: only for a candidate that asks
-        nonlocal fmts
-        if fmts is None:
-            fmts = _Scopes(func, True).formats(e)
-        return fmts
-
+    scopes = _Scopes(func, True, params)
     for cand in target.intermediates:
         if target.native(cand):
             # one that narrows an operand would only move the refusal
-            if holds is not None and not all(f is None or holds(cand, f) for f in formats()):
+            if holds is not None and not scopes.fits(e, _held(holds, cand)):
                 continue
-        elif admits is None or not admits(e, cand, formats()):
+        elif admits is None or not scopes.fits(e, partial(admits, e, cand)):
             # one the emitter would refuse at this site
             continue
         try:
@@ -274,11 +286,13 @@ def _split_arith(
 _ARITH = (UnfoldKind.ARITH, UnfoldKind.WIDE)
 
 
-def _arith(func: FuncDef, target: UnfoldTarget) -> list[UnfoldSite]:
-    return [s for s in sites(func, target) if s.kind in _ARITH]
+def _arith(func: FuncDef, target: UnfoldTarget, params: DigitBoundParams | None) -> list[UnfoldSite]:
+    return [s for s in sites(func, target, digit_bound_params=params) if s.kind in _ARITH]
 
 
-def unfold_arith(func: FuncDef, target: UnfoldTarget) -> FuncDef:
+def unfold_arith(
+    func: FuncDef, target: UnfoldTarget, digit_bound_params: DigitBoundParams | None = None,
+) -> FuncDef:
     """*func* with every arithmetic site the op table cannot spell computed at
     a native intermediate instead.
 
@@ -289,15 +303,16 @@ def unfold_arith(func: FuncDef, target: UnfoldTarget) -> FuncDef:
 
     Sites are re-derived after each rewrite rather than forwarded: the rewrite
     lifts its operation into a new block, so the cursors below it move.
+    *digit_bound_params* are what storage selection will analyze *func* under.
     """
-    todo = _arith(func, target)
+    todo = _arith(func, target, digit_bound_params)
     while todo:
-        outs = (_split_arith(func, site, target) for site in todo)
+        outs = (_split_arith(func, site, target, digit_bound_params) for site in todo)
         out = next((o for o in outs if o is not None), None)
         if out is None:
             return func
         func = out
-        left = _arith(func, target)
+        left = _arith(func, target, digit_bound_params)
         # the operation lands under a native context and the rounding it gains
         # is to the target, which is a rounding site rather than an arithmetic
         # one -- so this is what makes the loop finite
@@ -321,7 +336,7 @@ axis alone.
 """
 
 
-def _unfold_roundings(func: FuncDef, target: UnfoldTarget) -> FuncDef:
+def _unfold_roundings(func: FuncDef, target: UnfoldTarget, params: DigitBoundParams | None) -> FuncDef:
     """*func* with every rounding the op table cannot spell expressed as
     integer arithmetic.
 
@@ -330,7 +345,7 @@ def _unfold_roundings(func: FuncDef, target: UnfoldTarget) -> FuncDef:
     emitter already spells too -- correct, and pure waste.  The sites are this
     module's, and one pass of the ladder clears each.
     """
-    todo = [s for s in sites(func, target, wide=False) if s.kind not in _ARITH]
+    todo = [s for s in sites(func, target, wide=False, digit_bound_params=params) if s.kind not in _ARITH]
     if not todo:
         return func
     # the anchor is the *statement* holding the rounding: a step consumes the
@@ -350,9 +365,13 @@ def _unfold_roundings(func: FuncDef, target: UnfoldTarget) -> FuncDef:
     return func
 
 
-def unfold(func: FuncDef, mode: UnfoldMode, target: UnfoldTarget) -> FuncDef:
+def unfold(
+    func: FuncDef, mode: UnfoldMode, target: UnfoldTarget,
+    digit_bound_params: DigitBoundParams | None = None,
+) -> FuncDef:
     """*func* with every rounding *target*'s op table cannot spell replaced, as
-    far as *mode* allows.
+    far as *mode* allows.  *digit_bound_params* are what storage selection will
+    analyze *func* under.
 
     Arithmetic first: an operation under an unsupported context becomes a
     native one plus a rounding, so the roundings the second half lowers are all
@@ -363,5 +382,5 @@ def unfold(func: FuncDef, mode: UnfoldMode, target: UnfoldTarget) -> FuncDef:
     if mode is UnfoldMode.NONE:
         return func
     if mode is UnfoldMode.DOUBLE_ROUND:
-        func = unfold_arith(func, target)
-    return target.post(_unfold_roundings(func, target))
+        func = unfold_arith(func, target, digit_bound_params)
+    return target.post(_unfold_roundings(func, target, digit_bound_params))

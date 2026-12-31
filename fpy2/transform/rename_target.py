@@ -50,7 +50,8 @@ class RenameTarget:
 
     @staticmethod
     def apply(func: FuncDef, rename: dict[NamedId, NamedId]) -> FuncDef:
-        """Renames targets in the function."""
+        """Renames targets in the function.  Always a new copy, even with
+        nothing to rename: inlining splices it into the caller."""
         if not isinstance(func, FuncDef):
             raise TypeError(f"Expected \'FuncDef\' for {func}, got {type(func)}")
         ast = _RenameTargetInstance(rename)._visit_function(func, None)

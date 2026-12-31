@@ -6,15 +6,16 @@ The pipeline, in order, and why:
 1. ``FreeVarElim``, ``ZipElim`` and ``IterElim``: a kernel runs from a
    generated file and cannot reference a closure, a ``zip`` binds a tuple,
    which has no storage, and ``tl.static_range`` yields indices, not elements.
-2. ``Specialize``: a kernel argument is a bare pointer, so its offsets need
+2. The normal form, which inlines every call: a kernel is one function, so
+   nothing is specialized across a call.
+3. ``Specialize``: a kernel argument is a bare pointer, so its offsets need
    proven lengths.
-3. ``Simplify``: folds the constants ``tl.static_range`` needs as trip counts,
-   before inlining copies what it would clear.
-4. The normal form, then ``unfold_round`` and the normal form again: the
-   lowering sees inlined callees and emits branches of its own.
-5. ``Simplify`` and ``hoist``: clears what the lowerings leave, then hoists
+4. ``Simplify``: folds the constants ``tl.static_range`` needs as trip counts.
+5. The normal form, then ``unfold_round`` and the normal form again: the
+   lowering emits branches of its own.
+6. ``Simplify`` and ``hoist``: clears what the lowerings leave, then hoists
    loop-invariant work.
-6. ``split_names``, as Triton holds a name a loop assigns at one type; then
+7. ``split_names``, as Triton holds a name a loop assigns at one type; then
    tiling, after the normal form so it sees inlined loops; then ``Simplify``.
 
 The ``Simplify`` steps run only under ``optimize``.  A kernel writes through
@@ -128,27 +129,21 @@ class TritonCompiler(Backend):
             )
 
     def _specialize(self, module: Module) -> Module:
-        """`AssertElim` where asked, then steps 1 and 2 of the pipeline."""
+        """`AssertElim` where asked, then steps 1 to 3 of the pipeline."""
         if self.drop_asserts:
             # module-wide: the assert is often in a callee
             module = module.map(lambda f: f.with_ast(AssertElim.apply(f.ast)))
         module = module.map(
             lambda f: f.with_ast(IterElim.apply(ZipElim.apply(FreeVarElim.apply(f.ast))))
         )
-        # no digit bounds: every call is inlined, and the emitter's own
-        # analysis states the relations they would carry across it
-        return Specialize.apply(module, size_key=True, use_digit_bounds=False)
+        return Specialize.apply(normalize_module(module), size_key=True)
 
     def _compile_one(self, spec: Module, name: str) -> KernelSource:
-        """One specialized entry, steps 3 to 6 of the pipeline."""
+        """One specialized entry, steps 4 to 7 of the pipeline."""
+        ready = spec.get(name).func
         if self.optimize:
-            # over the callees too, before inlining copies them
-            spec = spec.map(lambda f: f.with_ast(Simplify.apply(f.ast)))
-        folded = spec.get(name).func
-
-        normalized = Module()
-        normalized.add(folded)
-        ready = normalize_module(normalized).get(folded.name).func
+            ready = ready.with_ast(Simplify.apply(ready.ast))
+        ready = ready.with_ast(normalize(ready.ast))
 
         if self.unfold is not _UnfoldMode.NONE:
             ready = ready.with_ast(normalize(unfold(ready.ast, self.unfold)))

@@ -298,6 +298,18 @@ class TestCompToLoop:
         assert re.search(r'for i in range\(3\):\n\s+\w+\[i\] = ', src)
         assert _agree(f, [1.0, 2.0, 3.0])
 
+    def test_a_range_over_an_expression_binds_its_operands(self):
+        """`range(len(xs))` binds `len(xs)`, not the range: evaluated once, and
+        still a counted loop whose target is the write index."""
+        @fp.fpy(ctx=fp.FP64)
+        def f(xs: list[fp.Real]) -> list[fp.Real]:
+            return [xs[i] * 2.0 for i in range(len(xs))]
+
+        src = CompToLoop.apply(f.ast).format()
+        assert not re.search(r'\bt\w* = range', src)
+        assert re.search(r'for i in range\(t\w*\):\n\s+\w+\[i\] = ', src)
+        assert _agree(f, [1.0, 2.0, 3.0])
+
     @pytest.mark.parametrize('f', [_from_one, _down])
     def test_index_ranges_counts_the_trip(self, f):
         """With `index_ranges`, a loop over `range(a, b, s)` counts its trip

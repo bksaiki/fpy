@@ -12,6 +12,7 @@ import pytest
 
 import fpy2 as fp
 import fpy2.strategies as st
+from fpy2.analysis.memo import same_program
 from fpy2.ast import FuncDef
 from fpy2.backend.backend import hoist
 from fpy2.backend.cpp.unfold_round import UnfoldMode
@@ -19,7 +20,6 @@ from fpy2.backend.cpp.unfold_round import unfold as unfold_round
 from fpy2.backend.fpc import _apply_fpc_passes
 from fpy2.backend.triton.normalize import normalize
 from fpy2.function import Function
-from fpy2.module import _same
 from fpy2.transform import (
     AssertElim,
     EnumerateElim,
@@ -101,7 +101,7 @@ def _assert_deterministic(run: Callable[[Function], FuncDef]) -> None:
         b = _outcome(run, func)
         if isinstance(a, FuncDef) and isinstance(b, FuncDef):
             applied += 1
-            assert _same(a, b), func.name
+            assert same_program(a, b), func.name
         else:
             assert a == b, func.name  # the same refusal both times
     assert applied > 0

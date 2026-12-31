@@ -252,6 +252,31 @@ def _callee_in_loop(xs):
     return out
 
 
+@fp.fpy(ctx=fp.FP64)
+def _sum_of(xs):
+    return sum(xs)
+
+
+@fp.fpy(ctx=fp.FP64)
+def _sum_if(xs, flag):
+    y = 0.0
+    if flag > 0:
+        y = _sum_of(xs)
+    return y
+
+
+@fp.fpy(ctx=fp.FP64)
+def _callee_skipped_later(xs):
+    # the second call, on one element, skips `_sum_of`
+    t = 0.0
+    for i in range(2):
+        with fp.INTEGER:
+            n = 4 - 3 * i
+            flag = 1 - i
+        t = t + _sum_if(xs[0:n], flag)
+    return t
+
+
 @fp.fpy(ctx=fp.REAL)
 def _nested_cover(xs):
     out = fp.empty(4)
@@ -1964,6 +1989,7 @@ SHAPES = {
     'gather-inner': (_gather_inner, [L4]),
     'after-loop': (_after_loop, [L4]),
     'callee-in-loop': (_callee_in_loop, [L4]),
+    'callee-skipped-later': (_callee_skipped_later, [ListType(RealType(fp.FP16), 4)]),
     'nested-cover': (_nested_cover, [L4]),
     'product-of-one': (_product_of_one, [L4]),
     'comp-in-loop': (_comp_in_loop, [L4]),

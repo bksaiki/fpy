@@ -37,6 +37,7 @@ from ..analysis import (
     SyntaxCheck,
     TypeInferError,
 )
+from ..analysis.memo import reuse
 from ..ast.accessors import subblocks, subexprs
 from ..ast.fpyast import (
     Assign,
@@ -462,11 +463,12 @@ class IterElim:
 
     @staticmethod
     def apply(func: FuncDef) -> FuncDef:
-        """Apply the transformation to a :class:`FuncDef`.  Returns a new
-        ``FuncDef``; the input is not mutated."""
+        """Apply the transformation to a :class:`FuncDef`.  The input is not
+        mutated."""
         if not isinstance(func, FuncDef):
             raise TypeError(f"expected a 'FuncDef', got `{func}`")
         def_use = DefineUse.analyze(func)
         out = _ListIterInstance(func, def_use).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

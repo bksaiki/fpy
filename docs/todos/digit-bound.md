@@ -175,8 +175,9 @@ generic iteration stands for every iteration.
 ### Calls
 
 A call is evaluated in the caller's system, its callee's body under the
-call's guard, or, once the system holds `WORK` formulas, **apart**: the callee
-analysed on its own, the result unknown, and what it writes forgotten.
+call's guard, or, where the callee states more than `WORK` formulas on its own
+at the call's list lengths, **apart**: the callee analysed on its own, the
+result unknown, and what it writes forgotten.
 `Specialize` keys a specialization by the call's runs (`DigitBoundParams`), and
 the specialization's analysis resumes the caller's system with each run's
 arguments, so it holds under the relations of the calls reaching it.
@@ -243,8 +244,15 @@ from them is true.
 - **`ARMS` counts arms additively** (a merge, its arms' together; a rule's
   result, its largest operand's).  The product of the operands' counts joined
   independent flushes summed in `amd.cdna2.bf16_1k` and loosened its formats.
-- **`WORK` counts the whole system**: keyed on call depth instead, the same
-  programs ran 12x slower or lost cross-call bounds.
+- **`WORK` counts the callee's own formulas**: counting the whole system made
+  a call's precision depend on what came before it (`fdpa`'s cheap
+  `fused_sum` went apart after a large `fdpa_special_vals`); keyed on call
+  depth, the same programs ran 12x slower or lost cross-call bounds.  Its
+  value, 300, sends `fdpa_special_vals` (whose result has no digits) apart;
+  function summaries would make it unnecessary.  Measured at the lengths of
+  the lists passed, since a loop unrolls once per element: from declared types
+  alone, `fdpa_special_vals` measures 24 formulas (326 at its 16 elements), so
+  it ran in `fdpa_nested`'s system, tripling it and timing out z3.
 - **A specialization keeps its caller's analysis** alive through
   `Specialize`, to resume its system (peak memory on the designs: 150 MB).
 - **z3, by bisection**, is the only backend in the library; `Optimize`
@@ -265,8 +273,18 @@ from them is true.
   iterations keeps only format inference's facts: a running maximum past
   `UNROLL` iterations gets its format's 24 digits.
 - **The knobs** (`UNROLL`, `BUDGET`, `WORK`, `GENERATIONS`, `SUM_UNROLL`, `ARMS`):
-  each is keyed on the construct it limits but `WORK`, which counts the whole
-  system, so a call's precision depends on what came before it.
+  each is keyed on the construct it limits, but its value is chosen, not
+  derived.
+- **Function summaries** for a call analyzed apart, which today loses
+  relations both ways: its result is unknown, and its specialization is
+  analyzed without its caller's.  The callee analyzed once, apart, gives
+  difference bounds on its result against its parameters -- the greatest
+  `msb(ret) - x` and least `lsb(ret) - x` for each integer parameter `x`, and
+  against a list parameter's widest element on a witness index (a `sum`'s
+  `msb(ret) <= msb(xs[w]) + c`) -- stated at each call with the arguments
+  substituted.  `fdpa` (blocks of rounded products summed on a grid
+  `max_e - P`, 32 products a block) needs both: past `WORK`, `fused_sum`'s
+  spec needs 527 bits and the caller's `partial` 410.
 - **Operations with no rule**: `round_at`, `dim`, `size` and a
   multi-dimensional `empty` abandon their statement.
 - **A store into a row of a list of unknown length** abandons its statement:

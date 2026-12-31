@@ -17,6 +17,7 @@ Both are covered below.  See ``_opt_is_equiv`` in ``fpy2/ast/fpyast.py``.
 
 import fpy2 as fp
 
+from fpy2.ast import ForeignVal
 from fpy2.ast.visitor import DefaultTransformVisitor
 
 
@@ -161,3 +162,46 @@ class TestAssertStmtIsEquiv:
 
         rebuilt = DefaultTransformVisitor()._visit_function(f.ast, None)
         assert rebuilt.is_equiv(f.ast)
+
+
+class TestAssignIsEquiv:
+    """An assignment compares its type annotation: one that differs only
+    there was reported equivalent."""
+
+    def test_differing_annotations_are_not_equivalent(self):
+        @fp.fpy
+        def f(x: fp.Real) -> fp.Real:
+            y: fp.Real = x
+            return y
+
+        @fp.fpy
+        def g(x: fp.Real) -> fp.Real:
+            y = x
+            return y
+
+        assert not _first_stmt(f).is_equiv(_first_stmt(g))
+        assert not _first_stmt(g).is_equiv(_first_stmt(f))
+
+    def test_survives_a_no_op_rebuild(self):
+        @fp.fpy
+        def f(x: fp.Real) -> fp.Real:
+            y: fp.Real = x
+            return y
+
+        rebuilt = DefaultTransformVisitor()._visit_function(f.ast, None)
+        assert rebuilt.is_equiv(f.ast)
+
+
+class TestForeignValIsEquiv:
+    """A host value compares by type as well as by ``==``, under which ``1``,
+    ``1.0`` and ``True`` are equal."""
+
+    def test_equal_values_of_different_types_are_not_equivalent(self):
+        one, one_float, true = (ForeignVal(v, None) for v in (1, 1.0, True))
+        assert not one.is_equiv(one_float)
+        assert not one.is_equiv(true)
+        assert not one_float.is_equiv(true)
+
+    def test_equal_values_of_one_type_are_equivalent(self):
+        assert ForeignVal(1, None).is_equiv(ForeignVal(1, None))
+        assert ForeignVal(fp.FP32, None).is_equiv(ForeignVal(fp.FP32, None))

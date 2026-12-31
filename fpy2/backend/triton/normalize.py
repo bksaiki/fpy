@@ -87,10 +87,11 @@ def normalize(func: FuncDef) -> FuncDef:
     which is what :func:`normalize_module` is for -- this function alone cannot
     fix a callee, since it only holds the caller.
 
-    ``StatementForm`` runs **either side of the inline**: `FuncInline`
-    splices a callee's body into the enclosing *statement* list, so it cannot
-    take a call inside a comprehension until that is a loop, and a callee
-    brings comprehensions of its own.
+    ``StatementForm`` runs **before the inline**: `FuncInline` splices a
+    callee's body into the enclosing *statement* list, so it cannot take a
+    call inside a comprehension until that is a loop.  Once is enough: the
+    callees it splices in are already in the form, and what it adds in their
+    place -- a binding per argument, the result's -- is too.
 
     Raises :class:`TritonNormalizeError` if the form is not reached; the
     passes' own :class:`~fpy2.transform.TransformDeclined` propagates as-is,
@@ -103,7 +104,6 @@ def normalize(func: FuncDef) -> FuncDef:
         func = SingleExit.apply(func)
         func = StatementForm.apply(func, index_ranges=True)
         func = FuncInline.apply(func, recursive=True)
-        func = StatementForm.apply(func, index_ranges=True)
         # after the statement form: it emits the scale-in and scale-out as
         # statements, which a rounding inside a comprehension has no slot for
         try:

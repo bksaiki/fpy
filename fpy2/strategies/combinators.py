@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from itertools import count
 from typing import Concatenate
 
+from ..analysis.memo import same_program
 from ..function import Function
 from ..transform import Cursor, TransformDeclined
 
@@ -81,7 +82,7 @@ def repeat[**P](op: Strategy[P], at_most: int | None = None) -> Strategy[P]:
                 out = op(func, *args, **kwargs)
             except TransformDeclined:
                 return func
-            if out.ast.is_equiv(func.ast) and out.ast.meta == func.ast.meta:
+            if same_program(out.ast, func.ast):
                 return func
             func = out
         return func

@@ -62,6 +62,7 @@ from ..analysis import (
     TypeInfer,
 )
 from ..analysis.hoistability import ATOMIC, SEALED_REASON, Hoistability
+from ..analysis.memo import reuse
 from ..analysis.type_infer import TypeAnalysis
 from ..ast.accessors import subexprs
 from ..ast.fpyast import (
@@ -419,5 +420,6 @@ class ANF:
         def_use = DefineUse.analyze(func)
         types = TypeInfer.check(func)
         out = _ANFInstance(func, def_use, types).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

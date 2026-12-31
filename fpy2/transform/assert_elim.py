@@ -3,6 +3,7 @@
 from typing import Any
 
 from ..analysis import SyntaxCheck
+from ..analysis.memo import reuse
 from ..ast import *
 
 __all__ = ['AssertElim']
@@ -81,5 +82,6 @@ class AssertElim:
         if not isinstance(func, FuncDef):
             raise TypeError(f"Expected a 'FuncDef', got {func}")
         ast = _Eliminator()._visit_function(func, None)
+        ast = reuse(func, ast)
         SyntaxCheck.check(ast, ignore_unknown=True)
         return ast

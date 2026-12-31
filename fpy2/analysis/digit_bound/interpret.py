@@ -191,9 +191,9 @@ class Interpreter:
     BUDGET = 1500
     """... and until it has stated this many formulas; the rest is the loop
     rule."""
-    WORK = 600
-    """A call made once the system has stated this many formulas is analyzed
-    apart, in a system of its own."""
+    WORK = 300
+    """A call to a function that states more than this many formulas on its
+    own is analyzed apart, in a system of its own."""
 
     sys: System
     terms: TermManager
@@ -220,6 +220,9 @@ class Interpreter:
     root: 'Interpreter'
     owner: dict[int, tuple['Interpreter', View]]
     """In the root: a callee's view (by id) -> the interpreter that ran it."""
+    work: dict[tuple[FuncDef, tuple[int | None, ...]], int]
+    """In the root: how many formulas each callee states on its own, on
+    arguments of the list lengths given."""
     lifted: dict[int, tuple[object, object]]
     """A host value (by id) -> the value it was lifted to, once per interpreter."""
 
@@ -242,6 +245,7 @@ class Interpreter:
         self.top = None
         self.root = self if root is None else root
         self.owner = {}
+        self.work = {}
         self.lifted = {}
 
     # -- calls -------------------------------------------------------------
@@ -259,14 +263,18 @@ class Interpreter:
         ret = names[Exit.RET]
         return ANY if ret is None else ret
 
-    def parameters(self, fn: FuncDef, view: View, lists_unknown: bool = False) -> list[object]:
+    def parameters(self, fn: FuncDef, view: View, lists_unknown: bool = False,
+                   lengths: tuple[int | None, ...] | None = None) -> list[object]:
         """Any values of the formats and types format inference has for
-        *fn*'s parameters."""
+        *fn*'s parameters; a list one of *lengths* long, where given."""
         du, out = view.type_info.def_use, []
-        for arg in fn.args:
+        for i, arg in enumerate(fn.args):
             if isinstance(arg.name, NamedId):
                 d = du.find_def_from_site(arg.name, arg)
-                out.append(self.parameter(view.by_def.get(d), view.type_info.by_def.get(d), lists_unknown))
+                t = view.type_info.by_def.get(d)
+                if lengths is not None and lengths[i] is not None and isinstance(t, ListType):
+                    t = ListType(t.elt, lengths[i])
+                out.append(self.parameter(view.by_def.get(d), t, lists_unknown))
             else:
                 out.append(ANY)
         return out
@@ -357,6 +365,13 @@ class Interpreter:
         self.sys.hold(self.terms.implies(self.sys.has_digits(x), self.terms.and_(*facts)))
         return x
 
+    def length(self, v: object) -> int | None:
+        """The list *v*'s length, where it is a number, without working out
+        anything deferred."""
+        if isinstance(v, ListObject):
+            v = self.lists.holds(v)
+        return v.n if isinstance(v, Contents) and isinstance(v.n, int) else None
+
     def apart(self, fn: Function, sub: View) -> None:
         """Analyze a callee on its own, in a system of its own: its arguments
         any values of their formats, nothing it computes related to its
@@ -365,6 +380,14 @@ class Interpreter:
         # its parameters may alias: if it writes any list, all are unknown
         child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, lists_unknown=writes(fn)), sub)
         self.root.skipped.extend(child.skipped)
+
+    def measure(self, fn: Function, sub: View, lengths: tuple[int | None, ...]) -> int:
+        """How many formulas a callee states on its own, on lists of
+        *lengths*: under a root of its own, so nothing is asked of it."""
+        child = Interpreter()
+        child.work = self.root.work
+        child.run(fn.ast, fn.env, child.parameters(fn.ast, sub, writes(fn), lengths), sub)
+        return child.sys.stated
 
     def resume(self, fn: FuncDef, env: ForeignEnv, view: View,
                runs: tuple[Run, ...]) -> None:
@@ -1294,8 +1317,13 @@ class Interpreter:
         sub = frame.view.view_of_call(e)
         if sub is None:
             raise Unsupported('a call format inference did not analyze')
-        if self.sys.stated > self.WORK:
-            # the system is large: analyze the callee apart; the result is unknown
+        # measured at the lengths passed: a loop runs once per element
+        lengths = tuple(self.length(a) for a in args)
+        work = self.root.work.get((fn.ast, lengths))
+        if work is None:
+            work = self.root.work[fn.ast, lengths] = self.measure(fn, sub, lengths)
+        if work > self.WORK:
+            # the callee is large: analyzed apart; the result is unknown
             self.apart(fn, sub)
             if writes(fn):
                 self.forget(set(), None, env)

@@ -11,6 +11,7 @@ from ..analysis import (
     Purity,
     SyntaxCheck,
 )
+from ..analysis.memo import reuse
 from ..ast import *
 from ..number import Context
 
@@ -428,6 +429,7 @@ class DeadCodeEliminate:
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
         if def_use is None:
             def_use = DefineUse.analyze(func)
-        func, eliminated = _DeadCodeEliminate(func, def_use).apply()
-        SyntaxCheck.check(func)
-        return func, eliminated
+        out, eliminated = _DeadCodeEliminate(func, def_use).apply()
+        out = reuse(func, out)
+        SyntaxCheck.check(out)
+        return out, eliminated

@@ -49,6 +49,7 @@ from ..analysis import (
 )
 from ..analysis.array_size import static_trip_count
 from ..analysis.hoistability import force_names
+from ..analysis.memo import reuse
 from ..ast.fpyast import (
     AllOf,
     And,
@@ -168,8 +169,8 @@ class ReduceFusion:
 
     @staticmethod
     def apply(func: FuncDef, *, sized: bool = True) -> FuncDef:
-        """Apply the transformation to a :class:`FuncDef`.  Returns a new
-        ``FuncDef``; the input is not mutated.
+        """Apply the transformation to a :class:`FuncDef`.  The input is not
+        mutated.
 
         With *sized* false, a comprehension whose length is statically proven
         is left alone: a backend holding it in a fixed-size array pays more
@@ -178,5 +179,6 @@ class ReduceFusion:
             raise TypeError(f"expected a 'FuncDef', got `{func}`")
         def_use = DefineUse.analyze(func)
         out = _ReduceFusionInstance(func, def_use, sized).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out

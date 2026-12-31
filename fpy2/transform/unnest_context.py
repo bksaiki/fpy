@@ -7,6 +7,7 @@ from ..analysis import (
     Purity,
     SyntaxCheck,
 )
+from ..analysis.memo import reuse
 from ..ast import *
 from ..ast.accessors import vars_in
 
@@ -182,6 +183,7 @@ class UnnestContext:
             raise TypeError(f'Expected `FuncDef`, got {type(func)} for {func}')
         if def_use is None:
             def_use = DefineUse.analyze(func)
-        func, changed = _Unnester(def_use).apply(func)
-        SyntaxCheck.check(func)
-        return func, changed
+        out, changed = _Unnester(def_use).apply(func)
+        out = reuse(func, out)
+        SyntaxCheck.check(out)
+        return out, changed

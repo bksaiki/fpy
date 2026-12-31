@@ -28,9 +28,11 @@ from ..analysis import (
     TypeInfer,
     concrete_size,
 )
+from ..analysis.memo import reuse
 from ..ast.fpyast import *
 from ..ast.visitor import DefaultTransformVisitor, DefaultVisitor
-from ..number import Context, Float
+from ..interpret.value import Foreign
+from ..number import Context, Float, RoundingMode
 from ..types import ListType, Type, VarType
 
 
@@ -66,6 +68,9 @@ def value_to_literal(val: object, loc: Location | None) -> Expr | None:
         case Context():
             # unlike `free_var_elim.inline_literal`, which keeps a `Context` free
             return ForeignVal(val, loc)
+        case Foreign(val=RoundingMode()):
+            # a context constructor's argument, which `Specialize` pins the same way
+            return ForeignVal(val.val, loc)
         case tuple() | list():
             lits = [value_to_literal(elt, loc) for elt in val]
             elts = [e for e in lits if e is not None]
@@ -398,4 +403,4 @@ class ConstFold:
         inst = _ConstFoldInstance(
             func, partial_eval, shape, def_use, enable_context, enable_op
         )
-        return inst.apply(), inst.changed
+        return reuse(func, inst.apply()), inst.changed

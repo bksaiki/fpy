@@ -4,6 +4,7 @@ into a single variable.
 """
 
 from ..analysis import DefineUse, DefineUseAnalysis, SyntaxCheck
+from ..analysis.memo import reuse
 from ..ast import *
 from ..utils import Gensym
 from .rename_target import RenameTarget
@@ -128,6 +129,6 @@ class WhileBundling:
             raise TypeError(f'Expected \'FuncDef\', got {func}')
 
         def_use = DefineUse.analyze(func)
-        func = _WhileBundlingInstance(func, def_use).apply()
-        SyntaxCheck.check(func, ignore_unknown=True)
-        return func
+        out = reuse(func, _WhileBundlingInstance(func, def_use).apply())
+        SyntaxCheck.check(out, ignore_unknown=True)
+        return out

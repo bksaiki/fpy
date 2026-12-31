@@ -55,23 +55,19 @@ Open items left by the 2026-11 code review and cleanup (#369, #370).
 
 ## Analysis memo
 
-- **Passes that rebuild without reporting a change defeat the memo.**
-  `StatementForm`'s sub-passes, among others, return a new `FuncDef` equal to
-  their input, which misses every memoized result.  Returning the input
-  when nothing changed, as `Simplify`'s loop does, lets the memo reach them.
-  On five MMA-Sim designs, 1,170 of 1,350 pass applications rebuilt an
-  unchanged function, and analyses rerun on them were ~20% of compile time;
-  the unfold passes alone returning their input gave 0.92-0.96.  Undecided:
-  passes return their input (exact, but misses equal functions built apart,
-  as by `Specialize` or `Module.map`), or equal functions are recognized
-  (equality must cover types and call targets, which `format()` misses, and
-  results point at the other function's nodes).
+- **Equal functions built apart miss the memo.**  A pass returns its input
+  when its output is the same program, but two equal functions built
+  separately -- `Monomorphize` specs whose keys differ only in what is pinned
+  later -- are analyzed twice.  On three designs, 790 `FuncDef`s were
+  analyzed for 516 distinct programs.  Recognizing them needs equality over
+  types and call targets, and results that point at the other function's
+  nodes.
+- **Reaching definitions copies its map at every assignment** and resolves
+  one per statement, ~4% of compile, nearly all first computations;
+  persistent maps would cut it.
 - **Unhashable settings run unmemoized.** `SyntaxCheck` given `free_vars` (a
   set) and `FormatInfer` given `fn_fmt` could memoize with frozen keys; neither
   repeated on the same `FuncDef` over the corpus, so not yet worth it.
-- **Two `Function`s sharing one `FuncDef` collapse in a `Module`.**
-  `_compute_derived` keys functions by `FuncDef`, so one wrapper is dropped;
-  `update` on it fails, and on a public one `_rebuild` raises `KeyError`.
 
 ## In code
 

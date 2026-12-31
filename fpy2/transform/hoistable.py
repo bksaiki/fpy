@@ -72,6 +72,7 @@ from ..analysis.hoistability import (
     force_names,
     lowers,
 )
+from ..analysis.memo import reuse
 from ..ast.accessors import names_in
 from ..ast.fpyast import (
     And,
@@ -394,5 +395,6 @@ class Hoistable:
             raise TypeError(f'expected a \'FuncDef\', got `{func}`')
         def_use = DefineUse.analyze(func)
         out = _HoistableInstance(func, def_use).apply()
+        out = reuse(func, out)
         SyntaxCheck.check(out, ignore_unknown=True)
         return out
